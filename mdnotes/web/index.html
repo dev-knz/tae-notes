@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Notas</title>
+  <title>Tae Notes</title>
   <link rel="stylesheet" href="editor.css">
   <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 </head>
@@ -15,6 +15,26 @@
       <p class="hint">Crie uma nota com <kbd>Ctrl</kbd> + <kbd>N</kbd> ou escolha uma na barra lateral.</p>
     </div>
   </main>
+
+  <!-- Toolbar flutuante ao selecionar texto -->
+  <div id="selection-toolbar" class="floating-toolbar" hidden>
+    <div class="toolbar-buttons" id="toolbar-buttons">
+      <button type="button" data-cmd="strong" title="Negrito (Ctrl+B)"><b>B</b></button>
+      <button type="button" data-cmd="emphasis" title="Itálico (Ctrl+I)"><i>I</i></button>
+      <button type="button" data-cmd="strikethrough" title="Tachado"><s>S</s></button>
+      <button type="button" data-cmd="code" title="Código inline (Ctrl+E)" class="mono">&lt;/&gt;</button>
+      <span class="toolbar-sep"></span>
+      <button type="button" data-cmd="link" title="Inserir ou remover link">Link</button>
+    </div>
+    <div class="toolbar-link-box" id="toolbar-link-box" hidden>
+      <input type="text" id="toolbar-link-input" placeholder="https://..." autocomplete="off" spellcheck="false">
+      <button type="button" id="toolbar-link-apply" title="Aplicar link">OK</button>
+    </div>
+  </div>
+
+  <!-- Menu Slash (/) estilo Notion -->
+  <div id="slash-menu" class="slash-menu" hidden></div>
+
   <script src="editor.js"></script>
 </body>
 </html>

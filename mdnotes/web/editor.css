@@ -17,6 +17,8 @@
 :root,
 [data-theme="light"] {
   --bg: #fbfbfa;
+  --surface: #ffffff;
+  --surface-hover: #f0efec;
   --text: #37352f;
   --text-strong: #2a2925;
   --muted: #8f8e8a;
@@ -31,16 +33,28 @@
   --link-underline: rgba(55, 53, 47, 0.35);
   --checkbox: #6f6e69;
   --scrollbar: rgba(0, 0, 0, 0.14);
+  --shadow: 0 8px 24px rgba(15, 15, 15, 0.08), 0 2px 6px rgba(15, 15, 15, 0.05);
+
+  /* Syntax highlighting (Tema Claro) */
+  --hl-keyword: #9d3878;
+  --hl-string: #2e7d32;
+  --hl-number: #b45309;
+  --hl-comment: #93928e;
+  --hl-title: #1d5fa7;
+  --hl-builtin: #0e7490;
+  --hl-attr: #854d0e;
   color-scheme: light;
 }
 
 [data-theme="dark"] {
   --bg: #1f1f1f;
+  --surface: #282827;
+  --surface-hover: #343432;
   --text: #d6d6d3;
   --text-strong: #ebebe8;
   --muted: #8a8a86;
   --faint: #5c5c59;
-  --border: #333331;
+  --border: #353533;
   --code-bg: #2a2a29;
   --code-text: #dcdcd8;
   --inline-code-text: #e08f7a;
@@ -50,6 +64,16 @@
   --link-underline: rgba(214, 214, 211, 0.4);
   --checkbox: #a5a5a1;
   --scrollbar: rgba(255, 255, 255, 0.14);
+  --shadow: 0 10px 28px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.28);
+
+  /* Syntax highlighting (Tema Escuro) */
+  --hl-keyword: #d98cb3;
+  --hl-string: #8dc891;
+  --hl-number: #f0a868;
+  --hl-comment: #767672;
+  --hl-title: #79b8ff;
+  --hl-builtin: #73c7d9;
+  --hl-attr: #e5c07b;
   color-scheme: dark;
 }
 
@@ -133,7 +157,7 @@ kbd {
 
 /* Placeholder do documento vazio */
 .editor.is-empty .ProseMirror > p:first-child::before {
-  content: "Comece a escrever…  Use # para títulos, - para listas, **texto** para negrito";
+  content: "Comece a escrever ou digite / para comandos…";
   color: var(--faint);
   pointer-events: none;
   position: absolute;
@@ -238,7 +262,7 @@ kbd {
 }
 .ProseMirror hr.ProseMirror-selectednode { border-top-color: var(--muted); }
 
-/* Código */
+/* Código e Syntax Highlighting */
 .ProseMirror code {
   font-family: var(--font-mono);
   font-size: 0.86em;
@@ -248,17 +272,30 @@ kbd {
   border-radius: 4px;
 }
 .ProseMirror pre {
+  position: relative;
   font-family: var(--font-mono);
   font-size: 0.86em;
   line-height: 1.6;
   background: var(--code-bg);
   color: var(--code-text);
-  padding: 1em 1.2em;
+  padding: 1.1em 1.2em;
   border-radius: 6px;
   margin: 0.9em 0 1.1em;
   overflow-x: auto;
   white-space: pre;
   tab-size: 4;
+}
+.ProseMirror pre[data-lang]::after {
+  content: attr(data-lang);
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.75;
+  pointer-events: none;
+  user-select: none;
 }
 .ProseMirror pre code {
   background: none;
@@ -268,11 +305,38 @@ kbd {
   border-radius: 0;
 }
 
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-operator,
+.hljs-Tag { color: var(--hl-keyword); }
+.hljs-string,
+.hljs-regexp,
+.hljs-addition { color: var(--hl-string); }
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-bullet { color: var(--hl-number); }
+.hljs-comment,
+.hljs-quote,
+.hljs-meta { color: var(--hl-comment); font-style: italic; }
+.hljs-title,
+.hljs-section,
+.hljs-name { color: var(--hl-title); }
+.hljs-built_in,
+.hljs-type,
+.hljs-class,
+.hljs-params { color: var(--hl-builtin); }
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable { color: var(--hl-attr); }
+
 /* Imagens */
 .ProseMirror img {
   max-width: 100%;
-  border-radius: 4px;
+  border-radius: 5px;
   display: inline-block;
+  margin: 0.35em 0;
 }
 .ProseMirror img.ProseMirror-selectednode { outline: 2px solid var(--selection); }
 
@@ -296,6 +360,141 @@ kbd {
 .ProseMirror td p,
 .ProseMirror th p { margin: 0; }
 .ProseMirror .selectedCell { background: var(--selection); }
+
+/* ------------------------------------------------------------------ */
+/* Toolbar flutuante de seleção (Bubble Tooltip)                       */
+/* ------------------------------------------------------------------ */
+
+.floating-toolbar {
+  position: fixed;
+  z-index: 1000;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  box-shadow: var(--shadow);
+  padding: 3px;
+  user-select: none;
+}
+.toolbar-buttons {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.floating-toolbar button {
+  background: transparent;
+  color: var(--text);
+  border: none;
+  border-radius: 5px;
+  padding: 4px 8px;
+  font-family: var(--font-text);
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.floating-toolbar button.mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.floating-toolbar button:hover {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+}
+.floating-toolbar button.is-active {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+.toolbar-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  margin: 0 2px;
+}
+.toolbar-link-box {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 2px;
+}
+.toolbar-link-box[hidden],
+.toolbar-buttons[hidden] {
+  display: none !important;
+}
+.toolbar-link-box input {
+  background: var(--code-bg);
+  color: var(--text-strong);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 7px;
+  font-family: var(--font-text);
+  font-size: 12.5px;
+  width: 200px;
+  outline: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Menu Slash (/) estilo Notion                                        */
+/* ------------------------------------------------------------------ */
+
+.slash-menu {
+  position: fixed;
+  z-index: 1000;
+  width: 248px;
+  max-height: 300px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  padding: 5px;
+  user-select: none;
+}
+.slash-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.slash-item:hover,
+.slash-item.is-selected {
+  background: var(--surface-hover);
+}
+.slash-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  color: var(--text-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.slash-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.slash-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-strong);
+  line-height: 1.25;
+}
+.slash-desc {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* Cursores auxiliares do ProseMirror */
 .ProseMirror-gapcursor { display: none; pointer-events: none; position: absolute; }

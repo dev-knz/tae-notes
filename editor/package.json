@@ -9,7 +9,8 @@
     "watch": "esbuild src/main.js --bundle --format=iife --sourcemap --target=chrome110 --outfile=../mdnotes/web/editor.js --watch"
   },
   "dependencies": {
-    "@milkdown/kit": "^7.23.0"
+    "@milkdown/kit": "^7.23.0",
+    "highlight.js": "^11.12.0"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

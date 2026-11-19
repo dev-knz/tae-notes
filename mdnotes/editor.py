@@ -24,6 +24,7 @@ class _Bridge(QObject):
     saveRequested = Signal(str, str)
     pageReady = Signal()
     linkRequested = Signal(str)
+    imagePasteRequested = Signal(str, str)
 
     @Slot(str, str)
     def save(self, doc_id: str, markdown: str) -> None:
@@ -36,6 +37,10 @@ class _Bridge(QObject):
     @Slot(str)
     def openLink(self, url: str) -> None:  # noqa: N802 (nome usado pelo JS)
         self.linkRequested.emit(url)
+
+    @Slot(str, str)
+    def saveImage(self, data_url: str, filename: str) -> None:  # noqa: N802
+        self.imagePasteRequested.emit(data_url, filename)
 
 
 class _Page(QWebEnginePage):
@@ -61,9 +66,11 @@ class EditorView(QWebEngineView):
 
     Sinais:
         saveRequested(path, markdown): o editor pediu para salvar (auto-save).
+        imagePasteRequested(data_url, filename): imagem colada/arrastada no editor.
     """
 
     saveRequested = Signal(str, str)
+    imagePasteRequested = Signal(str, str)
     ready = Signal()
 
     def __init__(self, parent=None) -> None:
@@ -87,6 +94,7 @@ class EditorView(QWebEngineView):
         self._bridge.saveRequested.connect(self.saveRequested)
         self._bridge.pageReady.connect(self._on_page_ready)
         self._bridge.linkRequested.connect(self._open_link)
+        self._bridge.imagePasteRequested.connect(self.imagePasteRequested)
         self._channel = QWebChannel(page)
         self._channel.registerObject("bridge", self._bridge)
         page.setWebChannel(self._channel)
@@ -142,9 +150,24 @@ class EditorView(QWebEngineView):
         return self._ready
 
     def load_document(self, path: Path, markdown: str, focus: bool = False) -> None:
+        self.set_base_dir(path.parent)
         if focus:
             self.setFocus()
         self._call("load", str(path), markdown, focus)
+
+    def insert_image(self, src: str, alt: str = "") -> None:
+        self._call("insertImage", src, alt)
+
+    def find_in_page(self, query: str, backward: bool = False) -> None:
+        if not query:
+            self.findText("")
+            return
+        flags = (
+            QWebEnginePage.FindFlag.FindBackward
+            if backward
+            else QWebEnginePage.FindFlag(0)
+        )
+        self.findText(query, flags)
 
     def show_empty(self, message: str | None = None) -> None:
         self._call("showEmpty", message)
