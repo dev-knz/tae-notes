@@ -209,6 +209,7 @@ class MainWindow(QMainWindow):
         else:
             self.resize(1180, 760)
         visible = self.settings.value("sidebarVisible", True, bool)
+        self.sidebar.setVisible(visible)
         self.splitter.setSizes([self._sidebar_width if visible else 0, 1000])
         self._update_toggle_icon()
         zoom = float(self.settings.value("zoom", 1.0))
@@ -607,56 +608,36 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
 
     def _sidebar_visible(self) -> bool:
-        return self.splitter.sizes()[0] > 0
+        return self.sidebar.isVisible() and self.splitter.sizes()[0] > 0
 
     def toggle_sidebar(self) -> None:
-        self._animate_sidebar(not self._sidebar_visible())
+        self._set_sidebar_visible(not self._sidebar_visible())
 
     def _ensure_sidebar_visible(self) -> None:
         if not self._sidebar_visible():
-            self._animate_sidebar(True, animated=False)
+            self._set_sidebar_visible(True)
 
-    def _animate_sidebar(self, show: bool, animated: bool = True) -> None:
-        if self._sidebar_anim:
-            self._sidebar_anim.stop()
-        total = sum(self.splitter.sizes())
-        start = self.splitter.sizes()[0]
-        end = self._sidebar_width if show else 0
-        if show and self.sidebar.minimumWidth() > end:
-            end = DEFAULT_SIDEBAR_WIDTH
-
-        def apply(value) -> None:
-            w = int(value)
+    def _set_sidebar_visible(self, show: bool) -> None:
+        total = max(sum(self.splitter.sizes()), self.width())
+        if not show:
+            current_w = self.splitter.sizes()[0]
+            if current_w >= self.sidebar.minimumWidth():
+                self._sidebar_width = current_w
+            self.setUpdatesEnabled(False)
+            self.sidebar.hide()
+            self.splitter.setSizes([0, total])
+            self.setUpdatesEnabled(True)
+            self.editor.focus_editor()
+        else:
+            w = max(self._sidebar_width, self.sidebar.minimumWidth(), DEFAULT_SIDEBAR_WIDTH)
+            self.setUpdatesEnabled(False)
+            self.sidebar.show()
             self.splitter.setSizes([w, max(total - w, 1)])
-
-        if not animated:
-            apply(end)
-            self._update_toggle_icon()
-            return
-
-        self.sidebar.setMinimumWidth(0)
-        anim = QVariantAnimation(self)
-        anim.setDuration(170)
-        anim.setStartValue(float(start))
-        anim.setEndValue(float(end))
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.valueChanged.connect(apply)
-
-        def finished() -> None:
-            self.sidebar.setMinimumWidth(200)
-            apply(end)
-            self._update_toggle_icon()
-            if not show:
-                self.editor.focus_editor()
-
-        anim.finished.connect(finished)
-        self._sidebar_anim = anim
-        anim.start()
+            self.setUpdatesEnabled(True)
 
     def _on_splitter_moved(self, pos: int, _index: int) -> None:
-        if pos > 0:
+        if pos >= self.sidebar.minimumWidth():
             self._sidebar_width = pos
-        self._update_toggle_icon()
 
     def _update_toggle_icon(self) -> None:
         p = theme.palette(self.theme_name)
