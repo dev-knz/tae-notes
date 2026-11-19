@@ -82,7 +82,7 @@ class Sidebar(QFrame):
         header.addWidget(self.folder_label, 1)
         header.addWidget(self.folder_btn)
 
-        # Ação principal
+        # Ações da barra lateral: Nova nota + Renomear + Excluir
         self.new_btn = QPushButton("Nova nota")
         self.new_btn.setObjectName("SidebarAction")
         self.new_btn.setToolTip("Criar nota  (Ctrl+N)")
@@ -90,9 +90,24 @@ class Sidebar(QFrame):
         self.new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_btn.clicked.connect(self.newNoteRequested)
 
+        self.rename_btn = QToolButton()
+        self.rename_btn.setToolTip("Renomear nota selecionada  (F2)")
+        self.rename_btn.setIconSize(QSize(15, 15))
+        self.rename_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.rename_btn.clicked.connect(self._rename_selected)
+
+        self.delete_btn = QToolButton()
+        self.delete_btn.setToolTip("Excluir nota selecionada  (Del)")
+        self.delete_btn.setIconSize(QSize(15, 15))
+        self.delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.delete_btn.clicked.connect(self._delete_selected)
+
         new_row = QHBoxLayout()
         new_row.setContentsMargins(8, 0, 8, 6)
-        new_row.addWidget(self.new_btn)
+        new_row.setSpacing(2)
+        new_row.addWidget(self.new_btn, 1)
+        new_row.addWidget(self.rename_btn)
+        new_row.addWidget(self.delete_btn)
 
         # Lista de notas
         self.list = QListWidget()
@@ -100,7 +115,7 @@ class Sidebar(QFrame):
         self.list.setIconSize(QSize(15, 15))
         self.list.setUniformItemSizes(True)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.list.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -167,6 +182,7 @@ class Sidebar(QFrame):
         self.list.blockSignals(False)
         self.list.verticalScrollBar().setValue(scroll)
         self.empty_label.setVisible(not notes)
+        self._update_item_actions()
 
     def select(self, path: Path | None) -> None:
         self.list.blockSignals(True)
@@ -178,6 +194,7 @@ class Sidebar(QFrame):
             self.list.clearSelection()
             self.list.setCurrentItem(None)
         self.list.blockSignals(False)
+        self._update_item_actions()
 
     def start_rename(self, path: Path) -> None:
         item = self._item_for(path)
@@ -193,6 +210,8 @@ class Sidebar(QFrame):
         self._palette = p
         self.folder_btn.setIcon(icons.icon("folder", p.muted))
         self.new_btn.setIcon(icons.icon("plus", p.muted))
+        self.rename_btn.setIcon(icons.icon("pencil", p.muted))
+        self.delete_btn.setIcon(icons.icon("trash", p.muted))
         if is_dark:
             self.theme_btn.setIcon(icons.icon("sun", p.muted))
             self.theme_btn.setText("Tema claro")
@@ -207,6 +226,21 @@ class Sidebar(QFrame):
     # Internos                                                           #
     # ------------------------------------------------------------------ #
 
+    def _update_item_actions(self) -> None:
+        has_current = self.list.currentItem() is not None
+        self.rename_btn.setEnabled(has_current)
+        self.delete_btn.setEnabled(has_current)
+
+    def _rename_selected(self) -> None:
+        item = self.list.currentItem()
+        if item is not None:
+            self.start_rename(Path(item.data(PATH_ROLE)))
+
+    def _delete_selected(self) -> None:
+        item = self.list.currentItem()
+        if item is not None:
+            self.deleteRequested.emit(Path(item.data(PATH_ROLE)))
+
     def _icon(self, name: str):
         color = self._palette.muted if self._palette else "#8f8e8a"
         return icons.icon(name, color)
@@ -219,6 +253,7 @@ class Sidebar(QFrame):
         return None
 
     def _on_current_changed(self, current: QListWidgetItem | None, _prev) -> None:
+        self._update_item_actions()
         if current is not None:
             self.noteActivated.emit(Path(current.data(PATH_ROLE)))
 

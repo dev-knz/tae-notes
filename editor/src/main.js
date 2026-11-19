@@ -17,7 +17,15 @@ import {
   editorViewOptionsCtx,
   remarkStringifyOptionsCtx,
 } from '@milkdown/kit/core';
-import { commonmark } from '@milkdown/kit/preset/commonmark';
+import { commonmark, remarkPreserveEmptyLinePlugin } from '@milkdown/kit/preset/commonmark';
+
+// O Milkdown, por padrão, grava parágrafos vazios como "<br />". Removemos esse
+// plugin para que o arquivo salvo seja sempre Markdown puro.
+const commonmarkPure = commonmark
+  .flat(Infinity)
+  .filter(
+    (p) => p !== remarkPreserveEmptyLinePlugin.plugin && p !== remarkPreserveEmptyLinePlugin.options,
+  );
 import { gfm } from '@milkdown/kit/preset/gfm';
 import { history } from '@milkdown/kit/plugin/history';
 import { clipboard } from '@milkdown/kit/plugin/clipboard';
@@ -177,7 +185,7 @@ async function createEditor(markdown, editable) {
         incrementListMarker: true,
       }));
     })
-    .use(commonmark)
+    .use(commonmarkPure)
     .use(gfm)
     .use(history)
     .use(clipboard)
@@ -242,6 +250,9 @@ window.editorAPI = {
    * algo não salvo, ou null. Usado ao trocar de nota e ao fechar o app.
    */
   flush() {
+    if (editor) {
+      editor.action((ctx) => ctx.get(editorViewCtx).domObserver?.flush());
+    }
     clearTimeout(saveTimer);
     saveTimer = null;
     if (!dirty || !editor || docId === null) return null;

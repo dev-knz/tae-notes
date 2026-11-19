@@ -42,7 +42,7 @@ class _Page(QWebEnginePage):
     """Impede que a página navegue para fora do editor."""
 
     def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame: bool) -> bool:
-        if url.matches(INDEX_URL, QUrl.UrlFormattingOption.RemoveFragment):
+        if url.isLocalFile() and url.path() == INDEX_URL.path():
             return True
         if nav_type == QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
             QDesktopServices.openUrl(url)
@@ -142,6 +142,8 @@ class EditorView(QWebEngineView):
         return self._ready
 
     def load_document(self, path: Path, markdown: str, focus: bool = False) -> None:
+        if focus:
+            self.setFocus()
         self._call("load", str(path), markdown, focus)
 
     def show_empty(self, message: str | None = None) -> None:
@@ -177,9 +179,17 @@ class EditorView(QWebEngineView):
             return
 
         def _done(result) -> None:
-            callback(result if isinstance(result, dict) and result.get("id") else None)
+            data = None
+            if isinstance(result, str) and result:
+                try:
+                    data = json.loads(result)
+                except ValueError:
+                    data = None
+            elif isinstance(result, dict):
+                data = result
+            callback(data if isinstance(data, dict) and data.get("id") else None)
 
-        self.page().runJavaScript("editorAPI.flush()", 0, _done)
+        self.page().runJavaScript("JSON.stringify(editorAPI.flush())", 0, _done)
 
     # ------------------------------------------------------------------ #
     # Menu de contexto enxuto (só edição)                                #
