@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tae-notes"
+version = "0.2.0"
+description = "Aplicativo desktop minimalista em PySide6 para anotações em Markdown (.md), inspirado no Notion e Typora."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+  { name = "dev-knz", email = "knzfpsoficial@gmail.com" },
+]
+dependencies = [
+  "PySide6>=6.5",
+]
+
+[project.scripts]
+tae-notes = "mdnotes.app:main"
+
+[project.gui-scripts]
+tae-notes-gui = "mdnotes.app:main"
+
+[tool.setuptools.packages.find]
+include = ["mdnotes*"]
+
+[tool.setuptools.package-data]
+mdnotes = ["web/*", "assets/*"]

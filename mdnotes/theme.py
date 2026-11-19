@@ -182,6 +182,9 @@ QListWidget#NoteList::item:selected, QTreeWidget#NoteTree::item:selected {{
     background: {p.selected};
     color: {p.text_strong};
 }}
+QTreeWidget#NoteTree::branch {{
+    background: transparent;
+}}
 QListWidget#NoteList QLineEdit, QTreeWidget#NoteTree QLineEdit {{
     background: {p.input_bg};
     color: {p.text_strong};
