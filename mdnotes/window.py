@@ -1,4 +1,4 @@
-"""Janela principal: barra lateral + editor, auto-save e preferências."""
+"""Janela principal: barra lateral + editor, busca local, subpastas, auto-save e preferências."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import (
     QByteArray,
     QEasingCurve,
+    QEvent,
     QFileSystemWatcher,
     QSettings,
     QSize,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QSplitter,
@@ -44,6 +46,8 @@ class MainWindow(QMainWindow):
         self.folder: Path | None = None
         self.current: Path | None = None
         self.theme_name = self.settings.value("theme", theme.LIGHT, str)
+        self.sort_by = self.settings.value("sortOrder", "name", str)
+        self.pinned: set[Path] = self._load_pinned()
         self._closing = False
         self._editor_loaded_once = False
         self._sidebar_width = int(self.settings.value("sidebarWidth", DEFAULT_SIDEBAR_WIDTH))
@@ -57,7 +61,7 @@ class MainWindow(QMainWindow):
         self._build_shortcuts()
         self._apply_theme()
 
-        # Observa a pasta para refletir mudanças externas na lista.
+        # Observa a pasta e subpastas para refletir mudanças externas na árvore.
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(lambda _p: self._refresh_timer.start())
         self._refresh_timer = QTimer(self, singleShot=True, interval=200)
@@ -71,15 +75,20 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         self.sidebar = Sidebar()
+        self.sidebar.set_sort_order(self.sort_by)
+        self.sidebar.set_pinned(self.pinned)
         self.sidebar.noteActivated.connect(self.open_note)
         self.sidebar.newNoteRequested.connect(self.new_note)
+        self.sidebar.newFolderRequested.connect(self.new_subfolder)
         self.sidebar.renameRequested.connect(self.rename_note)
         self.sidebar.renameFinished.connect(self._after_rename_editing)
         self.sidebar.deleteRequested.connect(self.delete_note)
+        self.sidebar.pinToggleRequested.connect(self.toggle_pin)
+        self.sidebar.sortOrderChanged.connect(self._on_sort_order_changed)
         self.sidebar.chooseFolderRequested.connect(self.choose_folder)
         self.sidebar.themeToggleRequested.connect(self.toggle_theme)
 
-        # Barra superior discreta (botão da lateral + título)
+        # Barra superior discreta (botão da lateral + título + barra Ctrl+F)
         self.toggle_btn = QToolButton()
         self.toggle_btn.setIconSize(QSize(17, 17))
         self.toggle_btn.setToolTip("Mostrar/ocultar barra lateral  (Ctrl+\\)")
@@ -89,6 +98,44 @@ class MainWindow(QMainWindow):
         self.title_label = QLabel("")
         self.title_label.setObjectName("TitleLabel")
 
+        # Barra de busca local na nota aberta (Ctrl+F)
+        self.find_bar = QFrame()
+        self.find_bar.setObjectName("FindBar")
+        self.find_bar.hide()
+
+        self.find_input = QLineEdit()
+        self.find_input.setObjectName("FindInput")
+        self.find_input.setPlaceholderText("Buscar na nota…")
+        self.find_input.setFixedWidth(180)
+        self.find_input.textChanged.connect(lambda text: self.editor.find_in_page(text, False))
+        self.find_input.installEventFilter(self)
+
+        self.find_prev_btn = QToolButton()
+        self.find_prev_btn.setIconSize(QSize(14, 14))
+        self.find_prev_btn.setToolTip("Anterior  (Shift+Enter)")
+        self.find_prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.find_prev_btn.clicked.connect(lambda: self._find_step(backward=True))
+
+        self.find_next_btn = QToolButton()
+        self.find_next_btn.setIconSize(QSize(14, 14))
+        self.find_next_btn.setToolTip("Próximo  (Enter)")
+        self.find_next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.find_next_btn.clicked.connect(lambda: self._find_step(backward=False))
+
+        self.find_close_btn = QToolButton()
+        self.find_close_btn.setIconSize(QSize(14, 14))
+        self.find_close_btn.setToolTip("Fechar busca  (Esc)")
+        self.find_close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.find_close_btn.clicked.connect(self.close_find_bar)
+
+        find_layout = QHBoxLayout(self.find_bar)
+        find_layout.setContentsMargins(6, 2, 4, 2)
+        find_layout.setSpacing(2)
+        find_layout.addWidget(self.find_input)
+        find_layout.addWidget(self.find_prev_btn)
+        find_layout.addWidget(self.find_next_btn)
+        find_layout.addWidget(self.find_close_btn)
+
         topbar = QFrame()
         topbar.setObjectName("TopBar")
         top_layout = QHBoxLayout(topbar)
@@ -96,9 +143,11 @@ class MainWindow(QMainWindow):
         top_layout.setSpacing(8)
         top_layout.addWidget(self.toggle_btn)
         top_layout.addWidget(self.title_label, 1)
+        top_layout.addWidget(self.find_bar)
 
         self.editor = EditorView()
         self.editor.saveRequested.connect(self._on_save_requested)
+        self.editor.imagePasteRequested.connect(self._on_image_pasted)
         self.editor.ready.connect(self._on_editor_ready)
 
         right = QWidget()
@@ -129,8 +178,11 @@ class MainWindow(QMainWindow):
                 s.activated.connect(slot)
 
         sc(QKeySequence.StandardKey.New, self.new_note)
+        sc("Ctrl+Shift+N", self.new_subfolder)
         sc(QKeySequence.StandardKey.Open, self.choose_folder)
         sc(QKeySequence.StandardKey.Save, self.save_now)
+        sc(QKeySequence.StandardKey.Find, self.open_find_bar)
+        sc("Ctrl+P", self.focus_sidebar_search)
         sc(["Ctrl+\\", "Ctrl+Shift+B"], self.toggle_sidebar)
         sc("Ctrl+Shift+L", self.toggle_theme)
         sc("F2", self._rename_current)
@@ -162,6 +214,53 @@ class MainWindow(QMainWindow):
         zoom = float(self.settings.value("zoom", 1.0))
         self.editor.setZoomFactor(zoom)
 
+    def _load_pinned(self) -> set[Path]:
+        raw = self.settings.value("pinnedNotes", [], list)
+        if not isinstance(raw, list):
+            return set()
+        return {Path(p) for p in raw if isinstance(p, str) and p}
+
+    def _save_pinned(self) -> None:
+        self.settings.setValue("pinnedNotes", sorted(str(p) for p in self.pinned))
+
+    # ------------------------------------------------------------------ #
+    # Busca rápida (Ctrl+P) e Busca na nota (Ctrl+F)                     #
+    # ------------------------------------------------------------------ #
+
+    def focus_sidebar_search(self) -> None:
+        self._ensure_sidebar_visible()
+        self.sidebar.focus_search()
+
+    def open_find_bar(self) -> None:
+        self.find_bar.show()
+        self.find_input.setFocus()
+        self.find_input.selectAll()
+        if self.find_input.text():
+            self.editor.find_in_page(self.find_input.text(), backward=False)
+
+    def close_find_bar(self) -> None:
+        self.find_bar.hide()
+        self.editor.find_in_page("")
+        if self.current:
+            self.editor.focus_editor()
+
+    def _find_step(self, backward: bool = False) -> None:
+        text = self.find_input.text()
+        if text:
+            self.editor.find_in_page(text, backward=backward)
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.find_input and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key == Qt.Key.Key_Escape:
+                self.close_find_bar()
+                return True
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                backward = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+                self._find_step(backward=backward)
+                return True
+        return super().eventFilter(obj, event)
+
     # ------------------------------------------------------------------ #
     # Pasta                                                              #
     # ------------------------------------------------------------------ #
@@ -177,6 +276,14 @@ class MainWindow(QMainWindow):
         if folder and folder != self.folder:
             self._flush_then(lambda: self.set_folder(folder))
 
+    def _sync_watcher(self) -> None:
+        if self._watcher.directories():
+            self._watcher.removePaths(self._watcher.directories())
+        if self.folder and self.folder.is_dir():
+            dirs = [str(d) for d in storage.iter_all_dirs(self.folder)]
+            if dirs:
+                self._watcher.addPaths(dirs)
+
     def set_folder(self, folder: Path) -> None:
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -184,18 +291,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, __app_name__, f"Não foi possível usar a pasta:\n{exc}")
             return
 
-        if self._watcher.directories():
-            self._watcher.removePaths(self._watcher.directories())
-        self._watcher.addPath(str(folder))
-
         self.folder = folder
         self.current = None
+        self._sync_watcher()
         self.settings.setValue("folder", str(folder))
         self.sidebar.set_folder(folder)
         self.editor.set_base_dir(folder)
         self.setWindowTitle(f"{folder.name} — {__app_name__}")
 
-        notes = storage.list_notes(folder)
+        notes = storage.list_notes(folder, sort_by=self.sort_by, pinned=self.pinned)
         self.sidebar.set_notes(notes, None)
 
         last = self.settings.value("lastNote", "", str)
@@ -214,9 +318,9 @@ class MainWindow(QMainWindow):
             self._show_empty("A pasta de notas não está mais disponível")
             self.sidebar.set_notes([], None)
             return
-        notes = storage.list_notes(self.folder)
+        self._sync_watcher()
+        notes = storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned)
         if self.current and self.current not in notes:
-            # A nota aberta foi removida/renomeada fora do app.
             self._show_empty()
         self.sidebar.set_notes(notes, self.current)
 
@@ -235,17 +339,22 @@ class MainWindow(QMainWindow):
         self.editor.flush(done)
 
     def open_note(self, path: Path, focus: bool = False) -> None:
-        if path == self.current:
+        if path == self.current or path.is_dir():
             return
         self._open_request += 1
         request = self._open_request
 
         def go() -> None:
-            # Ignora pedidos superados por cliques mais recentes.
             if request == self._open_request:
                 self._load(path, focus)
 
         self._flush_then(go)
+
+    def _format_title(self, path: Path) -> str:
+        if self.folder and path.is_relative_to(self.folder):
+            rel = path.relative_to(self.folder).with_suffix("")
+            return " / ".join(rel.parts)
+        return path.stem
 
     def _load(self, path: Path, focus: bool = False) -> None:
         try:
@@ -256,7 +365,7 @@ class MainWindow(QMainWindow):
             return
         self.current = path
         self.sidebar.select(path)
-        self.title_label.setText(path.stem)
+        self.title_label.setText(self._format_title(path))
         self.editor.load_document(path, text, focus)
         self.settings.setValue("lastNote", str(path))
 
@@ -270,11 +379,15 @@ class MainWindow(QMainWindow):
         self._write(Path(doc_id), markdown)
 
     def _write(self, path: Path, markdown: str) -> None:
-        # Não recria notas que foram excluídas/renomeadas nesse meio-tempo.
         if not path.exists():
             return
         try:
-            storage.write_note(path, markdown)
+            changed = storage.write_note(path, markdown)
+            if changed and self.sort_by == "recent":
+                self.sidebar.set_notes(
+                    storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
+                    self.current,
+                )
         except OSError as exc:
             self.statusBar().showMessage(f"Erro ao salvar “{path.name}”: {exc}", 8000)
 
@@ -282,34 +395,93 @@ class MainWindow(QMainWindow):
         self._flush_then(lambda: None)
 
     def _on_editor_ready(self) -> None:
-        # Se a página do editor foi recarregada (ex.: falha do renderizador),
-        # reabre a nota atual a partir do disco.
         if self._editor_loaded_once and self.current and self.current.exists():
             self.editor.load_document(self.current, storage.read_note(self.current))
         self._editor_loaded_once = True
 
+    def _on_image_pasted(self, data_url: str, filename: str) -> None:
+        if not self.current and not self.folder:
+            return
+        base_dir = self.current.parent if self.current else self.folder
+        try:
+            rel_path = storage.save_image(base_dir, data_url, filename)
+        except (storage.NoteError, OSError) as exc:
+            QMessageBox.warning(self, __app_name__, f"Não foi possível salvar a imagem:\n{exc}")
+            return
+        alt = Path(filename).stem if filename else "imagem"
+        self.editor.insert_image(rel_path, alt)
+
     # ------------------------------------------------------------------ #
-    # Criar / renomear / excluir                                         #
+    # Criar / renomear / excluir / fixar / ordenar                       #
     # ------------------------------------------------------------------ #
 
-    def new_note(self) -> None:
+    def new_note(self, target_dir: Path | None = None) -> None:
         if not self.folder:
             return
+        directory = (
+            target_dir
+            if isinstance(target_dir, Path) and target_dir.is_dir()
+            else self.sidebar.target_directory()
+        )
 
         def create() -> None:
             try:
-                path = storage.create_note(self.folder)
+                path = storage.create_note(directory)
             except OSError as exc:
                 QMessageBox.warning(self, __app_name__, f"Não foi possível criar a nota:\n{exc}")
                 return
             self._open_request += 1
-            self.sidebar.set_notes(storage.list_notes(self.folder), None)
+            self.sidebar.set_notes(
+                storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
+                path,
+            )
             self._load(path)
             self._ensure_sidebar_visible()
-            # Já entra no modo de renomear; Enter/Esc devolve o foco ao texto.
             self.sidebar.start_rename(path)
 
         self._flush_then(create)
+
+    def new_subfolder(self, target_dir: Path | None = None) -> None:
+        if not self.folder:
+            return
+        directory = (
+            target_dir
+            if isinstance(target_dir, Path) and target_dir.is_dir()
+            else self.sidebar.target_directory()
+        )
+
+        def create_dir() -> None:
+            try:
+                sub = storage.create_subfolder(directory)
+            except (storage.NoteError, OSError) as exc:
+                QMessageBox.warning(self, __app_name__, f"Não foi possível criar a pasta:\n{exc}")
+                return
+            self._sync_watcher()
+            self.sidebar.set_notes(
+                storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
+                self.current,
+            )
+            self._ensure_sidebar_visible()
+            self.sidebar.start_rename(sub)
+
+        self._flush_then(create_dir)
+
+    def toggle_pin(self, path: Path) -> None:
+        if path in self.pinned:
+            self.pinned.discard(path)
+        else:
+            self.pinned.add(path)
+        self._save_pinned()
+        self.sidebar.set_pinned(self.pinned)
+        if self.folder:
+            self.sidebar.set_notes(
+                storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
+                self.current,
+            )
+
+    def _on_sort_order_changed(self, sort_by: str) -> None:
+        self.sort_by = sort_by
+        self.settings.setValue("sortOrder", sort_by)
 
     def _rename_current(self) -> None:
         if self.current and not self.sidebar.is_renaming():
@@ -318,6 +490,7 @@ class MainWindow(QMainWindow):
 
     def rename_note(self, path: Path, new_name: str) -> None:
         def do_rename() -> None:
+            was_dir = path.is_dir()
             try:
                 new_path = storage.rename_note(path, new_name)
             except storage.NoteError as exc:
@@ -328,12 +501,42 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Renomear", f"Não foi possível renomear:\n{exc}")
                 self._refresh_list()
                 return
+
+            # Atualiza referências de notas fixadas
+            if path in self.pinned:
+                self.pinned.discard(path)
+                self.pinned.add(new_path)
+                self._save_pinned()
+                self.sidebar.set_pinned(self.pinned)
+            elif was_dir:
+                updated_pins: set[Path] = set()
+                for p in self.pinned:
+                    if p.is_relative_to(path):
+                        updated_pins.add(new_path / p.relative_to(path))
+                    else:
+                        updated_pins.add(p)
+                self.pinned = updated_pins
+                self._save_pinned()
+                self.sidebar.set_pinned(self.pinned)
+
             if self.current == path:
                 self.current = new_path
                 self.editor.set_doc_id(new_path)
-                self.title_label.setText(new_path.stem)
+                self.title_label.setText(self._format_title(new_path))
                 self.settings.setValue("lastNote", str(new_path))
-            self.sidebar.set_notes(storage.list_notes(self.folder), self.current)
+            elif was_dir and self.current and self.current.is_relative_to(path):
+                rel = self.current.relative_to(path)
+                self.current = new_path / rel
+                self.editor.set_doc_id(self.current)
+                self.editor.set_base_dir(self.current.parent)
+                self.title_label.setText(self._format_title(self.current))
+                self.settings.setValue("lastNote", str(self.current))
+
+            self._sync_watcher()
+            self.sidebar.set_notes(
+                storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
+                self.current,
+            )
 
         self._flush_then(do_rename)
 
@@ -342,11 +545,14 @@ class MainWindow(QMainWindow):
             self.editor.focus_editor()
 
     def delete_note(self, path: Path) -> None:
+        is_dir = path.is_dir()
+        label = path.name if is_dir else path.stem
+        kind = "pasta" if is_dir else "nota"
         box = QMessageBox(self)
-        box.setWindowTitle("Excluir nota")
+        box.setWindowTitle(f"Excluir {kind}")
         box.setIcon(QMessageBox.Icon.NoIcon)
-        box.setText(f"Excluir “{path.stem}”?")
-        box.setInformativeText("A nota será movida para a lixeira.")
+        box.setText(f"Excluir “{label}”?")
+        box.setInformativeText(f"A {kind} será movida para a lixeira.")
         delete_btn = box.addButton("Excluir", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(delete_btn)
@@ -355,10 +561,13 @@ class MainWindow(QMainWindow):
             return
 
         def do_delete() -> None:
-            # Escolhe a vizinha para abrir em seguida.
-            notes = storage.list_notes(self.folder) if self.folder else []
+            notes = (
+                storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned)
+                if self.folder
+                else []
+            )
             neighbor = None
-            if path in notes:
+            if not is_dir and path in notes:
                 i = notes.index(path)
                 rest = notes[:i] + notes[i + 1:]
                 if rest:
@@ -368,13 +577,26 @@ class MainWindow(QMainWindow):
             except OSError as exc:
                 QMessageBox.warning(self, "Excluir", f"Não foi possível excluir:\n{exc}")
                 return
-            was_current = self.current == path
+
+            if path in self.pinned:
+                self.pinned.discard(path)
+                self._save_pinned()
+                self.sidebar.set_pinned(self.pinned)
+
+            was_current = self.current == path or (
+                is_dir and self.current is not None and self.current.is_relative_to(path)
+            )
             if was_current:
                 self.current = None
-            self.sidebar.set_notes(storage.list_notes(self.folder), self.current)
+            self._sync_watcher()
+            remaining = storage.list_notes(
+                self.folder, sort_by=self.sort_by, pinned=self.pinned
+            )
+            self.sidebar.set_notes(remaining, self.current)
             if was_current:
-                if neighbor and neighbor.exists():
-                    self._load(neighbor)
+                target = neighbor if (neighbor and neighbor.exists()) else (remaining[0] if remaining else None)
+                if target:
+                    self._load(target)
                 else:
                     self._show_empty()
 
@@ -412,7 +634,6 @@ class MainWindow(QMainWindow):
             self._update_toggle_icon()
             return
 
-        # A largura mínima impede a animação; liberamos durante a transição.
         self.sidebar.setMinimumWidth(0)
         anim = QVariantAnimation(self)
         anim.setDuration(170)
@@ -422,7 +643,7 @@ class MainWindow(QMainWindow):
         anim.valueChanged.connect(apply)
 
         def finished() -> None:
-            self.sidebar.setMinimumWidth(180)
+            self.sidebar.setMinimumWidth(200)
             apply(end)
             self._update_toggle_icon()
             if not show:
@@ -440,6 +661,9 @@ class MainWindow(QMainWindow):
     def _update_toggle_icon(self) -> None:
         p = theme.palette(self.theme_name)
         self.toggle_btn.setIcon(icons.icon("sidebar", p.muted))
+        self.find_prev_btn.setIcon(icons.icon("chevron_up", p.muted))
+        self.find_next_btn.setIcon(icons.icon("chevron_down", p.muted))
+        self.find_close_btn.setIcon(icons.icon("close", p.muted))
 
     # ------------------------------------------------------------------ #
     # Tema e zoom                                                        #
@@ -488,6 +712,5 @@ class MainWindow(QMainWindow):
             self._closing = True
             self.close()
 
-        # Garante a gravação do último trecho digitado antes de sair.
         self._flush_then(finish)
-        QTimer.singleShot(1500, finish)  # segurança caso o JS não responda
+        QTimer.singleShot(1500, finish)

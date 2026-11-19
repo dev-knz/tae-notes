@@ -15,6 +15,11 @@ _PATHS: dict[str, str] = {
         '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2'
         'A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>'
     ),
+    "folder_plus": (
+        '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2'
+        'A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>'
+        '<path d="M12 10v6M9 13h6"/>'
+    ),
     "sun": (
         '<circle cx="12" cy="12" r="4"/>'
         '<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41'
@@ -25,11 +30,23 @@ _PATHS: dict[str, str] = {
         '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>'
         '<path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8M16 17H8M10 9H8"/>'
     ),
+    "pin": (
+        '<path d="M12 17v5"/>'
+        '<path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12'
+        'a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1'
+        ' 1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 1 1 0 0 1 1 1z"/>'
+    ),
+    "search": '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    "sort_az": '<path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="M15 4h5l-5 6h5"/><path d="M15 20v-3.5a2.5 2.5 0 0 1 5 0V20"/><path d="M15 18h5"/>',
     "pencil": '<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
     "trash": (
         '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6'
         'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>'
     ),
+    "chevron_up": '<path d="m18 15-6-6-6 6"/>',
+    "chevron_down": '<path d="m6 9 6 6 6-6"/>',
+    "close": '<path d="M18 6 6 18M6 6l12 12"/>',
 }
 
 _TEMPLATE = (
@@ -39,7 +56,7 @@ _TEMPLATE = (
 )
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=256)
 def icon(name: str, color: str, size: int = 16, stroke: float = 1.75) -> QIcon:
     svg = _TEMPLATE.format(color=QColor(color).name(), width=stroke, body=_PATHS[name])
     renderer = QSvgRenderer(QByteArray(svg.encode()))

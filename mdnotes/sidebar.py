@@ -1,4 +1,4 @@
-"""Barra lateral: pasta atual, lista de notas e ações."""
+"""Barra lateral: pasta atual, busca rápida, árvore de subpastas/notas, ordenação e ações."""
 
 from __future__ import annotations
 
@@ -10,19 +10,21 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
+    QLineEdit,
     QMenu,
     QPushButton,
     QStyledItemDelegate,
     QToolButton,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
 )
 
-from . import icons
+from . import icons, storage
 from .theme import Palette
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
+IS_DIR_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 class _RenameDelegate(QStyledItemDelegate):
@@ -42,33 +44,48 @@ class _RenameDelegate(QStyledItemDelegate):
         editor.selectAll()
 
     def setModelData(self, editor, model, index) -> None:
-        path = Path(index.data(PATH_ROLE))
+        raw_path = index.data(PATH_ROLE)
+        if not raw_path:
+            return
+        path = Path(raw_path)
         new_name = editor.text().strip()
-        if new_name and new_name != path.stem:
-            # Emitido depois que o editor inline fecha, para evitar reentrância.
+        old_name = path.name if path.is_dir() else path.stem
+        if new_name and new_name != old_name:
             self._sidebar._queue_rename(path, new_name)
 
 
 class Sidebar(QFrame):
     noteActivated = Signal(Path)
-    newNoteRequested = Signal()
+    newNoteRequested = Signal(Path)       # diretório onde criar a nota
+    newFolderRequested = Signal(Path)     # diretório onde criar a subpasta
     renameRequested = Signal(Path, str)
     renameFinished = Signal()
     deleteRequested = Signal(Path)
+    pinToggleRequested = Signal(Path)
+    sortOrderChanged = Signal(str)        # "name" ou "recent"
     chooseFolderRequested = Signal()
     themeToggleRequested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("Sidebar")
-        self.setMinimumWidth(180)
+        self.setMinimumWidth(200)
         self._palette: Palette | None = None
+        self._root_folder: Path | None = None
+        self._sort_by: str = "name"
+        self._pinned: set[Path] = set()
+        self._expanded_dirs: set[Path] = set()
         self._pending_rename: tuple[Path, str] | None = None
 
-        # Cabeçalho: nome da pasta + trocar pasta
+        # Cabeçalho: nome da pasta + ordenar + trocar pasta
         self.folder_label = QLabel("Sem pasta")
         self.folder_label.setObjectName("FolderLabel")
         self.folder_label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+
+        self.sort_btn = QToolButton()
+        self.sort_btn.setIconSize(QSize(15, 15))
+        self.sort_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sort_btn.clicked.connect(self._toggle_sort)
 
         self.folder_btn = QToolButton()
         self.folder_btn.setToolTip("Escolher pasta de notas  (Ctrl+O)")
@@ -78,26 +95,47 @@ class Sidebar(QFrame):
 
         header = QHBoxLayout()
         header.setContentsMargins(14, 12, 8, 6)
-        header.setSpacing(4)
+        header.setSpacing(2)
         header.addWidget(self.folder_label, 1)
+        header.addWidget(self.sort_btn)
         header.addWidget(self.folder_btn)
 
-        # Ações da barra lateral: Nova nota + Renomear + Excluir
+        # Campo de busca rápida (Ctrl+P)
+        self.search_input = QLineEdit()
+        self.search_input.setObjectName("SidebarSearch")
+        self.search_input.setPlaceholderText("Buscar notas…  (Ctrl+P)")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.textChanged.connect(lambda _t: self._on_search_changed())
+        self.search_input.installEventFilter(self)
+
+        search_row = QHBoxLayout()
+        search_row.setContentsMargins(10, 0, 10, 6)
+        search_row.addWidget(self.search_input)
+
+        # Ações da barra lateral: Nova nota + Nova subpasta + Renomear + Excluir
         self.new_btn = QPushButton("Nova nota")
         self.new_btn.setObjectName("SidebarAction")
         self.new_btn.setToolTip("Criar nota  (Ctrl+N)")
         self.new_btn.setIconSize(QSize(15, 15))
         self.new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.new_btn.clicked.connect(self.newNoteRequested)
+        self.new_btn.clicked.connect(lambda: self.newNoteRequested.emit(self.target_directory()))
+
+        self.new_folder_btn = QToolButton()
+        self.new_folder_btn.setToolTip("Nova subpasta  (Ctrl+Shift+N)")
+        self.new_folder_btn.setIconSize(QSize(15, 15))
+        self.new_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_folder_btn.clicked.connect(
+            lambda: self.newFolderRequested.emit(self.target_directory())
+        )
 
         self.rename_btn = QToolButton()
-        self.rename_btn.setToolTip("Renomear nota selecionada  (F2)")
+        self.rename_btn.setToolTip("Renomear item selecionado  (F2)")
         self.rename_btn.setIconSize(QSize(15, 15))
         self.rename_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.rename_btn.clicked.connect(self._rename_selected)
 
         self.delete_btn = QToolButton()
-        self.delete_btn.setToolTip("Excluir nota selecionada  (Del)")
+        self.delete_btn.setToolTip("Excluir item selecionado  (Del)")
         self.delete_btn.setIconSize(QSize(15, 15))
         self.delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete_btn.clicked.connect(self._delete_selected)
@@ -106,30 +144,39 @@ class Sidebar(QFrame):
         new_row.setContentsMargins(8, 0, 8, 6)
         new_row.setSpacing(2)
         new_row.addWidget(self.new_btn, 1)
+        new_row.addWidget(self.new_folder_btn)
         new_row.addWidget(self.rename_btn)
         new_row.addWidget(self.delete_btn)
 
-        # Lista de notas
-        self.list = QListWidget()
-        self.list.setObjectName("NoteList")
-        self.list.setIconSize(QSize(15, 15))
-        self.list.setUniformItemSizes(True)
-        self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.list.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
-        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.list.customContextMenuRequested.connect(self._show_context_menu)
-        self.list.currentItemChanged.connect(self._on_current_changed)
-        self.list.installEventFilter(self)
+        # Árvore de pastas e notas
+        self.tree = QTreeWidget()
+        self.tree.setObjectName("NoteTree")
+        self.tree.setHeaderHidden(True)
+        self.tree.setColumnCount(1)
+        self.tree.setIndentation(14)
+        self.tree.setIconSize(QSize(15, 15))
+        self.tree.setUniformRowHeights(True)
+        self.tree.setAnimated(True)
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.tree.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tree.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._show_context_menu)
+        self.tree.currentItemChanged.connect(self._on_current_changed)
+        self.tree.itemExpanded.connect(self._on_item_expanded)
+        self.tree.itemCollapsed.connect(self._on_item_collapsed)
+        self.tree.installEventFilter(self)
+
+        # Alias `.list` para compatibilidade
+        self.list = self.tree
 
         self._delegate = _RenameDelegate(self)
-        self.list.setItemDelegate(self._delegate)
-        # Conectado depois de setItemDelegate: o slot da view roda primeiro.
+        self.tree.setItemDelegate(self._delegate)
         self._delegate.closeEditor.connect(self._on_editor_closed)
 
-        self.empty_label = QLabel("Nenhuma nota nesta pasta")
+        self.empty_label = QLabel("Nenhuma nota encontrada")
         self.empty_label.setObjectName("EmptyListLabel")
         self.empty_label.hide()
 
@@ -149,113 +196,286 @@ class Sidebar(QFrame):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addLayout(header)
+        layout.addLayout(search_row)
         layout.addLayout(new_row)
         layout.addWidget(self.empty_label)
-        layout.addWidget(self.list, 1)
+        layout.addWidget(self.tree, 1)
         layout.addLayout(footer)
+
+        self._current_note: Path | None = None
 
     # ------------------------------------------------------------------ #
     # Estado                                                             #
     # ------------------------------------------------------------------ #
 
     def set_folder(self, folder: Path | None) -> None:
+        self._root_folder = folder
+        self._expanded_dirs.clear()
         name = folder.name if folder else "Sem pasta"
         self.folder_label.setText(name or str(folder))
         self.folder_label.setToolTip(str(folder) if folder else "")
 
-    def set_notes(self, notes: list[Path], current: Path | None) -> None:
-        """Repovoa a lista preservando a seleção, sem emitir noteActivated."""
-        if self.list.state() == QAbstractItemView.State.EditingState:
-            return  # não interrompe uma renomeação em andamento
-        scroll = self.list.verticalScrollBar().value()
-        self.list.blockSignals(True)
-        self.list.clear()
-        file_icon = self._icon("file")
-        for path in notes:
-            item = QListWidgetItem(file_icon, path.stem)
-            item.setData(PATH_ROLE, str(path))
-            item.setToolTip(path.name)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
-            self.list.addItem(item)
-            if current is not None and path == current:
-                self.list.setCurrentItem(item)
-        self.list.blockSignals(False)
-        self.list.verticalScrollBar().setValue(scroll)
-        self.empty_label.setVisible(not notes)
+    def set_sort_order(self, sort_by: str) -> None:
+        self._sort_by = "recent" if sort_by == "recent" else "name"
+        self._update_sort_icon()
+
+    def set_pinned(self, pinned: set[Path]) -> None:
+        self._pinned = set(pinned)
+
+    def focus_search(self) -> None:
+        self.search_input.setFocus()
+        self.search_input.selectAll()
+
+    def target_directory(self) -> Path:
+        """Retorna a subpasta selecionada (ou pasta pai da nota selecionada)."""
+        item = self.tree.currentItem()
+        if item is not None:
+            path = Path(item.data(0, PATH_ROLE))
+            is_dir = bool(item.data(0, IS_DIR_ROLE))
+            return path if is_dir else path.parent
+        return self._root_folder or Path.home()
+
+    def set_notes(self, _notes: list[Path], current: Path | None) -> None:
+        """Reconstrói a árvore de diretórios e notas preservando seleção e expansão."""
+        if self.tree.state() == QAbstractItemView.State.EditingState:
+            return
+        self._current_note = current
+        self._rebuild_tree()
+
+    def _rebuild_tree(self) -> None:
+        if not self._root_folder or not self._root_folder.is_dir():
+            self.tree.clear()
+            self.empty_label.show()
+            self._update_item_actions()
+            return
+
+        query = self.search_input.text().strip()
+        matching_notes = (
+            storage.search_notes(self._root_folder, query) if query else None
+        )
+
+        scroll = self.tree.verticalScrollBar().value()
+        self.tree.blockSignals(True)
+        self.tree.clear()
+
+        total_items = self._populate_dir(
+            self._root_folder,
+            self.tree.invisibleRootItem(),
+            matching_notes,
+            force_expand=bool(query),
+        )
+
+        self.tree.blockSignals(False)
+        self.tree.verticalScrollBar().setValue(scroll)
+        self.empty_label.setText(
+            "Nenhum resultado para a busca" if query else "Nenhuma nota nesta pasta"
+        )
+        self.empty_label.setVisible(total_items == 0)
         self._update_item_actions()
 
+    def _populate_dir(
+        self,
+        directory: Path,
+        parent_item: QTreeWidgetItem,
+        matching_notes: set[Path] | None,
+        force_expand: bool,
+    ) -> int:
+        count = 0
+        folder_icon = self._icon("folder")
+        file_icon = self._icon("file")
+        pin_icon = self._icon("pin")
+
+        # 1. Subpastas
+        for sub in storage.list_subfolders(directory):
+            dir_item = QTreeWidgetItem()
+            dir_item.setText(0, sub.name)
+            dir_item.setIcon(0, folder_icon)
+            dir_item.setData(0, PATH_ROLE, str(sub))
+            dir_item.setData(0, IS_DIR_ROLE, True)
+            dir_item.setToolTip(0, str(sub.relative_to(self._root_folder)))
+            dir_item.setFlags(dir_item.flags() | Qt.ItemFlag.ItemIsEditable)
+
+            sub_count = self._populate_dir(sub, dir_item, matching_notes, force_expand)
+            if matching_notes is not None and sub_count == 0:
+                continue
+            parent_item.addChild(dir_item)
+            should_expand = (
+                force_expand
+                or sub in self._expanded_dirs
+                or (self._current_note is not None and self._current_note.is_relative_to(sub))
+            )
+            dir_item.setExpanded(should_expand)
+            if should_expand:
+                self._expanded_dirs.add(sub)
+            count += 1 + sub_count
+
+        # 2. Notas (.md) diretas desta pasta
+        direct_notes = storage.list_notes(
+            directory,
+            recursive=False,
+            sort_by=self._sort_by,
+            pinned=self._pinned,
+        )
+        for path in direct_notes:
+            if matching_notes is not None and path not in matching_notes:
+                continue
+            is_pinned = path in self._pinned
+            item = QTreeWidgetItem()
+            item.setText(0, path.stem)
+            item.setIcon(0, pin_icon if is_pinned else file_icon)
+            item.setData(0, PATH_ROLE, str(path))
+            item.setData(0, IS_DIR_ROLE, False)
+            try:
+                rel_tip = str(path.relative_to(self._root_folder))
+            except ValueError:
+                rel_tip = path.name
+            item.setToolTip(0, f"Fixada · {rel_tip}" if is_pinned else rel_tip)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+            parent_item.addChild(item)
+            if self._current_note is not None and path == self._current_note:
+                self.tree.setCurrentItem(item)
+            count += 1
+
+        return count
+
     def select(self, path: Path | None) -> None:
-        self.list.blockSignals(True)
+        self._current_note = path
+        self.tree.blockSignals(True)
         item = self._item_for(path) if path else None
         if item:
-            self.list.setCurrentItem(item)
-            self.list.scrollToItem(item)
+            parent = item.parent()
+            while parent is not None:
+                parent.setExpanded(True)
+                p_path = parent.data(0, PATH_ROLE)
+                if p_path:
+                    self._expanded_dirs.add(Path(p_path))
+                parent = parent.parent()
+            self.tree.setCurrentItem(item)
+            self.tree.scrollToItem(item)
         else:
-            self.list.clearSelection()
-            self.list.setCurrentItem(None)
-        self.list.blockSignals(False)
+            self.tree.clearSelection()
+            self.tree.setCurrentItem(None)
+        self.tree.blockSignals(False)
         self._update_item_actions()
 
     def start_rename(self, path: Path) -> None:
         item = self._item_for(path)
         if item:
-            self.list.scrollToItem(item)
-            self.list.setFocus()
-            self.list.editItem(item)
+            self.tree.scrollToItem(item)
+            self.tree.setFocus()
+            self.tree.editItem(item, 0)
 
     def is_renaming(self) -> bool:
-        return self.list.state() == QAbstractItemView.State.EditingState
+        return self.tree.state() == QAbstractItemView.State.EditingState
 
     def apply_theme(self, p: Palette, is_dark: bool) -> None:
         self._palette = p
         self.folder_btn.setIcon(icons.icon("folder", p.muted))
         self.new_btn.setIcon(icons.icon("plus", p.muted))
+        self.new_folder_btn.setIcon(icons.icon("folder_plus", p.muted))
         self.rename_btn.setIcon(icons.icon("pencil", p.muted))
         self.delete_btn.setIcon(icons.icon("trash", p.muted))
+        self._update_sort_icon()
         if is_dark:
             self.theme_btn.setIcon(icons.icon("sun", p.muted))
             self.theme_btn.setText("Tema claro")
         else:
             self.theme_btn.setIcon(icons.icon("moon", p.muted))
             self.theme_btn.setText("Tema escuro")
-        file_icon = self._icon("file")
-        for i in range(self.list.count()):
-            self.list.item(i).setIcon(file_icon)
+        self._refresh_tree_icons(self.tree.invisibleRootItem())
 
     # ------------------------------------------------------------------ #
     # Internos                                                           #
     # ------------------------------------------------------------------ #
 
+    def _update_sort_icon(self) -> None:
+        color = self._palette.muted if self._palette else "#8f8e8a"
+        if self._sort_by == "recent":
+            self.sort_btn.setIcon(icons.icon("clock", color))
+            self.sort_btn.setToolTip("Ordenado por modificadas recentemente (clique para A–Z)")
+        else:
+            self.sort_btn.setIcon(icons.icon("sort_az", color))
+            self.sort_btn.setToolTip("Ordenado de A–Z (clique para ordenar por recentes)")
+
+    def _toggle_sort(self) -> None:
+        self._sort_by = "recent" if self._sort_by == "name" else "name"
+        self._update_sort_icon()
+        self.sortOrderChanged.emit(self._sort_by)
+        self._rebuild_tree()
+
+    def _refresh_tree_icons(self, parent: QTreeWidgetItem) -> None:
+        folder_icon = self._icon("folder")
+        file_icon = self._icon("file")
+        pin_icon = self._icon("pin")
+        for i in range(parent.childCount()):
+            child = parent.child(i)
+            path = Path(child.data(0, PATH_ROLE))
+            is_dir = bool(child.data(0, IS_DIR_ROLE))
+            if is_dir:
+                child.setIcon(0, folder_icon)
+                self._refresh_tree_icons(child)
+            else:
+                child.setIcon(0, pin_icon if path in self._pinned else file_icon)
+
+    def _on_search_changed(self) -> None:
+        self._rebuild_tree()
+
+    def _on_item_expanded(self, item: QTreeWidgetItem) -> None:
+        raw = item.data(0, PATH_ROLE)
+        if raw:
+            self._expanded_dirs.add(Path(raw))
+
+    def _on_item_collapsed(self, item: QTreeWidgetItem) -> None:
+        raw = item.data(0, PATH_ROLE)
+        if raw:
+            self._expanded_dirs.discard(Path(raw))
+
     def _update_item_actions(self) -> None:
-        has_current = self.list.currentItem() is not None
+        has_current = self.tree.currentItem() is not None
         self.rename_btn.setEnabled(has_current)
         self.delete_btn.setEnabled(has_current)
 
     def _rename_selected(self) -> None:
-        item = self.list.currentItem()
+        item = self.tree.currentItem()
         if item is not None:
-            self.start_rename(Path(item.data(PATH_ROLE)))
+            self.start_rename(Path(item.data(0, PATH_ROLE)))
 
     def _delete_selected(self) -> None:
-        item = self.list.currentItem()
+        item = self.tree.currentItem()
         if item is not None:
-            self.deleteRequested.emit(Path(item.data(PATH_ROLE)))
+            self.deleteRequested.emit(Path(item.data(0, PATH_ROLE)))
 
     def _icon(self, name: str):
         color = self._palette.muted if self._palette else "#8f8e8a"
         return icons.icon(name, color)
 
-    def _item_for(self, path: Path) -> QListWidgetItem | None:
-        for i in range(self.list.count()):
-            item = self.list.item(i)
-            if Path(item.data(PATH_ROLE)) == path:
-                return item
+    def _item_for(self, path: Path) -> QTreeWidgetItem | None:
+        def walk(parent: QTreeWidgetItem) -> QTreeWidgetItem | None:
+            for i in range(parent.childCount()):
+                child = parent.child(i)
+                if Path(child.data(0, PATH_ROLE)) == path:
+                    return child
+                found = walk(child)
+                if found is not None:
+                    return found
+            return None
+
+        return walk(self.tree.invisibleRootItem())
+
+    def _first_note_item(self, parent: QTreeWidgetItem) -> QTreeWidgetItem | None:
+        for i in range(parent.childCount()):
+            child = parent.child(i)
+            if not child.data(0, IS_DIR_ROLE):
+                return child
+            found = self._first_note_item(child)
+            if found is not None:
+                return found
         return None
 
-    def _on_current_changed(self, current: QListWidgetItem | None, _prev) -> None:
+    def _on_current_changed(self, current: QTreeWidgetItem | None, _prev) -> None:
         self._update_item_actions()
-        if current is not None:
-            self.noteActivated.emit(Path(current.data(PATH_ROLE)))
+        if current is not None and not current.data(0, IS_DIR_ROLE):
+            self.noteActivated.emit(Path(current.data(0, PATH_ROLE)))
 
     def _queue_rename(self, path: Path, new_name: str) -> None:
         self._pending_rename = (path, new_name)
@@ -271,29 +491,59 @@ class Sidebar(QFrame):
         QTimer.singleShot(0, emit)
 
     def _show_context_menu(self, pos) -> None:
-        item = self.list.itemAt(pos)
+        item = self.tree.itemAt(pos)
         menu = QMenu(self)
+        target_dir = self._root_folder or Path.home()
+
         if item is not None:
-            path = Path(item.data(PATH_ROLE))
+            path = Path(item.data(0, PATH_ROLE))
+            is_dir = bool(item.data(0, IS_DIR_ROLE))
+            target_dir = path if is_dir else path.parent
+
+            if not is_dir:
+                is_pinned = path in self._pinned
+                pin_label = "Desafixar do topo" if is_pinned else "Fixar no topo"
+                pin_act = menu.addAction(self._icon("pin"), pin_label)
+                pin_act.triggered.connect(lambda: self.pinToggleRequested.emit(path))
+                menu.addSeparator()
+
             rename = menu.addAction(self._icon("pencil"), "Renomear")
             rename.setShortcut("F2")
             rename.triggered.connect(lambda: self.start_rename(path))
+
             delete = menu.addAction(self._icon("trash"), "Excluir")
             delete.setShortcut("Del")
             delete.triggered.connect(lambda: self.deleteRequested.emit(path))
             menu.addSeparator()
-        new = menu.addAction(self._icon("plus"), "Nova nota")
-        new.triggered.connect(self.newNoteRequested)
-        menu.exec(self.list.viewport().mapToGlobal(pos))
+
+        new_note = menu.addAction(self._icon("plus"), "Nova nota aqui")
+        new_note.triggered.connect(lambda: self.newNoteRequested.emit(target_dir))
+
+        new_sub = menu.addAction(self._icon("folder_plus"), "Nova subpasta")
+        new_sub.triggered.connect(lambda: self.newFolderRequested.emit(target_dir))
+
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def eventFilter(self, obj, event) -> bool:
-        if obj is self.list and event.type() == QEvent.Type.KeyPress and not self.is_renaming():
-            item = self.list.currentItem()
+        if obj is self.search_input and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key == Qt.Key.Key_Escape:
+                self.search_input.clear()
+                self.renameFinished.emit()
+                return True
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Down):
+                first = self._first_note_item(self.tree.invisibleRootItem())
+                if first is not None:
+                    self.tree.setCurrentItem(first)
+                    self.tree.setFocus()
+                return True
+        if obj is self.tree and event.type() == QEvent.Type.KeyPress and not self.is_renaming():
+            item = self.tree.currentItem()
             key = event.key()
             if item is not None and key == Qt.Key.Key_F2:
-                self.start_rename(Path(item.data(PATH_ROLE)))
+                self.start_rename(Path(item.data(0, PATH_ROLE)))
                 return True
             if item is not None and key in (Qt.Key.Key_Delete,):
-                self.deleteRequested.emit(Path(item.data(PATH_ROLE)))
+                self.deleteRequested.emit(Path(item.data(0, PATH_ROLE)))
                 return True
         return super().eventFilter(obj, event)

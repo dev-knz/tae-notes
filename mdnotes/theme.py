@@ -145,28 +145,44 @@ QToolButton:pressed, QPushButton#SidebarAction:pressed {{
     background: {p.selected};
 }}
 
-/* ---------- Lista de notas ---------- */
-QListWidget#NoteList {{
+/* ---------- Busca na barra lateral ---------- */
+QLineEdit#SidebarSearch {{
+    background: {p.hover};
+    color: {p.text_strong};
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 4px 8px;
+    font-size: 12.5px;
+    selection-background-color: {p.selected};
+    selection-color: {p.text_strong};
+}}
+QLineEdit#SidebarSearch:focus {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+}}
+
+/* ---------- Lista / Árvore de notas ---------- */
+QListWidget#NoteList, QTreeWidget#NoteTree {{
     background: transparent;
     border: none;
     color: {p.text};
     font-size: 13.5px;
     padding: 2px 0;
 }}
-QListWidget#NoteList::item {{
+QListWidget#NoteList::item, QTreeWidget#NoteTree::item {{
     padding: 5px 8px;
-    margin: 1px 8px;
+    margin: 1px 8px 1px 4px;
     border-radius: 5px;
     border: none;
 }}
-QListWidget#NoteList::item:hover {{
+QListWidget#NoteList::item:hover, QTreeWidget#NoteTree::item:hover {{
     background: {p.hover};
 }}
-QListWidget#NoteList::item:selected {{
+QListWidget#NoteList::item:selected, QTreeWidget#NoteTree::item:selected {{
     background: {p.selected};
     color: {p.text_strong};
 }}
-QListWidget#NoteList QLineEdit {{
+QListWidget#NoteList QLineEdit, QTreeWidget#NoteTree QLineEdit {{
     background: {p.input_bg};
     color: {p.text_strong};
     border: 1px solid {p.accent};
@@ -176,7 +192,7 @@ QListWidget#NoteList QLineEdit {{
     selection-color: {p.text_strong};
 }}
 
-/* ---------- Barra superior do editor ---------- */
+/* ---------- Barra superior do editor e busca local (Ctrl+F) ---------- */
 QFrame#TopBar {{
     background: {p.editor_bg};
     border: none;
@@ -184,6 +200,18 @@ QFrame#TopBar {{
 QLabel#TitleLabel {{
     color: {p.muted};
     font-size: 13px;
+}}
+QFrame#FindBar {{
+    background: {p.sidebar_bg};
+    border: 1px solid {p.border};
+    border-radius: 6px;
+}}
+QLineEdit#FindInput {{
+    background: transparent;
+    color: {p.text_strong};
+    border: none;
+    padding: 3px 6px;
+    font-size: 12.5px;
 }}
 
 /* ---------- Divisor ---------- */
