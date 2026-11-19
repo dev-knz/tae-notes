@@ -1,0 +1,314 @@
+/*
+ * Estilo do editor — limpo, inspirado em Notion/Typora.
+ * Os temas são controlados pelo atributo data-theme no <html>.
+ */
+
+:root {
+  --font-text: "Inter", "Noto Sans", "Segoe UI", system-ui, -apple-system,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", "Hack",
+    "DejaVu Sans Mono", ui-monospace, monospace;
+
+  --measure: 720px;          /* largura máxima da linha de texto */
+  --font-size: 16.5px;
+  --line-height: 1.72;
+}
+
+:root,
+[data-theme="light"] {
+  --bg: #fbfbfa;
+  --text: #37352f;
+  --text-strong: #2a2925;
+  --muted: #8f8e8a;
+  --faint: #b9b8b4;
+  --border: #e6e5e1;
+  --code-bg: #f2f1ee;
+  --code-text: #3b3a36;
+  --inline-code-text: #b4513e;
+  --quote-bar: #d9d8d4;
+  --selection: rgba(45, 120, 200, 0.16);
+  --link: #37352f;
+  --link-underline: rgba(55, 53, 47, 0.35);
+  --checkbox: #6f6e69;
+  --scrollbar: rgba(0, 0, 0, 0.14);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #1f1f1f;
+  --text: #d6d6d3;
+  --text-strong: #ebebe8;
+  --muted: #8a8a86;
+  --faint: #5c5c59;
+  --border: #333331;
+  --code-bg: #2a2a29;
+  --code-text: #dcdcd8;
+  --inline-code-text: #e08f7a;
+  --quote-bar: #4a4a47;
+  --selection: rgba(110, 160, 220, 0.25);
+  --link: #d6d6d3;
+  --link-underline: rgba(214, 214, 211, 0.4);
+  --checkbox: #a5a5a1;
+  --scrollbar: rgba(255, 255, 255, 0.14);
+  color-scheme: dark;
+}
+
+/* ------------------------------------------------------------------ */
+/* Base                                                                */
+/* ------------------------------------------------------------------ */
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-text);
+  font-size: var(--font-size);
+  line-height: var(--line-height);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  font-feature-settings: "cv11", "ss01", "calt";
+  transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+::selection { background: var(--selection); }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar);
+  border-radius: 10px;
+  border: 3px solid var(--bg);
+}
+
+.page {
+  max-width: calc(var(--measure) + 96px);
+  margin: 0 auto;
+  padding: 56px 48px 40vh;   /* espaço extra no fim para não escrever "colado" na borda */
+  min-height: 100vh;
+}
+
+/* ------------------------------------------------------------------ */
+/* Estado vazio                                                        */
+/* ------------------------------------------------------------------ */
+
+.empty-state {
+  margin-top: 26vh;
+  text-align: center;
+  color: var(--muted);
+  user-select: none;
+}
+.empty-state .message {
+  font-size: 1.15rem;
+  color: var(--text);
+  opacity: 0.7;
+  margin: 0 0 6px;
+}
+.empty-state .hint { font-size: 0.9rem; margin: 0; }
+kbd {
+  font-family: var(--font-mono);
+  font-size: 0.78em;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--code-bg);
+}
+
+/* ------------------------------------------------------------------ */
+/* Área de edição (ProseMirror / Milkdown)                             */
+/* ------------------------------------------------------------------ */
+
+.editor { position: relative; }
+
+.editor .ProseMirror {
+  outline: none;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  caret-color: var(--text-strong);
+  min-height: 60vh;
+}
+
+/* Placeholder do documento vazio */
+.editor.is-empty .ProseMirror > p:first-child::before {
+  content: "Comece a escrever…  Use # para títulos, - para listas, **texto** para negrito";
+  color: var(--faint);
+  pointer-events: none;
+  position: absolute;
+}
+
+.ProseMirror > *:first-child { margin-top: 0; }
+
+.ProseMirror p { margin: 0.35em 0 0.75em; }
+
+/* Títulos */
+.ProseMirror h1,
+.ProseMirror h2,
+.ProseMirror h3,
+.ProseMirror h4,
+.ProseMirror h5,
+.ProseMirror h6 {
+  color: var(--text-strong);
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.012em;
+  margin: 1.6em 0 0.45em;
+}
+.ProseMirror h1 { font-size: 2.05em; font-weight: 700; letter-spacing: -0.022em; margin-top: 1.2em; }
+.ProseMirror h2 { font-size: 1.55em; letter-spacing: -0.016em; }
+.ProseMirror h3 { font-size: 1.25em; }
+.ProseMirror h4 { font-size: 1.08em; }
+.ProseMirror h5 { font-size: 1em; }
+.ProseMirror h6 { font-size: 0.92em; color: var(--muted); }
+
+/* Ênfase */
+.ProseMirror strong { font-weight: 650; color: var(--text-strong); }
+.ProseMirror em { font-style: italic; }
+.ProseMirror del { color: var(--muted); }
+
+/* Links */
+.ProseMirror a {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: var(--link-underline);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  cursor: text;
+}
+.ProseMirror a:hover { text-decoration-color: var(--link); }
+
+/* Listas */
+.ProseMirror ul,
+.ProseMirror ol {
+  padding-left: 1.6em;
+  margin: 0.3em 0 0.8em;
+}
+.ProseMirror li { margin: 0.12em 0; padding-left: 0.2em; }
+.ProseMirror li > p { margin: 0; }
+.ProseMirror li::marker { color: var(--muted); }
+.ProseMirror ul ul { list-style-type: circle; }
+.ProseMirror ul ul ul { list-style-type: square; }
+
+/* Lista de tarefas */
+.ProseMirror li[data-item-type="task"] {
+  list-style: none;
+  position: relative;
+}
+.ProseMirror li[data-item-type="task"]::before {
+  content: "";
+  position: absolute;
+  left: -1.45em;
+  top: 0.36em;
+  width: 0.95em;
+  height: 0.95em;
+  border: 1.5px solid var(--checkbox);
+  border-radius: 3px;
+  cursor: pointer;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 80%;
+}
+.ProseMirror li[data-item-type="task"][data-checked="true"]::before {
+  background-color: var(--checkbox);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round' d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E");
+}
+.ProseMirror li[data-item-type="task"][data-checked="true"] > p {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--faint);
+}
+
+/* Citação */
+.ProseMirror blockquote {
+  margin: 0.8em 0;
+  padding: 0.05em 0 0.05em 1em;
+  border-left: 3px solid var(--quote-bar);
+  color: var(--text);
+  opacity: 0.88;
+}
+.ProseMirror blockquote p { margin: 0.3em 0; }
+
+/* Linha horizontal */
+.ProseMirror hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 2em 0;
+}
+.ProseMirror hr.ProseMirror-selectednode { border-top-color: var(--muted); }
+
+/* Código */
+.ProseMirror code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: var(--code-bg);
+  color: var(--inline-code-text);
+  padding: 0.15em 0.38em;
+  border-radius: 4px;
+}
+.ProseMirror pre {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  line-height: 1.6;
+  background: var(--code-bg);
+  color: var(--code-text);
+  padding: 1em 1.2em;
+  border-radius: 6px;
+  margin: 0.9em 0 1.1em;
+  overflow-x: auto;
+  white-space: pre;
+  tab-size: 4;
+}
+.ProseMirror pre code {
+  background: none;
+  color: inherit;
+  padding: 0;
+  font-size: 1em;
+  border-radius: 0;
+}
+
+/* Imagens */
+.ProseMirror img {
+  max-width: 100%;
+  border-radius: 4px;
+  display: inline-block;
+}
+.ProseMirror img.ProseMirror-selectednode { outline: 2px solid var(--selection); }
+
+/* Tabelas (GFM) */
+.ProseMirror table {
+  border-collapse: collapse;
+  margin: 1em 0;
+  width: 100%;
+  font-size: 0.95em;
+  table-layout: fixed;
+  overflow: hidden;
+}
+.ProseMirror th,
+.ProseMirror td {
+  border: 1px solid var(--border);
+  padding: 0.45em 0.7em;
+  vertical-align: top;
+  text-align: left;
+}
+.ProseMirror th { font-weight: 600; background: var(--code-bg); }
+.ProseMirror td p,
+.ProseMirror th p { margin: 0; }
+.ProseMirror .selectedCell { background: var(--selection); }
+
+/* Cursores auxiliares do ProseMirror */
+.ProseMirror-gapcursor { display: none; pointer-events: none; position: absolute; }
+.ProseMirror-gapcursor:after {
+  content: "";
+  display: block;
+  position: absolute;
+  top: -2px;
+  width: 20px;
+  border-top: 1px solid var(--text);
+  animation: gapcursor-blink 1.1s steps(2, start) infinite;
+}
+@keyframes gapcursor-blink { to { visibility: hidden; } }
+.ProseMirror-focused .ProseMirror-gapcursor { display: block; }
+.ProseMirror-hideselection *::selection { background: transparent; }
+.ProseMirror-selectednode { outline: none; }
