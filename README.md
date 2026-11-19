@@ -4,25 +4,38 @@ Aplicativo desktop minimalista em **Python + PySide6** para anotações em Markd
 
 ## Principais Recursos
 
-- **Janela dividida (`QSplitter`) com barra lateral retrátil**:
-  - Escolha qualquer pasta local para armazenar seus arquivos `.md`.
-  - Crie (`+ Nova nota` ou `Ctrl+N`), renomeie (botão de lápis, duplo-clique, menu de contexto ou `F2`) e exclua (botão de lixeira, menu de contexto ou `Del` — enviando para a lixeira do sistema).
-  - Oculte/exiba a barra lateral com animação suave pelo botão no topo ou com `Ctrl+\`.
-  - Monitoramento automático da pasta (`QFileSystemWatcher`) para refletir alterações externas.
+### 1. Experiência de Escrita no Editor
 - **Editor Markdown WYSIWYG / Live Preview local (`QWebEngineView` + Milkdown)**:
-  - Empacotado localmente em `mdnotes/web/editor.js` (funciona 100% offline, sem depender de CDN em tempo de execução).
-  - Formatação instantânea ao digitar `# Título`, `## Subtítulo`, listas `- `, listas de tarefas `- [ ] `, `**negrito**`, `*itálico*`, `` `código` ``, blocos ```` ``` ````, citações `>` e tabelas GFM, ocultando os símbolos de marcação na visualização.
-  - Leitura e gravação sempre em **Markdown puro (`.md`)** no disco.
-- **Auto-save silencioso e atômico**:
-  - Salva automaticamente após uma breve pausa na digitação (debounce de 500 ms).
-  - Executa `flush` imediato ao trocar de nota, trocar de pasta ou fechar a janela, com escrita atômica via arquivo temporário + `os.replace`.
-- **Visual minimalista e Temas Claro / Escuro**:
-  - Botão na barra lateral (ou `Ctrl+Shift+L`) para alternar entre **Tema Claro** (off-white `#fbfbfa`, texto `#37352f`) e **Tema Escuro** (grafite `#1f1f1f`, texto `#d6d6d3`).
-  - Tipografia confortável para leitura (`Inter` / sans-serif limpa para texto e `JetBrains Mono` / monoespaçada para código) com largura máxima de linha centralizada (`720px`).
+  - Empacotado localmente em `mdnotes/web/editor.js` (100% offline, sem CDN em tempo de execução).
+  - Formatação instantânea ao digitar `# Título`, `## Subtítulo`, listas `- `, listas de tarefas `- [ ] `, `**negrito**`, `*itálico*`, `` `código` ``, blocos ```` ``` ````, citações `>` e tabelas GFM.
+- **Menu `/` (Slash Commands) estilo Notion**:
+  - Digite `/` no início de uma linha para abrir o menu flutuante com filtro em tempo real e navegação pelas setas (`Título 1/2/3`, `Lista com marcadores`, `Lista numerada`, `Lista de tarefas`, `Citação`, `Bloco de código`, `Tabela`, `Divisor`).
+- **Toolbar flutuante ao selecionar texto (Bubble Tooltip)**:
+  - Selecione qualquer trecho de texto para aplicar **Negrito**, *Itálico*, ~~Tachado~~, `Código inline` ou inserir/remover **Link**.
+- **Syntax Highlighting em blocos de código**:
+  - Realce automático de sintaxe (`highlight.js`) com badge da linguagem no canto superior direito para Python, C/C++, JavaScript/TypeScript, Bash, JSON, HTML/CSS, SQL, Rust, Go, YAML, Java e Markdown.
+- **Colar e arrastar imagens (`Ctrl+V` / Drag & Drop)**:
+  - Cole prints da área de transferência ou arraste imagens para o editor: o arquivo é salvo automaticamente na subpasta `assets/` e referenciado como Markdown puro (`![imagem](assets/img-....png)`).
+
+### 2. Organização e Navegação
+- **Busca instantânea (`Ctrl+P` e `Ctrl+F`)**:
+  - **`Ctrl+P`**: filtra notas e subpastas na barra lateral em tempo real tanto pelo **nome** quanto pelo **conteúdo interno dos arquivos `.md`**.
+  - **`Ctrl+F`**: barra de busca local no topo do editor para localizar termos dentro da nota aberta (`Enter` próximo, `Shift+Enter` anterior, `Esc` fechar).
+- **Árvore de diretórios e subpastas**:
+  - Organize notas em subpastas expansíveis, crie novas pastas (`Ctrl+Shift+N` ou botão de nova subpasta), renomeie (`F2` ou duplo-clique) e exclua enviando para a lixeira do sistema.
+- **Ordenação e Notas Fixadas**:
+  - Alterne entre ordenação **A–Z** e **Modificadas recentemente** pelo botão no cabeçalho da barra lateral.
+  - Fixe notas importantes no topo pelo menu de contexto (**Fixar no topo**).
+
+### 3. Auto-save, Temas e Empacotamento Linux
+- **Auto-save silencioso e atômico**: debounce de 500 ms + `flush()` imediato ao trocar de nota ou fechar a janela.
+- **Temas Claro e Escuro**: alternância instantânea pelo rodapé da barra lateral ou `Ctrl+Shift+L`.
+- **Integração com o Linux (`.desktop` + `pyproject.toml`)**:
+  - Instale o atalho e o ícone SVG diretamente no seu launcher (Rofi / Wofi / GNOME / KDE) com `python main.py --install-desktop`.
 
 ## Requisitos
 
-No Arch Linux (já instalados):
+No Arch Linux:
 
 ```bash
 sudo pacman -S pyside6 qt6-webengine
@@ -34,50 +47,39 @@ sudo pacman -S pyside6 qt6-webengine
 python main.py
 ```
 
-Ou como módulo:
+Você também pode abrir uma pasta ou um arquivo `.md` específico pela linha de comando:
 
 ```bash
-python -m mdnotes.app
+python main.py ~/Notas
+python main.py ~/Notas/ideias.md
+```
+
+### Instalar no menu de aplicativos do Linux (`.desktop`)
+
+```bash
+python main.py --install-desktop
+```
+
+Para remover o atalho do sistema:
+
+```bash
+python main.py --uninstall-desktop
 ```
 
 ## Atalhos de Teclado
 
 | Atalho | Ação |
 | --- | --- |
-| `Ctrl+N` | Nova nota |
-| `Ctrl+O` | Escolher pasta de notas |
+| `/` (no editor) | Abrir menu Slash de blocos e comandos |
+| `Ctrl+N` | Nova nota (na pasta atual ou subpasta selecionada) |
+| `Ctrl+Shift+N` | Nova subpasta |
+| `Ctrl+P` | Buscar notas por título ou conteúdo |
+| `Ctrl+F` | Buscar texto dentro da nota aberta |
+| `Ctrl+O` | Escolher pasta raiz de notas |
 | `Ctrl+S` | Forçar salvamento imediato |
-| `F2` / Duplo-clique | Renomear nota selecionada |
-| `Delete` | Excluir nota selecionada (move para a lixeira) |
+| `F2` / Duplo-clique | Renomear nota ou subpasta selecionada |
+| `Delete` | Excluir nota ou subpasta selecionada (move para a lixeira) |
 | `Ctrl+\` ou `Ctrl+Shift+B` | Mostrar / ocultar barra lateral |
 | `Ctrl+Shift+L` | Alternar entre Tema Claro e Tema Escuro |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Ajustar zoom do editor |
 | `Ctrl+Clique` em link | Abrir link no navegador padrão |
-
-## Estrutura do Projeto
-
-```text
-mdnotes/
-├── main.py              # Ponto de entrada rápido (python main.py)
-├── mdnotes/
-│   ├── app.py           # Inicialização do QApplication e configurações globais
-│   ├── window.py        # MainWindow (QSplitter, animação da barra lateral, atalhos, auto-save)
-│   ├── sidebar.py       # Barra lateral (pasta, + Nova nota, renomear, excluir, tema)
-│   ├── editor.py        # EditorView (QWebEngineView + ponte QWebChannel)
-│   ├── storage.py       # Leitura/escrita atômica de .md, ordenação natural e lixeira
-│   ├── theme.py         # Paletas e QSS dos temas Claro e Escuro
-│   ├── icons.py         # Ícones SVG minimalistas recoloridos dinamicamente
-│   └── web/             # Página e bundle local do editor Milkdown
-│       ├── index.html
-│       ├── editor.css
-│       └── editor.js
-└── editor/              # Código-fonte JS do bundle Milkdown (esbuild)
-    ├── package.json
-    └── src/main.js
-```
-
-Para reconstruir o bundle JavaScript do editor (opcional, pois `mdnotes/web/editor.js` já está incluído):
-
-```bash
-npm --prefix editor run build
-```
