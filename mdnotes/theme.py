@@ -1,0 +1,286 @@
+"""Paletas e folha de estilo (QSS) dos temas claro e escuro."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from PySide6.QtGui import QColor, QPalette
+
+LIGHT = "light"
+DARK = "dark"
+
+
+@dataclass(frozen=True)
+class Palette:
+    name: str
+    sidebar_bg: str
+    editor_bg: str      # igual ao --bg do editor.css
+    text: str
+    text_strong: str
+    muted: str
+    hover: str
+    selected: str
+    border: str
+    input_bg: str
+    accent: str         # discreto: usado só em foco/seleção de texto
+    danger: str
+
+
+PALETTES: dict[str, Palette] = {
+    LIGHT: Palette(
+        name=LIGHT,
+        sidebar_bg="#f6f6f4",
+        editor_bg="#fbfbfa",
+        text="#37352f",
+        text_strong="#2a2925",
+        muted="#8f8e8a",
+        hover="#ecebe8",
+        selected="#e5e4e0",
+        border="#e8e7e3",
+        input_bg="#ffffff",
+        accent="#9aa7b4",
+        danger="#b5483a",
+    ),
+    DARK: Palette(
+        name=DARK,
+        sidebar_bg="#252525",
+        editor_bg="#1f1f1f",
+        text="#d6d6d3",
+        text_strong="#ebebe8",
+        muted="#8a8a86",
+        hover="#2f2f2e",
+        selected="#373736",
+        border="#303030",
+        input_bg="#1b1b1b",
+        accent="#5d6b78",
+        danger="#e07a6a",
+    ),
+}
+
+UI_FONT = '"Inter", "Noto Sans", "Segoe UI", "Cantarell", sans-serif'
+
+
+def palette(name: str) -> Palette:
+    return PALETTES.get(name, PALETTES[LIGHT])
+
+
+def qpalette(p: Palette) -> QPalette:
+    """QPalette coerente para diálogos e widgets nativos."""
+    qp = QPalette()
+    c = QColor
+    qp.setColor(QPalette.ColorRole.Window, c(p.sidebar_bg))
+    qp.setColor(QPalette.ColorRole.WindowText, c(p.text))
+    qp.setColor(QPalette.ColorRole.Base, c(p.input_bg))
+    qp.setColor(QPalette.ColorRole.AlternateBase, c(p.hover))
+    qp.setColor(QPalette.ColorRole.Text, c(p.text))
+    qp.setColor(QPalette.ColorRole.Button, c(p.sidebar_bg))
+    qp.setColor(QPalette.ColorRole.ButtonText, c(p.text))
+    qp.setColor(QPalette.ColorRole.Highlight, c(p.selected))
+    qp.setColor(QPalette.ColorRole.HighlightedText, c(p.text_strong))
+    qp.setColor(QPalette.ColorRole.ToolTipBase, c(p.input_bg))
+    qp.setColor(QPalette.ColorRole.ToolTipText, c(p.text))
+    qp.setColor(QPalette.ColorRole.PlaceholderText, c(p.muted))
+    qp.setColor(QPalette.ColorRole.Link, c(p.text))
+    for role in (QPalette.ColorRole.WindowText, QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText):
+        qp.setColor(QPalette.ColorGroup.Disabled, role, c(p.muted))
+    return qp
+
+
+def stylesheet(p: Palette) -> str:
+    return f"""
+* {{
+    font-family: {UI_FONT};
+    outline: 0;
+}}
+
+QMainWindow, QWidget#Central {{
+    background: {p.editor_bg};
+}}
+
+/* ---------- Barra lateral ---------- */
+QFrame#Sidebar {{
+    background: {p.sidebar_bg};
+    border: none;
+    border-right: 1px solid {p.border};
+}}
+QLabel#FolderLabel {{
+    color: {p.text_strong};
+    font-size: 13px;
+    font-weight: 600;
+    padding: 0 2px;
+}}
+QLabel#SectionLabel {{
+    color: {p.muted};
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    padding: 0 16px;
+}}
+QLabel#EmptyListLabel {{
+    color: {p.muted};
+    font-size: 12px;
+    padding: 6px 16px;
+}}
+
+QToolButton, QPushButton#SidebarAction {{
+    background: transparent;
+    color: {p.text};
+    border: none;
+    border-radius: 5px;
+    font-size: 13px;
+}}
+QToolButton {{
+    padding: 4px;
+}}
+QPushButton#SidebarAction {{
+    text-align: left;
+    padding: 6px 10px;
+    color: {p.muted};
+}}
+QToolButton:hover, QPushButton#SidebarAction:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+}}
+QToolButton:pressed, QPushButton#SidebarAction:pressed {{
+    background: {p.selected};
+}}
+
+/* ---------- Lista de notas ---------- */
+QListWidget#NoteList {{
+    background: transparent;
+    border: none;
+    color: {p.text};
+    font-size: 13.5px;
+    padding: 2px 0;
+}}
+QListWidget#NoteList::item {{
+    padding: 5px 8px;
+    margin: 1px 8px;
+    border-radius: 5px;
+    border: none;
+}}
+QListWidget#NoteList::item:hover {{
+    background: {p.hover};
+}}
+QListWidget#NoteList::item:selected {{
+    background: {p.selected};
+    color: {p.text_strong};
+}}
+QListWidget#NoteList QLineEdit {{
+    background: {p.input_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.accent};
+    border-radius: 4px;
+    padding: 1px 4px;
+    selection-background-color: {p.selected};
+    selection-color: {p.text_strong};
+}}
+
+/* ---------- Barra superior do editor ---------- */
+QFrame#TopBar {{
+    background: {p.editor_bg};
+    border: none;
+}}
+QLabel#TitleLabel {{
+    color: {p.muted};
+    font-size: 13px;
+}}
+
+/* ---------- Divisor ---------- */
+QSplitter::handle {{
+    background: transparent;
+}}
+
+/* ---------- Barras de rolagem finas ---------- */
+QScrollBar:vertical {{
+    background: transparent;
+    width: 8px;
+    margin: 2px;
+}}
+QScrollBar::handle:vertical {{
+    background: {p.selected};
+    border-radius: 2px;
+    min-height: 24px;
+}}
+QScrollBar::handle:vertical:hover {{
+    background: {p.muted};
+}}
+QScrollBar::add-line, QScrollBar::sub-line,
+QScrollBar::add-page, QScrollBar::sub-page {{
+    background: none;
+    height: 0;
+    width: 0;
+}}
+QScrollBar:horizontal {{ height: 0; }}
+
+/* ---------- Menus, diálogos, dicas ---------- */
+QMenu {{
+    background: {p.input_bg};
+    color: {p.text};
+    border: 1px solid {p.border};
+    border-radius: 6px;
+    padding: 4px;
+}}
+QMenu::item {{
+    padding: 5px 22px 5px 10px;
+    border-radius: 4px;
+    font-size: 13px;
+}}
+QMenu::item:selected {{
+    background: {p.hover};
+    color: {p.text_strong};
+}}
+QMenu::item:disabled {{
+    color: {p.muted};
+}}
+QMenu::icon {{
+    padding-left: 8px;
+}}
+QMenu::separator {{
+    height: 1px;
+    background: {p.border};
+    margin: 4px 6px;
+}}
+QToolTip {{
+    background: {p.input_bg};
+    color: {p.text};
+    border: 1px solid {p.border};
+    border-radius: 4px;
+    padding: 4px 7px;
+    font-size: 12px;
+}}
+QMessageBox, QInputDialog, QDialog {{
+    background: {p.sidebar_bg};
+}}
+QMessageBox QLabel, QDialog QLabel {{
+    color: {p.text};
+    font-size: 13px;
+}}
+QDialog QPushButton, QMessageBox QPushButton {{
+    background: {p.input_bg};
+    color: {p.text};
+    border: 1px solid {p.border};
+    border-radius: 5px;
+    padding: 5px 14px;
+    min-width: 64px;
+    font-size: 13px;
+}}
+QDialog QPushButton:hover, QMessageBox QPushButton:hover {{
+    background: {p.hover};
+}}
+QDialog QPushButton:default, QMessageBox QPushButton:default {{
+    border-color: {p.accent};
+}}
+QDialog QLineEdit {{
+    background: {p.input_bg};
+    color: {p.text};
+    border: 1px solid {p.border};
+    border-radius: 5px;
+    padding: 5px 7px;
+}}
+QStatusBar {{
+    background: {p.editor_bg};
+    color: {p.danger};
+    font-size: 12px;
+}}
+"""
