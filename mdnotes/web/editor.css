@@ -9,7 +9,7 @@
   --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", "Hack",
     "DejaVu Sans Mono", ui-monospace, monospace;
 
-  --measure: 720px;          /* largura máxima da linha de texto */
+  --measure: 960px;          /* largura máxima da linha de texto */
   --font-size: 16.5px;
   --line-height: 1.72;
 }
@@ -85,8 +85,8 @@ html, body {
 
 .page {
   max-width: calc(var(--measure) + 96px);
-  margin: 0 auto;
-  padding: 56px 48px 40vh;   /* espaço extra no fim para não escrever "colado" na borda */
+  margin: 0;
+  padding: 40px 48px 40vh;   /* distância consistente da barra lateral + espaço no fim */
   min-height: 100vh;
 }
 
