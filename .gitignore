@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Editor JS dependencies (o bundle final fica em mdnotes/web/)
+editor/node_modules/

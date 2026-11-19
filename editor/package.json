@@ -1,0 +1,17 @@
+{
+  "name": "notas-editor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Editor Markdown WYSIWYG (Milkdown) embutido no app Notas",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/main.js --bundle --format=iife --minify --target=chrome110 --legal-comments=eof --outfile=../mdnotes/web/editor.js",
+    "watch": "esbuild src/main.js --bundle --format=iife --sourcemap --target=chrome110 --outfile=../mdnotes/web/editor.js --watch"
+  },
+  "dependencies": {
+    "@milkdown/kit": "^7.23.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
