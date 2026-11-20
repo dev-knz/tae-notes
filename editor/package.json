@@ -1,8 +1,8 @@
 {
-  "name": "notas-editor",
-  "version": "1.0.0",
+  "name": "tae-notes-editor",
+  "version": "1.1.0",
   "private": true,
-  "description": "Editor Markdown WYSIWYG (Milkdown) embutido no app Notas",
+  "description": "Editor Markdown WYSIWYG (Milkdown) embutido no Tae Notes",
   "type": "module",
   "scripts": {
     "build": "esbuild src/main.js --bundle --format=iife --minify --target=chrome110 --legal-comments=eof --outfile=../mdnotes/web/editor.js",

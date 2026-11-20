@@ -7,7 +7,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QSettings, Qt, QTimer
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -16,6 +16,28 @@ from . import __app_name__, __version__
 PACKAGE_DIR = Path(__file__).resolve().parent
 ICON_PATH = PACKAGE_DIR / "assets" / "tae-notes.svg"
 MAIN_SCRIPT = PACKAGE_DIR.parent / "main.py"
+ORG_NAME = "TaeNotes"
+APP_SETTINGS_NAME = "TaeNotes"
+LEGACY_ORG_NAME = "Notas"
+LEGACY_APP_NAME = "Notas"
+
+
+def migrate_legacy_settings(
+    target: QSettings | None = None,
+    legacy: QSettings | None = None,
+) -> bool:
+    """Migra preferências salvas sob o identificador antigo ('Notas') para 'TaeNotes'."""
+    dst = target if target is not None else QSettings(ORG_NAME, APP_SETTINGS_NAME)
+    if dst.allKeys():
+        return False
+    src = legacy if legacy is not None else QSettings(LEGACY_ORG_NAME, LEGACY_APP_NAME)
+    keys = src.allKeys()
+    if not keys:
+        return False
+    for key in keys:
+        dst.setValue(key, src.value(key))
+    dst.sync()
+    return True
 
 
 def install_desktop_entry() -> int:
@@ -104,10 +126,10 @@ def main(argv: list[str] | None = None) -> int:
         return uninstall_desktop_entry()
 
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
-    # Mantém "Notas" nas chaves de QSettings para preservar preferências existentes.
-    QCoreApplication.setOrganizationName("Notas")
-    QCoreApplication.setApplicationName("Notas")
+    QCoreApplication.setOrganizationName(ORG_NAME)
+    QCoreApplication.setApplicationName(APP_SETTINGS_NAME)
     QCoreApplication.setApplicationVersion(__version__)
+    migrate_legacy_settings()
 
     app = QApplication([sys.argv[0], *qt_extra])
     app.setApplicationDisplayName(__app_name__)
