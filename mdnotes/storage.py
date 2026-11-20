@@ -20,10 +20,32 @@ IGNORED_DIRS = {"assets", ".assets", ".git", "__pycache__", "node_modules"}
 # Caracteres proibidos em nomes de arquivo (cobre Linux, macOS e Windows).
 _INVALID_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _DATA_URL_RE = re.compile(r"^data:image/([a-zA-Z0-9+.-]+);base64,(.+)$", re.DOTALL)
+_ASSET_REF_RE = re.compile(r"assets/([^\s)\"'<>]+)")
+
+# Cache em memória para busca rápida: Path -> (mtime_ns, tamanho_bytes, texto_casefold)
+_SEARCH_CACHE: dict[Path, tuple[int, int, str]] = {}
 
 
 class NoteError(Exception):
     """Erro amigável (mensagem pode ser exibida ao usuário)."""
+
+
+def clear_search_cache() -> None:
+    """Limpa o cache em memória utilizado pela busca rápida."""
+    _SEARCH_CACHE.clear()
+
+
+def _read_note_casefold_cached(path: Path) -> str:
+    """Retorna o conteúdo da nota em casefold usando cache validado por mtime_ns e tamanho."""
+    st = path.stat()
+    cached = _SEARCH_CACHE.get(path)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    lowered = read_note(path).casefold()
+    if len(_SEARCH_CACHE) > 2048:
+        _SEARCH_CACHE.clear()
+    _SEARCH_CACHE[path] = (st.st_mtime_ns, st.st_size, lowered)
+    return lowered
 
 
 def natural_key(path: Path) -> list:
@@ -113,7 +135,7 @@ def search_notes(folder: Path, query: str) -> set[Path]:
             matches.add(note)
             continue
         try:
-            if q in read_note(note).casefold():
+            if q in _read_note_casefold_cached(note):
                 matches.add(note)
         except OSError:
             pass
@@ -144,6 +166,11 @@ def write_note(path: Path, text: str) -> bool:
         if path.exists():
             os.chmod(tmp, path.stat().st_mode & 0o777)
         os.replace(tmp, path)
+        try:
+            st = path.stat()
+            _SEARCH_CACHE[path] = (st.st_mtime_ns, st.st_size, text.casefold())
+        except OSError:
+            _SEARCH_CACHE.pop(path, None)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -205,7 +232,81 @@ def rename_note(path: Path, new_name: str) -> Path:
     if target.exists() and not same_file:
         kind = "uma pasta" if is_dir else "uma nota"
         raise NoteError(f'Já existe {kind} chamada "{name}".')
+    _SEARCH_CACHE.pop(path, None)
     os.replace(path, target)
+    return target
+
+
+def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
+    """Migra imagens locais de `old_dir/assets/` para `new_dir/assets/` ao mover uma nota."""
+    if old_dir == new_dir:
+        return
+    old_assets = old_dir / "assets"
+    if not old_assets.is_dir():
+        return
+    try:
+        content = read_note(note_path)
+    except OSError:
+        return
+    referenced = set(_ASSET_REF_RE.findall(content))
+    if not referenced:
+        return
+
+    # Verifica quais assets ainda são usados por outras notas em old_dir
+    still_used: set[str] = set()
+    for sibling in list_notes(old_dir, recursive=False):
+        if sibling == note_path:
+            continue
+        try:
+            still_used.update(_ASSET_REF_RE.findall(read_note(sibling)))
+        except OSError:
+            pass
+
+    new_assets = new_dir / "assets"
+    for asset_name in referenced:
+        src = old_assets / asset_name
+        if not src.is_file():
+            continue
+        new_assets.mkdir(parents=True, exist_ok=True)
+        dst = new_assets / asset_name
+        if not dst.exists():
+            if asset_name in still_used:
+                shutil.copy2(src, dst)
+            else:
+                shutil.move(str(src), str(dst))
+        elif asset_name not in still_used:
+            try:
+                src.unlink()
+            except OSError:
+                pass
+
+
+def move_item(path: Path, target_dir: Path) -> Path:
+    """Move uma nota (.md) ou subpasta para `target_dir`, migrando assets se necessário."""
+    if not path.exists():
+        raise NoteError("O item de origem não existe mais.")
+    if not target_dir.is_dir():
+        raise NoteError("A pasta de destino não é válida.")
+
+    old_dir = path.parent
+    if old_dir == target_dir:
+        return path
+
+    is_dir = path.is_dir()
+    if is_dir and (target_dir == path or target_dir.is_relative_to(path)):
+        raise NoteError("Não é possível mover uma pasta para dentro dela mesma.")
+
+    target = target_dir / path.name
+    if target.exists():
+        kind = "uma pasta" if is_dir else "uma nota"
+        label = path.name if is_dir else path.stem
+        raise NoteError(f'Já existe {kind} chamada "{label}" na pasta de destino.')
+
+    if not is_dir and path.suffix.lower() == NOTE_SUFFIX:
+        _migrate_note_assets(path, old_dir, target_dir)
+
+    _SEARCH_CACHE.pop(path, None)
+    shutil.move(str(path), str(target))
     return target
 
 
@@ -213,6 +314,7 @@ def delete_note(path: Path) -> None:
     """Move nota ou subpasta para a lixeira do sistema; fallback para remoção direta."""
     if not path.exists():
         return
+    _SEARCH_CACHE.pop(path, None)
     ok = QFile.moveToTrash(str(path))
     if isinstance(ok, tuple):
         ok = ok[0]
@@ -241,3 +343,41 @@ def save_image(base_dir: Path, data_url: str, hint_name: str = "") -> str:
     raw = base64.b64decode(b64_data)
     target.write_bytes(raw)
     return f"assets/{target.name}"
+
+
+def clean_orphan_assets(root_folder: Path) -> list[Path]:
+    """Move para a lixeira imagens em `assets/` que não são referenciadas por nenhuma nota."""
+    if not root_folder.is_dir():
+        return []
+
+    referenced_names: set[str] = set()
+    for note in list_notes(root_folder, recursive=True):
+        try:
+            content = read_note(note)
+        except OSError:
+            continue
+        for match in _ASSET_REF_RE.findall(content):
+            referenced_names.add(Path(match).name)
+
+    removed: list[Path] = []
+    for directory in iter_all_dirs(root_folder):
+        assets_dir = directory / "assets"
+        if not assets_dir.is_dir():
+            continue
+        try:
+            entries = sorted(assets_dir.iterdir(), key=natural_key)
+        except OSError:
+            continue
+        for asset in entries:
+            if asset.name.startswith(".") or not asset.is_file():
+                continue
+            if asset.name not in referenced_names:
+                delete_note(asset)
+                removed.append(asset)
+        try:
+            if assets_dir.is_dir() and not any(assets_dir.iterdir()):
+                assets_dir.rmdir()
+        except OSError:
+            pass
+
+    return removed
