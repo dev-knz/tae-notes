@@ -1,12 +1,12 @@
-"""Janela principal: barra lateral + editor, busca local, subpastas, auto-save e preferências."""
+"""Janela principal: barra lateral + editor, busca local, subpastas, sumário, exportação, auto-save e preferências."""
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from PySide6.QtCore import (
     QByteArray,
-    QEasingCurve,
     QEvent,
     QFileSystemWatcher,
     QSettings,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QSplitter,
     QToolButton,
@@ -54,6 +55,13 @@ class MainWindow(QMainWindow):
         self._sidebar_anim: QVariantAnimation | None = None
         self._open_request = 0
 
+        # Estado e metadados da nota aberta
+        self._editor_dirty = False
+        self._source_mode = False
+        self._headings: list[dict] = []
+        self._last_disk_text: str = ""
+        self._ignore_file_events_until: float = 0.0
+
         self.setWindowTitle(__app_name__)
         self.setMinimumSize(QSize(640, 420))
 
@@ -61,11 +69,14 @@ class MainWindow(QMainWindow):
         self._build_shortcuts()
         self._apply_theme()
 
-        # Observa a pasta e subpastas para refletir mudanças externas na árvore.
+        # Observa a pasta, subpastas e o arquivo aberto para refletir mudanças externas.
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(lambda _p: self._refresh_timer.start())
+        self._watcher.fileChanged.connect(self._on_watched_file_changed)
         self._refresh_timer = QTimer(self, singleShot=True, interval=200)
         self._refresh_timer.timeout.connect(self._refresh_list)
+        self._file_reload_timer = QTimer(self, singleShot=True, interval=250)
+        self._file_reload_timer.timeout.connect(self._check_external_file_change)
 
         self._restore_geometry()
 
@@ -83,12 +94,16 @@ class MainWindow(QMainWindow):
         self.sidebar.renameRequested.connect(self.rename_note)
         self.sidebar.renameFinished.connect(self._after_rename_editing)
         self.sidebar.deleteRequested.connect(self.delete_note)
+        self.sidebar.moveRequested.connect(self.move_item)
         self.sidebar.pinToggleRequested.connect(self.toggle_pin)
         self.sidebar.sortOrderChanged.connect(self._on_sort_order_changed)
         self.sidebar.chooseFolderRequested.connect(self.choose_folder)
         self.sidebar.themeToggleRequested.connect(self.toggle_theme)
+        self.sidebar.cleanAssetsRequested.connect(self.clean_orphan_assets)
+        self.sidebar.exportPdfRequested.connect(self.export_pdf)
+        self.sidebar.exportHtmlRequested.connect(self.export_html)
 
-        # Barra superior discreta (botão da lateral + título + barra Ctrl+F)
+        # Barra superior discreta (botão da lateral + título + status + sumário/código/export + Ctrl+F)
         self.toggle_btn = QToolButton()
         self.toggle_btn.setIconSize(QSize(17, 17))
         self.toggle_btn.setToolTip("Mostrar/ocultar barra lateral  (Ctrl+\\)")
@@ -97,6 +112,28 @@ class MainWindow(QMainWindow):
 
         self.title_label = QLabel("")
         self.title_label.setObjectName("TitleLabel")
+
+        self.stats_label = QLabel("")
+        self.stats_label.setObjectName("StatsLabel")
+
+        self.toc_btn = QToolButton()
+        self.toc_btn.setIconSize(QSize(15, 15))
+        self.toc_btn.setToolTip("Sumário de cabeçalhos da nota  (Ctrl+Shift+O)")
+        self.toc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toc_btn.clicked.connect(self.show_toc_menu)
+
+        self.source_btn = QToolButton()
+        self.source_btn.setIconSize(QSize(15, 15))
+        self.source_btn.setCheckable(True)
+        self.source_btn.setToolTip("Alternar modo Markdown puro  (Ctrl+/)")
+        self.source_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.source_btn.clicked.connect(self.toggle_source_mode)
+
+        self.export_btn = QToolButton()
+        self.export_btn.setIconSize(QSize(15, 15))
+        self.export_btn.setToolTip("Exportar nota (PDF / HTML) e limpar imagens órfãs")
+        self.export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.export_btn.clicked.connect(self.show_export_menu)
 
         # Barra de busca local na nota aberta (Ctrl+F)
         self.find_bar = QFrame()
@@ -140,14 +177,22 @@ class MainWindow(QMainWindow):
         topbar.setObjectName("TopBar")
         top_layout = QHBoxLayout(topbar)
         top_layout.setContentsMargins(8, 6, 12, 0)
-        top_layout.setSpacing(8)
+        top_layout.setSpacing(6)
         top_layout.addWidget(self.toggle_btn)
         top_layout.addWidget(self.title_label, 1)
+        top_layout.addWidget(self.stats_label)
+        top_layout.addWidget(self.toc_btn)
+        top_layout.addWidget(self.source_btn)
+        top_layout.addWidget(self.export_btn)
         top_layout.addWidget(self.find_bar)
 
         self.editor = EditorView()
         self.editor.saveRequested.connect(self._on_save_requested)
         self.editor.imagePasteRequested.connect(self._on_image_pasted)
+        self.editor.noteLinkClicked.connect(self._on_note_link_clicked)
+        self.editor.metaUpdated.connect(self._on_meta_updated)
+        self.editor.exportPdfRequested.connect(self.export_pdf)
+        self.editor.exportHtmlRequested.connect(self.export_html)
         self.editor.ready.connect(self._on_editor_ready)
 
         right = QWidget()
@@ -185,6 +230,9 @@ class MainWindow(QMainWindow):
         sc("Ctrl+P", self.focus_sidebar_search)
         sc(["Ctrl+\\", "Ctrl+Shift+B"], self.toggle_sidebar)
         sc("Ctrl+Shift+L", self.toggle_theme)
+        sc("Ctrl+/", self.toggle_source_mode)
+        sc("Ctrl+Shift+O", self.show_toc_menu)
+        sc("Ctrl+Shift+E", self.export_pdf)
         sc("F2", self._rename_current)
         sc(["Ctrl+=", "Ctrl++"], lambda: self._zoom(+0.1))
         sc("Ctrl+-", lambda: self._zoom(-0.1))
@@ -263,7 +311,247 @@ class MainWindow(QMainWindow):
         return super().eventFilter(obj, event)
 
     # ------------------------------------------------------------------ #
-    # Pasta                                                              #
+    # Metadados, Sumário (TOC), Modo Código-Fonte e Exportação           #
+    # ------------------------------------------------------------------ #
+
+    def _on_meta_updated(self, meta: dict) -> None:
+        self._editor_dirty = bool(meta.get("dirty", False))
+        self._source_mode = bool(meta.get("sourceMode", False))
+        self._headings = list(meta.get("headings") or [])
+
+        self.source_btn.blockSignals(True)
+        self.source_btn.setChecked(self._source_mode)
+        self.source_btn.blockSignals(False)
+
+        if not self.current:
+            self.stats_label.setText("")
+            self.stats_label.setToolTip("")
+            return
+
+        words = int(meta.get("words", 0))
+        chars = int(meta.get("chars", 0))
+        read_min = max(1, round(words / 200)) if words > 0 else 0
+        state_str = "Editando…" if self._editor_dirty else "Salvo"
+        word_unit = "palavra" if words == 1 else "palavras"
+        self.stats_label.setText(f"{words} {word_unit} · {state_str}")
+        self.stats_label.setToolTip(
+            f"{words} {word_unit} · {chars} caracteres"
+            + (f" · ~{read_min} min de leitura" if read_min else "")
+        )
+
+    def toggle_source_mode(self) -> None:
+        if not self.current:
+            self.source_btn.setChecked(False)
+            return
+        self.editor.toggle_source_mode()
+
+    def show_toc_menu(self) -> None:
+        if not self.current:
+            return
+        menu = QMenu(self)
+        if not self._headings:
+            empty = menu.addAction("Nenhum cabeçalho (#) nesta nota")
+            empty.setEnabled(False)
+        else:
+            for h in self._headings:
+                level = max(1, min(6, int(h.get("level", 1))))
+                text = str(h.get("text", "")).strip()
+                idx = int(h.get("index", 0))
+                indent = "    " * (level - 1)
+                prefix = f"H{level}"
+                act = menu.addAction(f"{indent}{prefix}  {text}")
+                act.triggered.connect(
+                    lambda _=False, i=idx: self.editor.scroll_to_heading(i)
+                )
+        pos = self.toc_btn.mapToGlobal(self.toc_btn.rect().bottomLeft())
+        menu.exec(pos)
+
+    def show_export_menu(self) -> None:
+        menu = QMenu(self)
+        has_note = self.current is not None
+        p = theme.palette(self.theme_name)
+
+        pdf_act = menu.addAction(icons.icon("download", p.muted), "Exportar nota como PDF…")
+        pdf_act.setShortcut("Ctrl+Shift+E")
+        pdf_act.setEnabled(has_note)
+        pdf_act.triggered.connect(self.export_pdf)
+
+        html_act = menu.addAction(icons.icon("code", p.muted), "Exportar nota como HTML…")
+        html_act.setEnabled(has_note)
+        html_act.triggered.connect(self.export_html)
+
+        menu.addSeparator()
+        clean_act = menu.addAction(
+            icons.icon("image_clean", p.muted),
+            "Limpar imagens órfãs (assets/)…",
+        )
+        clean_act.setEnabled(self.folder is not None)
+        clean_act.triggered.connect(self.clean_orphan_assets)
+
+        pos = self.export_btn.mapToGlobal(self.export_btn.rect().bottomLeft())
+        menu.exec(pos)
+
+    def export_pdf(self) -> None:
+        if not self.current:
+            return
+        default_target = str(self.current.with_suffix(".pdf"))
+        target_str, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exportar nota como PDF",
+            default_target,
+            "Documento PDF (*.pdf)",
+        )
+        if not target_str:
+            return
+        target = Path(target_str)
+        if target.suffix.lower() != ".pdf":
+            target = target.with_suffix(".pdf")
+
+        def _do_export() -> None:
+            def _finished(ok: bool) -> None:
+                if not ok:
+                    QMessageBox.warning(
+                        self,
+                        "Exportar PDF",
+                        f"Não foi possível exportar o PDF em:\n{target}",
+                    )
+
+            self.editor.export_pdf(target, _finished)
+
+        self._flush_then(_do_export)
+
+    def export_html(self) -> None:
+        if not self.current:
+            return
+        default_target = str(self.current.with_suffix(".html"))
+        target_str, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exportar nota como HTML",
+            default_target,
+            "Página HTML (*.html)",
+        )
+        if not target_str:
+            return
+        target = Path(target_str)
+        if target.suffix.lower() not in (".html", ".htm"):
+            target = target.with_suffix(".html")
+        title = self.current.stem
+
+        def _do_export() -> None:
+            def _finished(ok: bool) -> None:
+                if not ok:
+                    QMessageBox.warning(
+                        self,
+                        "Exportar HTML",
+                        f"Não foi possível exportar o HTML em:\n{target}",
+                    )
+
+            self.editor.export_html(target, title, _finished)
+
+        self._flush_then(_do_export)
+
+    def clean_orphan_assets(self) -> None:
+        if not self.folder:
+            return
+
+        def _do_clean() -> None:
+            removed = storage.clean_orphan_assets(self.folder)
+            if not removed:
+                QMessageBox.information(
+                    self,
+                    "Limpar imagens órfãs",
+                    "Nenhuma imagem órfã encontrada nas pastas assets/.",
+                )
+            else:
+                count = len(removed)
+                plural = "imagens órfãs foram movidas" if count > 1 else "imagem órfã foi movida"
+                QMessageBox.information(
+                    self,
+                    "Limpar imagens órfãs",
+                    f"{count} {plural} para a lixeira.",
+                )
+
+        self._flush_then(_do_clean)
+
+    # ------------------------------------------------------------------ #
+    # Links internos entre notas (.md)                                   #
+    # ------------------------------------------------------------------ #
+
+    def _resolve_note_link(self, raw_href: str) -> Path | None:
+        if not self.folder:
+            return None
+        href = raw_href.strip()
+        if not href:
+            return None
+
+        base_dir = self.current.parent if self.current else self.folder
+        raw_path = Path(href)
+        candidates: list[Path] = []
+        if raw_path.is_absolute():
+            candidates.append(raw_path)
+            if raw_path.suffix.lower() != storage.NOTE_SUFFIX:
+                candidates.append(raw_path.with_suffix(storage.NOTE_SUFFIX))
+        else:
+            for root in (base_dir, self.folder):
+                c = (root / raw_path).resolve()
+                candidates.append(c)
+                if c.suffix.lower() != storage.NOTE_SUFFIX:
+                    candidates.append(c.with_suffix(storage.NOTE_SUFFIX))
+
+        for cand in candidates:
+            if cand.is_file() and cand.suffix.lower() == storage.NOTE_SUFFIX:
+                return cand
+
+        # Busca por nome (stem) case-insensitive em toda a pasta de notas
+        target_stem = raw_path.stem.casefold()
+        for note in storage.list_notes(self.folder, recursive=True):
+            if note.stem.casefold() == target_stem:
+                return note
+
+        return None
+
+    def _on_note_link_clicked(self, raw_href: str) -> None:
+        if not self.folder:
+            return
+        resolved = self._resolve_note_link(raw_href)
+        if resolved is not None and resolved.is_file():
+            self.open_note(resolved, focus=True)
+            return
+
+        # Se a nota referenciada não existir, oferece criá-la
+        base_dir = self.current.parent if self.current else self.folder
+        raw_name = Path(raw_href).stem or raw_href.strip()
+        try:
+            clean_name = storage.validate_name(raw_name)
+        except storage.NoteError:
+            return
+
+        ans = QMessageBox.question(
+            self,
+            "Nota não encontrada",
+            f'A nota "{clean_name}" ainda não existe.\nDeseja criá-la agora?',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+
+        def _create_linked() -> None:
+            try:
+                new_path = storage.create_note(base_dir, clean_name)
+            except (storage.NoteError, OSError) as exc:
+                QMessageBox.warning(self, __app_name__, f"Não foi possível criar a nota:\n{exc}")
+                return
+            self.sidebar.set_notes(
+                storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
+                new_path,
+            )
+            self._load(new_path, focus=True)
+
+        self._flush_then(_create_linked)
+
+    # ------------------------------------------------------------------ #
+    # Pasta e monitoramento de arquivos                                  #
     # ------------------------------------------------------------------ #
 
     def _ask_folder(self, first_run: bool = False) -> Path | None:
@@ -280,10 +568,51 @@ class MainWindow(QMainWindow):
     def _sync_watcher(self) -> None:
         if self._watcher.directories():
             self._watcher.removePaths(self._watcher.directories())
+        if self._watcher.files():
+            self._watcher.removePaths(self._watcher.files())
         if self.folder and self.folder.is_dir():
             dirs = [str(d) for d in storage.iter_all_dirs(self.folder)]
             if dirs:
                 self._watcher.addPaths(dirs)
+        if self.current and self.current.is_file():
+            self._watcher.addPath(str(self.current))
+
+    def _on_watched_file_changed(self, _path_str: str) -> None:
+        if self.current and self.current.is_file():
+            if str(self.current) not in self._watcher.files():
+                self._watcher.addPath(str(self.current))
+        if time.monotonic() < self._ignore_file_events_until:
+            return
+        self._file_reload_timer.start()
+
+    def _check_external_file_change(self) -> None:
+        if time.monotonic() < self._ignore_file_events_until:
+            return
+        if not self.current or not self.current.is_file():
+            return
+        try:
+            disk_text = storage.read_note(self.current)
+        except OSError:
+            return
+        if disk_text == self._last_disk_text:
+            return
+
+        if not self._editor_dirty:
+            self._last_disk_text = disk_text
+            self.editor.load_document(self.current, disk_text, focus=False)
+            return
+
+        ans = QMessageBox.question(
+            self,
+            "Nota modificada externamente",
+            f'A nota "{self.current.stem}" foi alterada por outro programa.\n'
+            "Deseja recarregar a versão do disco (descartando edições não salvas)?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            self._last_disk_text = disk_text
+            self.editor.load_document(self.current, disk_text, focus=False)
 
     def set_folder(self, folder: Path) -> None:
         try:
@@ -294,6 +623,7 @@ class MainWindow(QMainWindow):
 
         self.folder = folder
         self.current = None
+        storage.clear_search_cache()
         self._sync_watcher()
         self.settings.setValue("folder", str(folder))
         self.sidebar.set_folder(folder)
@@ -365,6 +695,9 @@ class MainWindow(QMainWindow):
             self._refresh_list()
             return
         self.current = path
+        self._last_disk_text = text
+        self._editor_dirty = False
+        self._sync_watcher()
         self.sidebar.select(path)
         self.title_label.setText(self._format_title(path))
         self.editor.load_document(path, text, focus)
@@ -372,7 +705,11 @@ class MainWindow(QMainWindow):
 
     def _show_empty(self, message: str | None = None) -> None:
         self.current = None
+        self._last_disk_text = ""
+        self._editor_dirty = False
+        self._headings = []
         self.title_label.setText("")
+        self.stats_label.setText("")
         self.sidebar.select(None)
         self.editor.show_empty(message)
 
@@ -383,7 +720,12 @@ class MainWindow(QMainWindow):
         if not path.exists():
             return
         try:
+            self._ignore_file_events_until = time.monotonic() + 0.65
             changed = storage.write_note(path, markdown)
+            if path == self.current:
+                self._last_disk_text = markdown
+                if str(path) not in self._watcher.files():
+                    self._watcher.addPath(str(path))
             if changed and self.sort_by == "recent":
                 self.sidebar.set_notes(
                     storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
@@ -397,7 +739,9 @@ class MainWindow(QMainWindow):
 
     def _on_editor_ready(self) -> None:
         if self._editor_loaded_once and self.current and self.current.exists():
-            self.editor.load_document(self.current, storage.read_note(self.current))
+            text = storage.read_note(self.current)
+            self._last_disk_text = text
+            self.editor.load_document(self.current, text)
         self._editor_loaded_once = True
 
     def _on_image_pasted(self, data_url: str, filename: str) -> None:
@@ -413,7 +757,7 @@ class MainWindow(QMainWindow):
         self.editor.insert_image(rel_path, alt)
 
     # ------------------------------------------------------------------ #
-    # Criar / renomear / excluir / fixar / ordenar                       #
+    # Criar / renomear / mover / excluir / fixar / ordenar               #
     # ------------------------------------------------------------------ #
 
     def new_note(self, target_dir: Path | None = None) -> None:
@@ -489,6 +833,38 @@ class MainWindow(QMainWindow):
             self._ensure_sidebar_visible()
             self.sidebar.start_rename(self.current)
 
+    def _update_paths_after_relocate(self, old_path: Path, new_path: Path, was_dir: bool) -> None:
+        """Atualiza referências de notas fixadas e nota aberta após renomear ou mover."""
+        if old_path in self.pinned:
+            self.pinned.discard(old_path)
+            self.pinned.add(new_path)
+            self._save_pinned()
+            self.sidebar.set_pinned(self.pinned)
+        elif was_dir:
+            updated_pins: set[Path] = set()
+            for p in self.pinned:
+                if p.is_relative_to(old_path):
+                    updated_pins.add(new_path / p.relative_to(old_path))
+                else:
+                    updated_pins.add(p)
+            self.pinned = updated_pins
+            self._save_pinned()
+            self.sidebar.set_pinned(self.pinned)
+
+        if self.current == old_path:
+            self.current = new_path
+            self.editor.set_doc_id(new_path)
+            self.editor.set_base_dir(new_path.parent)
+            self.title_label.setText(self._format_title(new_path))
+            self.settings.setValue("lastNote", str(new_path))
+        elif was_dir and self.current and self.current.is_relative_to(old_path):
+            rel = self.current.relative_to(old_path)
+            self.current = new_path / rel
+            self.editor.set_doc_id(self.current)
+            self.editor.set_base_dir(self.current.parent)
+            self.title_label.setText(self._format_title(self.current))
+            self.settings.setValue("lastNote", str(self.current))
+
     def rename_note(self, path: Path, new_name: str) -> None:
         def do_rename() -> None:
             was_dir = path.is_dir()
@@ -503,36 +879,7 @@ class MainWindow(QMainWindow):
                 self._refresh_list()
                 return
 
-            # Atualiza referências de notas fixadas
-            if path in self.pinned:
-                self.pinned.discard(path)
-                self.pinned.add(new_path)
-                self._save_pinned()
-                self.sidebar.set_pinned(self.pinned)
-            elif was_dir:
-                updated_pins: set[Path] = set()
-                for p in self.pinned:
-                    if p.is_relative_to(path):
-                        updated_pins.add(new_path / p.relative_to(path))
-                    else:
-                        updated_pins.add(p)
-                self.pinned = updated_pins
-                self._save_pinned()
-                self.sidebar.set_pinned(self.pinned)
-
-            if self.current == path:
-                self.current = new_path
-                self.editor.set_doc_id(new_path)
-                self.title_label.setText(self._format_title(new_path))
-                self.settings.setValue("lastNote", str(new_path))
-            elif was_dir and self.current and self.current.is_relative_to(path):
-                rel = self.current.relative_to(path)
-                self.current = new_path / rel
-                self.editor.set_doc_id(self.current)
-                self.editor.set_base_dir(self.current.parent)
-                self.title_label.setText(self._format_title(self.current))
-                self.settings.setValue("lastNote", str(self.current))
-
+            self._update_paths_after_relocate(path, new_path, was_dir)
             self._sync_watcher()
             self.sidebar.set_notes(
                 storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
@@ -540,6 +887,29 @@ class MainWindow(QMainWindow):
             )
 
         self._flush_then(do_rename)
+
+    def move_item(self, path: Path, target_dir: Path) -> None:
+        def do_move() -> None:
+            was_dir = path.is_dir()
+            try:
+                new_path = storage.move_item(path, target_dir)
+            except storage.NoteError as exc:
+                QMessageBox.information(self, "Mover", str(exc))
+                self._refresh_list()
+                return
+            except OSError as exc:
+                QMessageBox.warning(self, "Mover", f"Não foi possível mover:\n{exc}")
+                self._refresh_list()
+                return
+
+            self._update_paths_after_relocate(path, new_path, was_dir)
+            self._sync_watcher()
+            self.sidebar.set_notes(
+                storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
+                self.current,
+            )
+
+        self._flush_then(do_move)
 
     def _after_rename_editing(self) -> None:
         if self.current:
@@ -642,6 +1012,9 @@ class MainWindow(QMainWindow):
     def _update_toggle_icon(self) -> None:
         p = theme.palette(self.theme_name)
         self.toggle_btn.setIcon(icons.icon("sidebar", p.muted))
+        self.toc_btn.setIcon(icons.icon("toc", p.muted))
+        self.source_btn.setIcon(icons.icon("code", p.muted))
+        self.export_btn.setIcon(icons.icon("download", p.muted))
         self.find_prev_btn.setIcon(icons.icon("chevron_up", p.muted))
         self.find_next_btn.setIcon(icons.icon("chevron_down", p.muted))
         self.find_close_btn.setIcon(icons.icon("close", p.muted))

@@ -6,6 +6,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Callable
+from urllib.parse import unquote
 
 from PySide6.QtCore import QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QDesktopServices
@@ -25,6 +26,7 @@ class _Bridge(QObject):
     pageReady = Signal()
     linkRequested = Signal(str)
     imagePasteRequested = Signal(str, str)
+    metaUpdated = Signal(dict)
 
     @Slot(str, str)
     def save(self, doc_id: str, markdown: str) -> None:
@@ -42,15 +44,28 @@ class _Bridge(QObject):
     def saveImage(self, data_url: str, filename: str) -> None:  # noqa: N802
         self.imagePasteRequested.emit(data_url, filename)
 
+    @Slot(str)
+    def updateMeta(self, payload: str) -> None:  # noqa: N802
+        try:
+            data = json.loads(payload)
+            if isinstance(data, dict):
+                self.metaUpdated.emit(data)
+        except ValueError:
+            pass
+
 
 class _Page(QWebEnginePage):
-    """Impede que a página navegue para fora do editor."""
+    """Impede que a página navegue para fora do editor e roteia cliques em links."""
+
+    def __init__(self, editor_view: "EditorView") -> None:
+        super().__init__(editor_view)
+        self._editor_view = editor_view
 
     def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame: bool) -> bool:
         if url.isLocalFile() and url.path() == INDEX_URL.path():
             return True
         if nav_type == QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
-            QDesktopServices.openUrl(url)
+            self._editor_view._open_link(url.toString())
         return False
 
     def createWindow(self, _type):  # links com target=_blank
@@ -67,10 +82,18 @@ class EditorView(QWebEngineView):
     Sinais:
         saveRequested(path, markdown): o editor pediu para salvar (auto-save).
         imagePasteRequested(data_url, filename): imagem colada/arrastada no editor.
+        noteLinkClicked(href): link interno para outra nota (.md) clicado no editor.
+        metaUpdated(meta): estatísticas (palavras, caracteres, dirty, sumário).
+        exportPdfRequested(): pedido de exportação PDF via menu de contexto.
+        exportHtmlRequested(): pedido de exportação HTML via menu de contexto.
     """
 
     saveRequested = Signal(str, str)
     imagePasteRequested = Signal(str, str)
+    noteLinkClicked = Signal(str)
+    metaUpdated = Signal(dict)
+    exportPdfRequested = Signal()
+    exportHtmlRequested = Signal()
     ready = Signal()
 
     def __init__(self, parent=None) -> None:
@@ -80,6 +103,7 @@ class EditorView(QWebEngineView):
         self._theme = "light"
         self._base_url: str | None = None
         self._bg = QColor("#fbfbfa")
+        self._pdf_callbacks: dict[str, Callable[[bool], None]] = {}
 
         page = _Page(self)
         self.setPage(page)
@@ -95,11 +119,14 @@ class EditorView(QWebEngineView):
         self._bridge.pageReady.connect(self._on_page_ready)
         self._bridge.linkRequested.connect(self._open_link)
         self._bridge.imagePasteRequested.connect(self.imagePasteRequested)
+        self._bridge.metaUpdated.connect(self.metaUpdated)
         self._channel = QWebChannel(page)
         self._channel.registerObject("bridge", self._bridge)
         page.setWebChannel(self._channel)
 
         page.renderProcessTerminated.connect(self._on_render_crash)
+        if hasattr(page, "pdfPrintingFinished"):
+            page.pdfPrintingFinished.connect(self._on_pdf_finished)
         self.loadStarted.connect(self._on_load_started)
 
         page.setBackgroundColor(self._bg)
@@ -114,7 +141,6 @@ class EditorView(QWebEngineView):
 
     def _on_page_ready(self) -> None:
         self._ready = True
-        # Reaplica o estado visual (importante após recarregar a página).
         self.page().runJavaScript(f"editorAPI.setTheme({json.dumps(self._theme)})")
         if self._base_url:
             self.page().runJavaScript(f"editorAPI.setBaseUrl({json.dumps(self._base_url)})")
@@ -127,6 +153,11 @@ class EditorView(QWebEngineView):
         print("[editor] processo de renderização terminou; recarregando", file=sys.stderr)
         self.load(INDEX_URL)
 
+    def _on_pdf_finished(self, file_path: str, success: bool) -> None:
+        cb = self._pdf_callbacks.pop(file_path, None)
+        if cb is not None:
+            cb(bool(success))
+
     def _call(self, func: str, *args) -> None:
         script = f"editorAPI.{func}({', '.join(json.dumps(a) for a in args)})"
         if self._ready:
@@ -135,7 +166,30 @@ class EditorView(QWebEngineView):
             self._queue.append(script)
 
     def _open_link(self, href: str) -> None:
-        url = QUrl(href)
+        raw = (href or "").strip()
+        if not raw or raw.startswith("#"):
+            return
+
+        url = QUrl(raw)
+        scheme = url.scheme().lower()
+        if scheme in ("http", "https", "mailto"):
+            QDesktopServices.openUrl(url)
+            return
+
+        # Link local ou relativo: verifica se aponta para outra nota (.md)
+        clean_path = unquote(raw.split("#", 1)[0].split("?", 1)[0]).strip()
+        if scheme == "file":
+            local_file = url.toLocalFile()
+            if local_file.lower().endswith(".md") or not Path(local_file).suffix:
+                self.noteLinkClicked.emit(local_file)
+                return
+            QDesktopServices.openUrl(url)
+            return
+
+        if clean_path.lower().endswith(".md") or not Path(clean_path).suffix:
+            self.noteLinkClicked.emit(clean_path)
+            return
+
         if url.isRelative() and self._base_url:
             url = QUrl(self._base_url).resolved(url)
         if url.isValid():
@@ -157,6 +211,69 @@ class EditorView(QWebEngineView):
 
     def insert_image(self, src: str, alt: str = "") -> None:
         self._call("insertImage", src, alt)
+
+    def toggle_source_mode(self) -> None:
+        self._call("toggleSourceMode")
+
+    def set_source_mode(self, enabled: bool) -> None:
+        self._call("setSourceMode", bool(enabled))
+
+    def scroll_to_heading(self, index: int) -> None:
+        self._call("scrollToHeading", int(index))
+
+    def export_pdf(
+        self,
+        target_path: Path,
+        callback: Callable[[bool], None] | None = None,
+    ) -> None:
+        file_str = str(target_path)
+        if callback is not None:
+            self._pdf_callbacks[file_str] = callback
+        self.page().printToPdf(file_str)
+
+    def export_html(
+        self,
+        target_path: Path,
+        title: str,
+        callback: Callable[[bool], None] | None = None,
+    ) -> None:
+        if not self._ready:
+            if callback:
+                callback(False)
+            return
+
+        def _done(body_html) -> None:
+            try:
+                css = (WEB_DIR / "editor.css").read_text(encoding="utf-8")
+            except OSError:
+                css = ""
+            html_doc = (
+                "<!DOCTYPE html>\n"
+                f'<html lang="pt-BR" data-theme="{self._theme}">\n'
+                "<head>\n"
+                '  <meta charset="utf-8">\n'
+                '  <meta name="viewport" content="width=device-width, initial-scale=1">\n'
+                f"  <title>{title}</title>\n"
+                f"  <style>{css}</style>\n"
+                "</head>\n"
+                "<body>\n"
+                '  <main class="page">\n'
+                '    <div class="editor"><div class="ProseMirror">\n'
+                f"{body_html or ''}\n"
+                "    </div></div>\n"
+                "  </main>\n"
+                "</body>\n"
+                "</html>\n"
+            )
+            try:
+                target_path.write_text(html_doc, encoding="utf-8")
+                if callback:
+                    callback(True)
+            except OSError:
+                if callback:
+                    callback(False)
+
+        self.page().runJavaScript("editorAPI.getRenderedHtml()", 0, _done)
 
     def find_in_page(self, query: str, backward: bool = False) -> None:
         if not query:
@@ -215,7 +332,7 @@ class EditorView(QWebEngineView):
         self.page().runJavaScript("JSON.stringify(editorAPI.flush())", 0, _done)
 
     # ------------------------------------------------------------------ #
-    # Menu de contexto enxuto (só edição)                                #
+    # Menu de contexto enxuto (edição + modo código + exportação)        #
     # ------------------------------------------------------------------ #
 
     def contextMenuEvent(self, event) -> None:
@@ -243,4 +360,18 @@ class EditorView(QWebEngineView):
             action.setShortcut(source.shortcut())
             action.triggered.connect(lambda _=False, wa=web_action: self.triggerPageAction(wa))
             menu.addAction(action)
+
+        menu.addSeparator()
+        src_action = QAction("Alternar modo Markdown puro  (Ctrl+/)", menu)
+        src_action.triggered.connect(self.toggle_source_mode)
+        menu.addAction(src_action)
+
+        pdf_action = QAction("Exportar como PDF…", menu)
+        pdf_action.triggered.connect(self.exportPdfRequested)
+        menu.addAction(pdf_action)
+
+        html_action = QAction("Exportar como HTML…", menu)
+        html_action.triggered.connect(self.exportHtmlRequested)
+        menu.addAction(html_action)
+
         menu.exec(event.globalPos())

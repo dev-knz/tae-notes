@@ -204,6 +204,15 @@ QLabel#TitleLabel {{
     color: {p.muted};
     font-size: 13px;
 }}
+QLabel#StatsLabel {{
+    color: {p.muted};
+    font-size: 11.5px;
+    padding: 0 4px;
+}}
+QToolButton:checked {{
+    background: {p.selected};
+    color: {p.text_strong};
+}}
 QFrame#FindBar {{
     background: {p.sidebar_bg};
     border: 1px solid {p.border};
