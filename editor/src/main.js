@@ -5,7 +5,11 @@
  * - Formatação imediata ao vivo (títulos, listas, tarefas, tabelas, código)
  * - Menu Slash ("/") estilo Notion
  * - Toolbar flutuante ao selecionar texto (Negrito, Itálico, Tachado, Código, Link)
- * - Syntax highlighting em blocos de código (highlight.js)
+ * - Syntax highlighting em blocos de código (highlight.js) com cache incremental
+ * - Controles interativos em blocos de código (seletor de linguagem + copiar)
+ * - Toolbar flutuante para manipulação de tabelas GFM
+ * - Alternância para modo código-fonte Markdown puro (Ctrl+/)
+ * - Estatísticas do documento e sumário (Outline) em tempo real
  * - Colar / arrastar imagens salvando automaticamente em assets/
  */
 import {
@@ -34,6 +38,12 @@ import {
   gfm,
   insertTableCommand,
   toggleStrikethroughCommand,
+  addRowBeforeCommand,
+  addRowAfterCommand,
+  addColBeforeCommand,
+  addColAfterCommand,
+  addRowWithAlignment,
+  getCellsInCol,
 } from '@milkdown/kit/preset/gfm';
 import { history } from '@milkdown/kit/plugin/history';
 import { clipboard } from '@milkdown/kit/plugin/clipboard';
@@ -43,6 +53,14 @@ import { cursor } from '@milkdown/kit/plugin/cursor';
 import { $prose, getMarkdown } from '@milkdown/kit/utils';
 import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state';
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
+import {
+  isInTable,
+  findTable,
+  selectedRect,
+  deleteRow,
+  deleteColumn,
+  deleteTable,
+} from '@milkdown/kit/prose/tables';
 
 import hljs from 'highlight.js/lib/core';
 import python from 'highlight.js/lib/languages/python';
@@ -87,6 +105,23 @@ hljs.registerLanguage('yaml', yaml);
 hljs.registerLanguage('yml', yaml);
 hljs.registerLanguage('java', java);
 
+const LANG_ALIASES = {
+  py: 'python',
+  js: 'javascript',
+  ts: 'typescript',
+  'c++': 'cpp',
+  sh: 'bash',
+  shell: 'bash',
+  xml: 'html',
+  rs: 'rust',
+  md: 'markdown',
+  yml: 'yaml',
+  text: 'plaintext',
+  txt: 'plaintext',
+};
+
+const PLAIN_LANGS = new Set(['plaintext', 'text', 'txt', 'none']);
+
 // O Milkdown, por padrão, grava parágrafos vazios como "<br />". Removemos esse
 // plugin para que o arquivo salvo seja sempre Markdown puro.
 const commonmarkPure = commonmark
@@ -100,6 +135,7 @@ const commonmarkPure = commonmark
 const SAVE_DELAY_MS = 500;
 
 const root = document.getElementById('editor');
+const sourceEditor = document.getElementById('source-editor');
 const emptyState = document.getElementById('empty-state');
 const slashEl = document.getElementById('slash-menu');
 const toolbarEl = document.getElementById('selection-toolbar');
@@ -107,19 +143,27 @@ const toolbarButtonsEl = document.getElementById('toolbar-buttons');
 const toolbarLinkBox = document.getElementById('toolbar-link-box');
 const toolbarLinkInput = document.getElementById('toolbar-link-input');
 const toolbarLinkApply = document.getElementById('toolbar-link-apply');
+const toolbarLinkRemove = document.getElementById('toolbar-link-remove');
+const codeToolbarEl = document.getElementById('code-toolbar');
+const codeLangSelect = document.getElementById('code-lang-select');
+const codeCopyBtn = document.getElementById('code-copy-btn');
+const tableToolbarEl = document.getElementById('table-toolbar');
 
 let bridge = null;        // objeto Python (QWebChannel)
 let editor = null;        // instância atual do Milkdown
 let docId = null;         // identificador do documento aberto (caminho do arquivo)
 let dirty = false;        // há alterações ainda não enviadas ao Python?
+let sourceMode = false;   // modo código-fonte Markdown puro ativo?
 let saveTimer = null;
+let metaTimer = null;
 let loadToken = 0;        // evita corrida entre carregamentos consecutivos
 
 /* ------------------------------------------------------------------ */
-/* Utilidades                                                          */
+/* Utilidades, salvamento e metadados (palavras, status, sumário)      */
 /* ------------------------------------------------------------------ */
 
 function currentMarkdown() {
+  if (sourceMode) return sourceEditor.value;
   if (!editor) return '';
   return editor.action(getMarkdown());
 }
@@ -135,23 +179,117 @@ function updatePlaceholder(doc) {
   root.classList.toggle('is-empty', isDocEmpty(doc));
 }
 
+function countWordsAndChars(text) {
+  const trimmed = (text || '').trim();
+  const chars = trimmed.length;
+  const words = trimmed ? trimmed.split(/\s+/).length : 0;
+  return { words, chars };
+}
+
+function extractHeadings() {
+  const headings = [];
+  if (sourceMode) {
+    const lines = sourceEditor.value.split('\n');
+    let inFence = false;
+    lines.forEach((line, lineIdx) => {
+      if (/^```/.test(line.trim())) {
+        inFence = !inFence;
+        return;
+      }
+      if (inFence) return;
+      const m = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+      if (m) {
+        headings.push({
+          level: m[1].length,
+          text: m[2].trim(),
+          index: headings.length,
+          line: lineIdx,
+        });
+      }
+    });
+    return headings;
+  }
+  if (!editor) return headings;
+  editor.action((ctx) => {
+    const view = ctx.get(editorViewCtx);
+    view.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'heading') {
+        const text = node.textContent.trim();
+        if (text) {
+          headings.push({
+            level: Number(node.attrs.level) || 1,
+            text,
+            index: headings.length,
+            pos,
+          });
+        }
+      }
+    });
+  });
+  return headings;
+}
+
+function emitMeta() {
+  clearTimeout(metaTimer);
+  metaTimer = null;
+  if (!bridge || typeof bridge.updateMeta !== 'function') return;
+  if (docId === null) {
+    bridge.updateMeta(
+      JSON.stringify({
+        words: 0,
+        chars: 0,
+        dirty: false,
+        sourceMode,
+        headings: [],
+      }),
+    );
+    return;
+  }
+  let plainText = '';
+  if (sourceMode) {
+    plainText = sourceEditor.value;
+  } else if (editor) {
+    editor.action((ctx) => {
+      plainText = ctx.get(editorViewCtx).state.doc.textContent || '';
+    });
+  }
+  const { words, chars } = countWordsAndChars(plainText);
+  const headings = extractHeadings();
+  bridge.updateMeta(
+    JSON.stringify({
+      words,
+      chars,
+      dirty,
+      sourceMode,
+      headings,
+    }),
+  );
+}
+
+function scheduleMeta() {
+  clearTimeout(metaTimer);
+  metaTimer = setTimeout(emitMeta, 80);
+}
+
 function sendSave() {
   clearTimeout(saveTimer);
   saveTimer = null;
-  if (!dirty || !editor || docId === null) return;
+  if (!dirty || (!editor && !sourceMode) || docId === null) return;
   dirty = false;
   const md = currentMarkdown();
   if (bridge) bridge.save(docId, md);
+  emitMeta();
 }
 
 function scheduleSave() {
   dirty = true;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(sendSave, SAVE_DELAY_MS);
+  scheduleMeta();
 }
 
 function callCommand(cmdKey, payload) {
-  if (!editor) return false;
+  if (!editor || sourceMode) return false;
   return editor.action((ctx) => ctx.get(commandsCtx).call(cmdKey, payload));
 }
 
@@ -276,7 +414,6 @@ function executeSlashItem(index) {
   if (!item || !view) return;
   const { from, to } = slashState;
   hideSlashMenu();
-  // Remove o "/comando" digitado antes de aplicar a transformação
   view.dispatch(view.state.tr.delete(from, to));
   item.run(view);
   view.focus();
@@ -336,7 +473,6 @@ function checkSlashState(view) {
     return;
   }
   const textBefore = parent.textBetween(0, $from.parentOffset, '\n', '\0');
-  // Ativa somente quando "/" está no início do parágrafo ou precedido por espaço
   const match = /(?:^|\s)\/([a-zA-Z0-9À-ÿ_-]*)$/.exec(textBefore);
   if (!match || $from.parentOffset !== parent.content.size) {
     hideSlashMenu();
@@ -411,7 +547,7 @@ const slashMenuPlugin = $prose(
 );
 
 /* ------------------------------------------------------------------ */
-/* 2. Toolbar flutuante de seleção (Bubble Tooltip)                    */
+/* 2. Toolbar flutuante de seleção (Bubble Tooltip) + Atalhos          */
 /* ------------------------------------------------------------------ */
 
 let activeToolbarView = null;
@@ -444,9 +580,47 @@ function hideSelectionToolbar() {
   toolbarEl.hidden = true;
 }
 
+function positionSelectionToolbar(view) {
+  const { selection } = view.state;
+  const start = view.coordsAtPos(selection.from);
+  const end = view.coordsAtPos(selection.to);
+  const rect = toolbarEl.getBoundingClientRect();
+  const top = Math.max(8, Math.min(start.top, end.top) - rect.height - 8);
+  const centerX = (start.left + end.right) / 2;
+  const left = Math.min(
+    Math.max(12, centerX - rect.width / 2),
+    window.innerWidth - rect.width - 12,
+  );
+  toolbarEl.style.top = `${top}px`;
+  toolbarEl.style.left = `${left}px`;
+}
+
+function openLinkEditor(view) {
+  activeToolbarView = view;
+  const { state } = view;
+  const { selection } = state;
+  if (selection.empty || selection.$from.parent.type.name === 'code_block') return false;
+  const existing = getLinkInSelection(state) || '';
+  editingLink = true;
+  toolbarButtonsEl.hidden = true;
+  toolbarLinkBox.hidden = false;
+  toolbarLinkRemove.hidden = !existing;
+  toolbarEl.hidden = false;
+  toolbarLinkInput.value = existing;
+  positionSelectionToolbar(view);
+  setTimeout(() => {
+    toolbarLinkInput.focus();
+    toolbarLinkInput.select();
+  }, 0);
+  return true;
+}
+
 function updateSelectionToolbar(view) {
   activeToolbarView = view;
-  if (editingLink) return;
+  if (editingLink) {
+    positionSelectionToolbar(view);
+    return;
+  }
   const { state } = view;
   const { selection } = state;
   if (
@@ -472,18 +646,14 @@ function updateSelectionToolbar(view) {
   toolbarLinkBox.hidden = true;
   toolbarButtonsEl.hidden = false;
   toolbarEl.hidden = false;
+  positionSelectionToolbar(view);
+}
 
-  const start = view.coordsAtPos(selection.from);
-  const end = view.coordsAtPos(selection.to);
-  const rect = toolbarEl.getBoundingClientRect();
-  const top = Math.max(8, Math.min(start.top, end.top) - rect.height - 8);
-  const centerX = (start.left + end.right) / 2;
-  const left = Math.min(
-    Math.max(12, centerX - rect.width / 2),
-    window.innerWidth - rect.width - 12,
-  );
-  toolbarEl.style.top = `${top}px`;
-  toolbarEl.style.left = `${left}px`;
+function normalizeLinkHref(raw) {
+  if (!raw) return '';
+  if (/^(https?:\/\/|mailto:|\/|#|\.\.?\/)/i.test(raw)) return raw;
+  if (/\.md(#.*)?$/i.test(raw) || !raw.includes('.')) return raw;
+  return `https://${raw}`;
 }
 
 function applyToolbarLink() {
@@ -496,10 +666,23 @@ function applyToolbarLink() {
   if (linkType && from !== to) {
     let tr = state.tr.removeMark(from, to, linkType);
     if (raw) {
-      const href = /^(https?:\/\/|mailto:|\/|#)/i.test(raw) ? raw : `https://${raw}`;
+      const href = normalizeLinkHref(raw);
       tr = tr.addMark(from, to, linkType.create({ href }));
     }
     view.dispatch(tr);
+  }
+  editingLink = false;
+  updateSelectionToolbar(view);
+  view.focus();
+}
+
+function removeToolbarLink() {
+  const view = activeToolbarView;
+  if (!view) return;
+  const { state } = view;
+  const linkType = state.schema.marks.link;
+  if (linkType && state.selection.from !== state.selection.to) {
+    view.dispatch(state.tr.removeMark(state.selection.from, state.selection.to, linkType));
   }
   editingLink = false;
   updateSelectionToolbar(view);
@@ -516,21 +699,7 @@ toolbarButtonsEl.addEventListener('mousedown', (event) => {
   else if (cmd === 'strikethrough') callCommand(toggleStrikethroughCommand.key);
   else if (cmd === 'code') callCommand(toggleInlineCodeCommand.key);
   else if (cmd === 'link') {
-    const existing = getLinkInSelection(activeToolbarView.state);
-    if (existing) {
-      const { state } = activeToolbarView;
-      const linkType = state.schema.marks.link;
-      activeToolbarView.dispatch(
-        state.tr.removeMark(state.selection.from, state.selection.to, linkType),
-      );
-      updateSelectionToolbar(activeToolbarView);
-      return;
-    }
-    editingLink = true;
-    toolbarButtonsEl.hidden = true;
-    toolbarLinkBox.hidden = false;
-    toolbarLinkInput.value = '';
-    setTimeout(() => toolbarLinkInput.focus(), 0);
+    openLinkEditor(activeToolbarView);
     return;
   }
   updateSelectionToolbar(activeToolbarView);
@@ -539,6 +708,11 @@ toolbarButtonsEl.addEventListener('mousedown', (event) => {
 toolbarLinkApply.addEventListener('mousedown', (event) => {
   event.preventDefault();
   applyToolbarLink();
+});
+
+toolbarLinkRemove.addEventListener('mousedown', (event) => {
+  event.preventDefault();
+  removeToolbarLink();
 });
 
 toolbarLinkInput.addEventListener('keydown', (event) => {
@@ -559,6 +733,27 @@ const selectionToolbarPlugin = $prose(
   () =>
     new Plugin({
       key: new PluginKey('notas-selection-toolbar'),
+      props: {
+        handleKeyDown(view, event) {
+          if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
+            return false;
+          }
+          const key = event.key.toLowerCase();
+          if (key === 'e') {
+            event.preventDefault();
+            callCommand(toggleInlineCodeCommand.key);
+            updateSelectionToolbar(view);
+            return true;
+          }
+          if (key === 'k') {
+            if (openLinkEditor(view)) {
+              event.preventDefault();
+              return true;
+            }
+          }
+          return false;
+        },
+      },
       view: () => ({
         update: (view) => updateSelectionToolbar(view),
         destroy: () => hideSelectionToolbar(),
@@ -567,19 +762,22 @@ const selectionToolbarPlugin = $prose(
 );
 
 /* ------------------------------------------------------------------ */
-/* 3. Syntax Highlighting em blocos de código (highlight.js)           */
+/* 3. Syntax Highlighting com cache + Controles de bloco de código     */
 /* ------------------------------------------------------------------ */
 
-function collectHighlightNodes(node, offset, out, activeScope) {
+const MAX_HL_CACHE = 300;
+const highlightCache = new Map();
+
+function collectHighlightNodes(node, relOffset, out, activeScope) {
   if (typeof node === 'string') {
     if (activeScope && node.length > 0) {
       const cls = 'hljs-' + activeScope.split('.')[0];
-      out.push({ from: offset, to: offset + node.length, cls });
+      out.push({ relFrom: relOffset, relTo: relOffset + node.length, cls });
     }
-    return offset + node.length;
+    return relOffset + node.length;
   }
   const scope = node.scope || activeScope;
-  let pos = offset;
+  let pos = relOffset;
   if (Array.isArray(node.children)) {
     for (const child of node.children) {
       pos = collectHighlightNodes(child, pos, out, scope);
@@ -588,39 +786,67 @@ function collectHighlightNodes(node, offset, out, activeScope) {
   return pos;
 }
 
+function getCachedHighlight(code, rawLang) {
+  const key = `${rawLang}\0${code}`;
+  const cached = highlightCache.get(key);
+  if (cached) return cached;
+
+  let detectedLang = rawLang;
+  const tokens = [];
+  if (!PLAIN_LANGS.has(rawLang)) {
+    const hasLang = rawLang && hljs.getLanguage(rawLang);
+    try {
+      const result = hasLang
+        ? hljs.highlight(code, { language: rawLang, ignoreIllegals: true })
+        : hljs.highlightAuto(code);
+      if (!rawLang && result.language) {
+        detectedLang = result.language;
+      }
+      const rootNode = result._emitter?.rootNode;
+      if (rootNode) {
+        collectHighlightNodes(rootNode, 0, tokens, null);
+      }
+    } catch (_err) {
+      // Ignora erros de tokenização
+    }
+  }
+
+  const entry = { detectedLang, tokens };
+  if (highlightCache.size >= MAX_HL_CACHE) {
+    const oldestKey = highlightCache.keys().next().value;
+    highlightCache.delete(oldestKey);
+  }
+  highlightCache.set(key, entry);
+  return entry;
+}
+
 function buildCodeDecorations(doc) {
   const decos = [];
   doc.descendants((node, pos) => {
     if (node.type.name !== 'code_block') return;
     const code = node.textContent;
     const rawLang = (node.attrs.language || '').trim().toLowerCase();
-    const hasLang = rawLang && hljs.getLanguage(rawLang);
-    if (rawLang) {
-      decos.push(
-        Decoration.node(pos, pos + node.nodeSize, { 'data-lang': rawLang }),
-      );
-    }
-    if (!code) return;
-    try {
-      const result = hasLang
-        ? hljs.highlight(code, { language: rawLang, ignoreIllegals: true })
-        : hljs.highlightAuto(code);
-      if (!rawLang && result.language) {
+    if (!code) {
+      if (rawLang) {
         decos.push(
-          Decoration.node(pos, pos + node.nodeSize, {
-            'data-lang': result.language,
-          }),
+          Decoration.node(pos, pos + node.nodeSize, { 'data-lang': rawLang }),
         );
       }
-      const rootNode = result._emitter?.rootNode;
-      if (!rootNode) return;
-      const tokens = [];
-      collectHighlightNodes(rootNode, pos + 1, tokens, null);
-      for (const tok of tokens) {
-        decos.push(Decoration.inline(tok.from, tok.to, { class: tok.cls }));
-      }
-    } catch (_err) {
-      // Ignora erros de tokenização
+      return;
+    }
+    const { detectedLang, tokens } = getCachedHighlight(code, rawLang);
+    if (detectedLang) {
+      decos.push(
+        Decoration.node(pos, pos + node.nodeSize, { 'data-lang': detectedLang }),
+      );
+    }
+    const baseOffset = pos + 1;
+    for (const tok of tokens) {
+      decos.push(
+        Decoration.inline(baseOffset + tok.relFrom, baseOffset + tok.relTo, {
+          class: tok.cls,
+        }),
+      );
     }
   });
   return DecorationSet.create(doc, decos);
@@ -644,8 +870,313 @@ const codeHighlightPlugin = $prose(
     }),
 );
 
+// Controles interativos no bloco de código ativo ou sob o mouse
+let activeCodeBlock = {
+  view: null,
+  pos: null,
+  preEl: null,
+  hoveredPre: null,
+};
+let copyResetTimer = null;
+
+function clearCodePreHighlight() {
+  root.querySelectorAll('pre.has-code-toolbar').forEach((el) => {
+    el.classList.remove('has-code-toolbar');
+  });
+}
+
+function hideCodeToolbar() {
+  clearCodePreHighlight();
+  activeCodeBlock.pos = null;
+  activeCodeBlock.preEl = null;
+  codeToolbarEl.hidden = true;
+}
+
+function findCodeBlockAtSelection(state) {
+  const { $from } = state.selection;
+  for (let d = $from.depth; d > 0; d--) {
+    const node = $from.node(d);
+    if (node.type.name === 'code_block') {
+      return { node, pos: $from.before(d) };
+    }
+  }
+  return null;
+}
+
+function findCodeBlockFromPre(view, preEl) {
+  if (!preEl || !view.dom.contains(preEl)) return null;
+  try {
+    const innerPos = view.posAtDOM(preEl, 0);
+    const $pos = view.state.doc.resolve(innerPos);
+    for (let d = $pos.depth; d > 0; d--) {
+      const node = $pos.node(d);
+      if (node.type.name === 'code_block') {
+        return { node, pos: $pos.before(d) };
+      }
+    }
+  } catch (_err) {
+    return null;
+  }
+  return null;
+}
+
+function positionCodeToolbar() {
+  const preEl = activeCodeBlock.preEl;
+  if (!preEl || !document.body.contains(preEl)) {
+    hideCodeToolbar();
+    return;
+  }
+  const rect = preEl.getBoundingClientRect();
+  if (rect.bottom < 20 || rect.top > window.innerHeight - 20) {
+    codeToolbarEl.hidden = true;
+    return;
+  }
+  codeToolbarEl.hidden = false;
+  const tbRect = codeToolbarEl.getBoundingClientRect();
+  const top = Math.max(8, rect.top + 6);
+  const left = Math.max(12, rect.right - (tbRect.width || 135) - 8);
+  codeToolbarEl.style.top = `${top}px`;
+  codeToolbarEl.style.left = `${left}px`;
+}
+
+function updateCodeToolbar(view) {
+  activeCodeBlock.view = view;
+  if (sourceMode) {
+    hideCodeToolbar();
+    return;
+  }
+  let target = findCodeBlockAtSelection(view.state);
+  let preEl = null;
+  if (target) {
+    const dom = view.nodeDOM(target.pos);
+    preEl = dom instanceof HTMLElement ? (dom.tagName === 'PRE' ? dom : dom.closest('pre')) : null;
+  } else if (activeCodeBlock.hoveredPre) {
+    target = findCodeBlockFromPre(view, activeCodeBlock.hoveredPre);
+    preEl = activeCodeBlock.hoveredPre;
+  }
+
+  if (!target || !preEl) {
+    hideCodeToolbar();
+    return;
+  }
+
+  clearCodePreHighlight();
+  preEl.classList.add('has-code-toolbar');
+  activeCodeBlock.pos = target.pos;
+  activeCodeBlock.preEl = preEl;
+
+  const rawLang = (target.node.attrs.language || '').trim().toLowerCase();
+  const normalized = LANG_ALIASES[rawLang] || rawLang;
+  if (document.activeElement !== codeLangSelect) {
+    const hasOption = Array.from(codeLangSelect.options).some((o) => o.value === normalized);
+    codeLangSelect.value = hasOption ? normalized : '';
+  }
+  positionCodeToolbar();
+}
+
+codeLangSelect.addEventListener('change', () => {
+  const { view, pos } = activeCodeBlock;
+  if (!view || pos == null) return;
+  const node = view.state.doc.nodeAt(pos);
+  if (!node || node.type.name !== 'code_block') return;
+  const language = codeLangSelect.value;
+  view.dispatch(
+    view.state.tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      language,
+    }),
+  );
+  view.focus();
+});
+
+codeCopyBtn.addEventListener('mousedown', (event) => {
+  event.preventDefault();
+  const { view, pos } = activeCodeBlock;
+  if (!view || pos == null) return;
+  const node = view.state.doc.nodeAt(pos);
+  if (!node) return;
+  const text = node.textContent || '';
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).catch(() => {});
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  codeCopyBtn.textContent = 'Copiado!';
+  clearTimeout(copyResetTimer);
+  copyResetTimer = setTimeout(() => {
+    codeCopyBtn.textContent = 'Copiar';
+  }, 1200);
+});
+
+root.addEventListener('mousemove', (event) => {
+  if (!activeCodeBlock.view || sourceMode) return;
+  const pre = event.target.closest?.('pre');
+  if (pre !== activeCodeBlock.hoveredPre) {
+    activeCodeBlock.hoveredPre = pre;
+    updateCodeToolbar(activeCodeBlock.view);
+  }
+});
+
 /* ------------------------------------------------------------------ */
-/* 4. Colar e arrastar imagens (Ctrl+V / Drag & Drop -> assets/)       */
+/* 4. Toolbar flutuante para manipulação de Tabelas GFM                */
+/* ------------------------------------------------------------------ */
+
+let activeTableView = null;
+let activeTableEl = null;
+
+function hideTableToolbar() {
+  activeTableEl = null;
+  tableToolbarEl.hidden = true;
+}
+
+function positionTableToolbar() {
+  if (!activeTableEl || !document.body.contains(activeTableEl)) {
+    hideTableToolbar();
+    return;
+  }
+  const rect = activeTableEl.getBoundingClientRect();
+  if (rect.bottom < 30 || rect.top > window.innerHeight - 20) {
+    tableToolbarEl.hidden = true;
+    return;
+  }
+  tableToolbarEl.hidden = false;
+  const tbRect = tableToolbarEl.getBoundingClientRect();
+  let top = rect.top - (tbRect.height || 30) - 6;
+  if (top < 8) {
+    top = Math.min(window.innerHeight - (tbRect.height || 30) - 8, rect.bottom + 6);
+  }
+  const left = Math.min(
+    Math.max(12, rect.left),
+    window.innerWidth - (tbRect.width || 380) - 12,
+  );
+  tableToolbarEl.style.top = `${top}px`;
+  tableToolbarEl.style.left = `${left}px`;
+}
+
+function updateTableToolbar(view) {
+  activeTableView = view;
+  if (sourceMode || !isInTable(view.state)) {
+    hideTableToolbar();
+    return;
+  }
+  const tableInfo = findTable(view.state.selection.$from);
+  if (!tableInfo) {
+    hideTableToolbar();
+    return;
+  }
+  const dom = view.nodeDOM(tableInfo.pos);
+  const tableEl =
+    dom instanceof HTMLElement
+      ? dom.tagName === 'TABLE'
+        ? dom
+        : dom.querySelector('table') || dom.closest('table')
+      : null;
+  if (!tableEl) {
+    hideTableToolbar();
+    return;
+  }
+  activeTableEl = tableEl;
+  positionTableToolbar();
+}
+
+function setColumnAlignment(view, alignment) {
+  const { state } = view;
+  if (!isInTable(state)) return;
+  const rect = selectedRect(state);
+  const cols = [];
+  for (let c = rect.left; c < rect.right; c++) cols.push(c);
+  const cells = getCellsInCol(cols, state.selection);
+  if (!cells || cells.length === 0) return;
+  let tr = state.tr;
+  for (const cell of cells) {
+    tr = tr.setNodeMarkup(cell.pos, undefined, {
+      ...cell.node.attrs,
+      alignment,
+    });
+  }
+  view.dispatch(tr);
+}
+
+tableToolbarEl.addEventListener('mousedown', (event) => {
+  const btn = event.target.closest('button[data-table-cmd]');
+  if (!btn || !activeTableView || !editor) return;
+  event.preventDefault();
+  const view = activeTableView;
+  const { state } = view;
+  if (!isInTable(state)) return;
+
+  const cmd = btn.dataset.tableCmd;
+  const rect = selectedRect(state);
+
+  if (cmd === 'row-before') {
+    if (rect.top === 0) {
+      // A linha 0 é o cabeçalho (table_header_row); insere logo abaixo dele (linha 1)
+      editor.action((ctx) => {
+        view.dispatch(addRowWithAlignment(ctx, view.state.tr, rect, 1));
+      });
+    } else {
+      callCommand(addRowBeforeCommand.key);
+    }
+  } else if (cmd === 'row-after') {
+    callCommand(addRowAfterCommand.key);
+  } else if (cmd === 'col-before') {
+    callCommand(addColBeforeCommand.key);
+  } else if (cmd === 'col-after') {
+    callCommand(addColAfterCommand.key);
+  } else if (cmd === 'align-left') {
+    setColumnAlignment(view, 'left');
+  } else if (cmd === 'align-center') {
+    setColumnAlignment(view, 'center');
+  } else if (cmd === 'align-right') {
+    setColumnAlignment(view, 'right');
+  } else if (cmd === 'del-row') {
+    if (rect.top === 0) {
+      // Não permite remover a linha de cabeçalho obrigatória do GFM
+      return;
+    }
+    if (rect.map.height <= 2) {
+      deleteTable(view.state, view.dispatch);
+    } else {
+      deleteRow(view.state, view.dispatch);
+    }
+  } else if (cmd === 'del-col') {
+    if (rect.map.width <= 1) {
+      deleteTable(view.state, view.dispatch);
+    } else {
+      deleteColumn(view.state, view.dispatch);
+    }
+  } else if (cmd === 'del-table') {
+    deleteTable(view.state, view.dispatch);
+  }
+
+  updateTableToolbar(view);
+  view.focus();
+});
+
+const blockToolbarsPlugin = $prose(
+  () =>
+    new Plugin({
+      key: new PluginKey('notas-block-toolbars'),
+      view: () => ({
+        update: (view) => {
+          updateCodeToolbar(view);
+          updateTableToolbar(view);
+        },
+        destroy: () => {
+          hideCodeToolbar();
+          hideTableToolbar();
+        },
+      }),
+    }),
+);
+
+/* ------------------------------------------------------------------ */
+/* 5. Colar e arrastar imagens (Ctrl+V / Drag & Drop -> assets/)       */
 /* ------------------------------------------------------------------ */
 
 function extractImageFiles(dataTransfer) {
@@ -703,7 +1234,7 @@ const imagePasteDropPlugin = $prose(
 /* Outros plugins ProseMirror (auto-save, checkboxes, links)           */
 /* ------------------------------------------------------------------ */
 
-// Observa mudanças no documento -> auto-save com debounce + placeholder.
+// Observa mudanças no documento -> auto-save com debounce + placeholder + metadados.
 const changeWatcher = $prose(
   () =>
     new Plugin({
@@ -721,7 +1252,7 @@ const changeWatcher = $prose(
     }),
 );
 
-// Clique na "caixinha" de itens de tarefa (- [ ] / - [x]) alterna o estado.
+// Clique restrito à caixinha "::before" de itens de tarefa (- [ ] / - [x]).
 const taskToggle = $prose(
   () =>
     new Plugin({
@@ -732,7 +1263,12 @@ const taskToggle = $prose(
             const li = event.target.closest?.('li[data-item-type="task"]');
             if (!li || !view.dom.contains(li)) return false;
             const rect = li.getBoundingClientRect();
-            if (event.clientX >= rect.left) return false; // clicou no texto
+            const offsetLeft = rect.left - event.clientX;
+            const offsetTop = event.clientY - rect.top;
+            // Restringe o clique exatamente à área horizontal e vertical do checkbox ::before
+            if (offsetLeft < 2 || offsetLeft > 34 || offsetTop < 0 || offsetTop > 32) {
+              return false;
+            }
             const inner = view.posAtDOM(li, 0);
             const $pos = view.state.doc.resolve(inner);
             for (let d = $pos.depth; d > 0; d--) {
@@ -756,7 +1292,7 @@ const taskToggle = $prose(
     }),
 );
 
-// Ctrl/Cmd + clique em links abre no navegador do sistema.
+// Ctrl/Cmd + clique em links abre nota interna (.md) ou navegador do sistema.
 const linkOpener = $prose(
   () =>
     new Plugin({
@@ -776,6 +1312,32 @@ const linkOpener = $prose(
 );
 
 /* ------------------------------------------------------------------ */
+/* Modo Código-Fonte (Markdown puro — Ctrl+/)                          */
+/* ------------------------------------------------------------------ */
+
+function resizeSourceEditor() {
+  if (sourceEditor.hidden) return;
+  sourceEditor.style.height = 'auto';
+  sourceEditor.style.height = `${Math.max(sourceEditor.scrollHeight + 24, 480)}px`;
+}
+
+sourceEditor.addEventListener('input', () => {
+  resizeSourceEditor();
+  scheduleSave();
+});
+
+sourceEditor.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    const start = sourceEditor.selectionStart;
+    const end = sourceEditor.selectionEnd;
+    sourceEditor.setRangeText('  ', start, end, 'end');
+    resizeSourceEditor();
+    scheduleSave();
+  }
+});
+
+/* ------------------------------------------------------------------ */
 /* Criação / destruição do editor                                      */
 /* ------------------------------------------------------------------ */
 
@@ -789,7 +1351,6 @@ async function createEditor(markdown, editable) {
         editable: () => editable,
         attributes: { spellcheck: 'false', class: 'notas-prose' },
       }));
-      // Estilo de saída do Markdown: consistente e legível.
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
         ...prev,
         bullet: '-',
@@ -815,6 +1376,7 @@ async function createEditor(markdown, editable) {
     .use(slashMenuPlugin)
     .use(selectionToolbarPlugin)
     .use(codeHighlightPlugin)
+    .use(blockToolbarsPlugin)
     .use(imagePasteDropPlugin)
     .create();
   return instance;
@@ -826,6 +1388,8 @@ async function destroyEditor() {
   dirty = false;
   hideSlashMenu();
   hideSelectionToolbar();
+  hideCodeToolbar();
+  hideTableToolbar();
   if (editor) {
     const old = editor;
     editor = null;
@@ -842,19 +1406,36 @@ window.editorAPI = {
   /** Abre um documento. O histórico de desfazer é reiniciado. */
   async load(id, markdown, focus = false) {
     const token = ++loadToken;
+    const wasDirty = dirty;
     await destroyEditor();
     if (token !== loadToken) return;
     docId = id;
     emptyState.hidden = true;
+    const text = markdown || '';
+
+    if (sourceMode) {
+      root.hidden = true;
+      sourceEditor.hidden = false;
+      sourceEditor.value = text;
+      resizeSourceEditor();
+      dirty = false;
+      window.scrollTo(0, 0);
+      emitMeta();
+      if (focus) sourceEditor.focus();
+      return;
+    }
+
+    sourceEditor.hidden = true;
     root.hidden = false;
-    const instance = await createEditor(markdown || '', true);
+    const instance = await createEditor(text, true);
     if (token !== loadToken) {
       await instance.destroy();
       return;
     }
     editor = instance;
-    dirty = false;
+    dirty = Boolean(wasDirty && false);
     window.scrollTo(0, 0);
+    emitMeta();
     if (focus) this.focus();
   },
 
@@ -864,8 +1445,10 @@ window.editorAPI = {
     await destroyEditor();
     docId = null;
     root.hidden = true;
+    sourceEditor.hidden = true;
     emptyState.hidden = false;
     if (message) emptyState.querySelector('.message').textContent = message;
+    emitMeta();
   },
 
   /**
@@ -873,18 +1456,122 @@ window.editorAPI = {
    * algo não salvo, ou null. Usado ao trocar de nota e ao fechar o app.
    */
   flush() {
-    if (editor) {
+    if (editor && !sourceMode) {
       editor.action((ctx) => ctx.get(editorViewCtx).domObserver?.flush());
     }
     clearTimeout(saveTimer);
     saveTimer = null;
-    if (!dirty || !editor || docId === null) return null;
+    if (!dirty || (!editor && !sourceMode) || docId === null) return null;
     dirty = false;
-    return { id: docId, markdown: currentMarkdown() };
+    const md = currentMarkdown();
+    emitMeta();
+    return { id: docId, markdown: md };
+  },
+
+  /** Alterna ou define o Modo Código-Fonte (Markdown puro). */
+  async setSourceMode(enabled) {
+    const next = Boolean(enabled);
+    if (next === sourceMode || docId === null) return;
+    const token = ++loadToken;
+    const wasDirty = dirty;
+    const md = currentMarkdown();
+    sourceMode = next;
+
+    hideSlashMenu();
+    hideSelectionToolbar();
+    hideCodeToolbar();
+    hideTableToolbar();
+
+    if (sourceMode) {
+      if (editor) {
+        const old = editor;
+        editor = null;
+        await old.destroy();
+      }
+      if (token !== loadToken) return;
+      root.innerHTML = '';
+      root.hidden = true;
+      sourceEditor.hidden = false;
+      sourceEditor.value = md;
+      dirty = wasDirty;
+      resizeSourceEditor();
+      sourceEditor.focus();
+      emitMeta();
+    } else {
+      sourceEditor.hidden = true;
+      root.hidden = false;
+      const instance = await createEditor(md, true);
+      if (token !== loadToken) {
+        await instance.destroy();
+        return;
+      }
+      editor = instance;
+      dirty = wasDirty;
+      this.focus();
+      emitMeta();
+    }
+  },
+
+  async toggleSourceMode() {
+    await this.setSourceMode(!sourceMode);
+  },
+
+  /** Rola até o N-ésimo cabeçalho do documento (usado pelo menu Sumário). */
+  scrollToHeading(headingIndex) {
+    const headings = extractHeadings();
+    const target = headings[headingIndex];
+    if (!target) return;
+
+    if (sourceMode) {
+      const lines = sourceEditor.value.split('\n');
+      let charOffset = 0;
+      for (let i = 0; i < target.line && i < lines.length; i++) {
+        charOffset += lines[i].length + 1;
+      }
+      sourceEditor.focus();
+      sourceEditor.setSelectionRange(charOffset, charOffset);
+      return;
+    }
+
+    if (!editor || target.pos == null) return;
+    editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      const { doc } = view.state;
+      const safePos = Math.min(Math.max(1, target.pos + 1), doc.content.size);
+      const dom = view.nodeDOM(target.pos);
+      if (dom instanceof HTMLElement) {
+        dom.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, safePos)));
+      view.focus();
+    });
+  },
+
+  /** Retorna o HTML renderizado do documento atual para exportação. */
+  getRenderedHtml() {
+    if (sourceMode) {
+      const escaped = sourceEditor.value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      return `<pre>${escaped}</pre>`;
+    }
+    const pm = root.querySelector('.ProseMirror');
+    return pm ? pm.innerHTML : '';
   },
 
   /** Insere uma imagem salva pelo Python na posição atual do cursor. */
   insertImage(src, alt = '') {
+    if (sourceMode) {
+      const snippet = `![${alt}](${src})`;
+      const start = sourceEditor.selectionStart;
+      const end = sourceEditor.selectionEnd;
+      sourceEditor.setRangeText(snippet, start, end, 'end');
+      resizeSourceEditor();
+      scheduleSave();
+      sourceEditor.focus();
+      return;
+    }
     if (!editor) return;
     editor.action((ctx) => {
       const view = ctx.get(editorViewCtx);
@@ -903,6 +1590,10 @@ window.editorAPI = {
   },
 
   focus() {
+    if (sourceMode) {
+      sourceEditor.focus();
+      return;
+    }
     if (!editor) return;
     editor.action((ctx) => ctx.get(editorViewCtx).focus());
   },
@@ -928,7 +1619,6 @@ window.editorAPI = {
 
 function connectBridge() {
   if (typeof QWebChannel === 'undefined' || typeof qt === 'undefined') {
-    // Aberto fora do app (ex.: no navegador, para depuração).
     window.editorAPI.load(null, '# Tae Notes\n\nModo de teste fora do app.\n');
     return;
   }
@@ -945,6 +1635,18 @@ window.addEventListener('scroll', () => {
   if (!toolbarEl.hidden && activeToolbarView) {
     updateSelectionToolbar(activeToolbarView);
   }
+  if (!codeToolbarEl.hidden) {
+    positionCodeToolbar();
+  }
+  if (!tableToolbarEl.hidden) {
+    positionTableToolbar();
+  }
+});
+
+window.addEventListener('resize', () => {
+  if (!codeToolbarEl.hidden) positionCodeToolbar();
+  if (!tableToolbarEl.hidden) positionTableToolbar();
+  if (sourceMode) resizeSourceEditor();
 });
 
 // Salva o que estiver pendente se a página for descarregada.

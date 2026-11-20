@@ -297,6 +297,9 @@ kbd {
   pointer-events: none;
   user-select: none;
 }
+.ProseMirror pre.has-code-toolbar::after {
+  display: none;
+}
 .ProseMirror pre code {
   background: none;
   color: inherit;
@@ -360,6 +363,125 @@ kbd {
 .ProseMirror td p,
 .ProseMirror th p { margin: 0; }
 .ProseMirror .selectedCell { background: var(--selection); }
+
+/* ------------------------------------------------------------------ */
+/* Modo Código-Fonte (Markdown puro — Ctrl+/)                          */
+/* ------------------------------------------------------------------ */
+
+.source-editor {
+  width: 100%;
+  min-height: 70vh;
+  background: transparent;
+  color: var(--text);
+  border: none;
+  border-left: 2px solid var(--border);
+  padding: 2px 0 2px 16px;
+  font-family: var(--font-mono);
+  font-size: 14.5px;
+  line-height: 1.7;
+  resize: none;
+  outline: none;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.source-editor[hidden] {
+  display: none !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Controles de bloco de código (linguagem + copiar)                   */
+/* ------------------------------------------------------------------ */
+
+.code-toolbar {
+  position: fixed;
+  z-index: 950;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  user-select: none;
+}
+.code-toolbar[hidden] {
+  display: none !important;
+}
+.code-lang-select {
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 4px;
+  cursor: pointer;
+  outline: none;
+}
+.code-lang-select:hover,
+.code-lang-select:focus {
+  color: var(--text-strong);
+  background: var(--surface-hover);
+}
+.code-lang-select option {
+  background: var(--surface);
+  color: var(--text);
+}
+.code-copy-btn {
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-left: 1px solid var(--border);
+  padding: 2px 7px;
+  font-family: var(--font-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.code-copy-btn:hover {
+  color: var(--text-strong);
+}
+
+/* ------------------------------------------------------------------ */
+/* Toolbar flutuante de Tabelas GFM                                    */
+/* ------------------------------------------------------------------ */
+
+.table-toolbar {
+  position: fixed;
+  z-index: 960;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  box-shadow: var(--shadow);
+  padding: 3px;
+  user-select: none;
+}
+.table-toolbar[hidden] {
+  display: none !important;
+}
+.table-toolbar button {
+  background: transparent;
+  color: var(--text);
+  border: none;
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-family: var(--font-text);
+  font-size: 11.5px;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.table-toolbar button:hover {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+}
+.table-toolbar button.danger:hover {
+  color: #d9534f;
+}
 
 /* ------------------------------------------------------------------ */
 /* Toolbar flutuante de seleção (Bubble Tooltip)                       */
@@ -511,3 +633,22 @@ kbd {
 .ProseMirror-focused .ProseMirror-gapcursor { display: block; }
 .ProseMirror-hideselection *::selection { background: transparent; }
 .ProseMirror-selectednode { outline: none; }
+
+/* Impressão e Exportação para PDF */
+@media print {
+  html, body {
+    background: #ffffff !important;
+    color: #222222 !important;
+  }
+  .page {
+    max-width: 100%;
+    padding: 0;
+    min-height: auto;
+  }
+  .floating-toolbar,
+  .slash-menu,
+  .code-toolbar,
+  .table-toolbar {
+    display: none !important;
+  }
+}

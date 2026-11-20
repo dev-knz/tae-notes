@@ -10,6 +10,13 @@
 <body>
   <main class="page">
     <div id="editor" class="editor" hidden></div>
+    <textarea
+      id="source-editor"
+      class="source-editor"
+      placeholder="Escreva em Markdown puro…"
+      spellcheck="false"
+      hidden
+    ></textarea>
     <div id="empty-state" class="empty-state">
       <p class="message">Nenhuma nota aberta</p>
       <p class="hint">Crie uma nota com <kbd>Ctrl</kbd> + <kbd>N</kbd> ou escolha uma na barra lateral.</p>
@@ -24,12 +31,53 @@
       <button type="button" data-cmd="strikethrough" title="Tachado"><s>S</s></button>
       <button type="button" data-cmd="code" title="Código inline (Ctrl+E)" class="mono">&lt;/&gt;</button>
       <span class="toolbar-sep"></span>
-      <button type="button" data-cmd="link" title="Inserir ou remover link">Link</button>
+      <button type="button" data-cmd="link" title="Inserir ou editar link (Ctrl+K)">Link</button>
     </div>
     <div class="toolbar-link-box" id="toolbar-link-box" hidden>
-      <input type="text" id="toolbar-link-input" placeholder="https://..." autocomplete="off" spellcheck="false">
+      <input type="text" id="toolbar-link-input" placeholder="https:// ou nota.md" autocomplete="off" spellcheck="false">
       <button type="button" id="toolbar-link-apply" title="Aplicar link">OK</button>
+      <button type="button" id="toolbar-link-remove" title="Remover link" hidden>×</button>
     </div>
+  </div>
+
+  <!-- Controles de bloco de código (seletor de linguagem + copiar) -->
+  <div id="code-toolbar" class="code-toolbar" hidden>
+    <select id="code-lang-select" class="code-lang-select" title="Linguagem do bloco de código">
+      <option value="">Auto</option>
+      <option value="python">Python</option>
+      <option value="javascript">JavaScript</option>
+      <option value="typescript">TypeScript</option>
+      <option value="c">C</option>
+      <option value="cpp">C++</option>
+      <option value="bash">Bash</option>
+      <option value="json">JSON</option>
+      <option value="html">HTML / XML</option>
+      <option value="css">CSS</option>
+      <option value="sql">SQL</option>
+      <option value="rust">Rust</option>
+      <option value="go">Go</option>
+      <option value="yaml">YAML</option>
+      <option value="java">Java</option>
+      <option value="markdown">Markdown</option>
+      <option value="plaintext">Texto puro</option>
+    </select>
+    <button type="button" id="code-copy-btn" class="code-copy-btn" title="Copiar código">Copiar</button>
+  </div>
+
+  <!-- Toolbar flutuante para manipulação de tabelas GFM -->
+  <div id="table-toolbar" class="table-toolbar" hidden>
+    <button type="button" data-table-cmd="row-before" title="Inserir linha acima">+ Linha ↑</button>
+    <button type="button" data-table-cmd="row-after" title="Inserir linha abaixo">+ Linha ↓</button>
+    <button type="button" data-table-cmd="col-before" title="Inserir coluna à esquerda">+ Col ←</button>
+    <button type="button" data-table-cmd="col-after" title="Inserir coluna à direita">+ Col →</button>
+    <span class="toolbar-sep"></span>
+    <button type="button" data-table-cmd="align-left" title="Alinhar coluna à esquerda">⬅</button>
+    <button type="button" data-table-cmd="align-center" title="Centralizar coluna">↔</button>
+    <button type="button" data-table-cmd="align-right" title="Alinhar coluna à direita">➡</button>
+    <span class="toolbar-sep"></span>
+    <button type="button" data-table-cmd="del-row" title="Remover linha atual">− Linha</button>
+    <button type="button" data-table-cmd="del-col" title="Remover coluna atual">− Col</button>
+    <button type="button" data-table-cmd="del-table" class="danger" title="Excluir tabela">Excluir</button>
   </div>
 
   <!-- Menu Slash (/) estilo Notion -->
