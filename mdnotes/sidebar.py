@@ -1,10 +1,11 @@
-"""Barra lateral: pasta atual, busca rápida, árvore de subpastas/notas, ordenação e ações."""
+"""Barra lateral: pasta atual, busca rápida com debounce, drag & drop, árvore de subpastas/notas, ordenação e ações."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QDropEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -40,7 +41,12 @@ class _RenameDelegate(QStyledItemDelegate):
         return editor
 
     def setEditorData(self, editor, index) -> None:
-        editor.setText(index.data(Qt.ItemDataRole.DisplayRole))
+        raw_path = index.data(PATH_ROLE)
+        if raw_path:
+            path = Path(raw_path)
+            editor.setText(path.name if path.is_dir() else path.stem)
+        else:
+            editor.setText(index.data(Qt.ItemDataRole.DisplayRole))
         editor.selectAll()
 
     def setModelData(self, editor, model, index) -> None:
@@ -54,6 +60,50 @@ class _RenameDelegate(QStyledItemDelegate):
             self._sidebar._queue_rename(path, new_name)
 
 
+class _NoteTreeWidget(QTreeWidget):
+    """QTreeWidget com suporte a Drag & Drop seguro sincronizado com o sistema de arquivos."""
+
+    def __init__(self, sidebar: "Sidebar") -> None:
+        super().__init__(sidebar)
+        self._sidebar = sidebar
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        root_folder = self._sidebar._root_folder
+        source_item = self.currentItem()
+        if not root_folder or source_item is None:
+            event.ignore()
+            return
+
+        raw_src = source_item.data(0, PATH_ROLE)
+        if not raw_src:
+            event.ignore()
+            return
+        source_path = Path(raw_src)
+
+        pos = event.position().toPoint()
+        target_item = self.itemAt(pos)
+        if target_item is None:
+            target_dir = root_folder
+        else:
+            target_path = Path(target_item.data(0, PATH_ROLE))
+            target_is_dir = bool(target_item.data(0, IS_DIR_ROLE))
+            indicator = self.dropIndicatorPosition()
+            if target_is_dir and indicator == QAbstractItemView.DropIndicatorPosition.OnItem:
+                target_dir = target_path
+            else:
+                target_dir = target_path.parent
+
+        # Impede que o QTreeWidget altere os nós internos por conta própria;
+        # a movimentação real ocorre via storage.move_item() e reconstrói a árvore.
+        event.ignore()
+        if source_path.parent != target_dir and source_path != target_dir:
+            self._sidebar.moveRequested.emit(source_path, target_dir)
+
+
 class Sidebar(QFrame):
     noteActivated = Signal(Path)
     newNoteRequested = Signal(Path)       # diretório onde criar a nota
@@ -61,10 +111,14 @@ class Sidebar(QFrame):
     renameRequested = Signal(Path, str)
     renameFinished = Signal()
     deleteRequested = Signal(Path)
+    moveRequested = Signal(Path, Path)    # (origem, pasta_destino)
     pinToggleRequested = Signal(Path)
     sortOrderChanged = Signal(str)        # "name" ou "recent"
     chooseFolderRequested = Signal()
     themeToggleRequested = Signal()
+    cleanAssetsRequested = Signal()
+    exportPdfRequested = Signal()
+    exportHtmlRequested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -76,6 +130,9 @@ class Sidebar(QFrame):
         self._pinned: set[Path] = set()
         self._expanded_dirs: set[Path] = set()
         self._pending_rename: tuple[Path, str] | None = None
+
+        self._search_timer = QTimer(self, singleShot=True, interval=130)
+        self._search_timer.timeout.connect(self._rebuild_tree)
 
         # Cabeçalho: nome da pasta + ordenar + trocar pasta
         self.folder_label = QLabel("Sem pasta")
@@ -100,12 +157,12 @@ class Sidebar(QFrame):
         header.addWidget(self.sort_btn)
         header.addWidget(self.folder_btn)
 
-        # Campo de busca rápida (Ctrl+P)
+        # Campo de busca rápida (Ctrl+P) com debounce
         self.search_input = QLineEdit()
         self.search_input.setObjectName("SidebarSearch")
         self.search_input.setPlaceholderText("Buscar notas…  (Ctrl+P)")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.textChanged.connect(lambda _t: self._on_search_changed())
+        self.search_input.textChanged.connect(self._on_search_changed)
         self.search_input.installEventFilter(self)
 
         search_row = QHBoxLayout()
@@ -148,8 +205,8 @@ class Sidebar(QFrame):
         new_row.addWidget(self.rename_btn)
         new_row.addWidget(self.delete_btn)
 
-        # Árvore de pastas e notas
-        self.tree = QTreeWidget()
+        # Árvore de pastas e notas com Drag & Drop
+        self.tree = _NoteTreeWidget(self)
         self.tree.setObjectName("NoteTree")
         self.tree.setHeaderHidden(True)
         self.tree.setColumnCount(1)
@@ -242,6 +299,32 @@ class Sidebar(QFrame):
         self._current_note = current
         self._rebuild_tree()
 
+    def _create_note_item(self, path: Path, is_pinned: bool, show_rel_folder: bool = False) -> QTreeWidgetItem:
+        pin_icon = self._icon("pin")
+        file_icon = self._icon("file")
+        item = QTreeWidgetItem()
+        label = path.stem
+        try:
+            rel = path.relative_to(self._root_folder) if self._root_folder else Path(path.name)
+            rel_tip = str(rel)
+            if show_rel_folder and len(rel.parts) > 1:
+                folder_prefix = " / ".join(rel.parts[:-1])
+                label = f"{path.stem}  ({folder_prefix})"
+        except ValueError:
+            rel_tip = path.name
+        item.setText(0, label)
+        item.setIcon(0, pin_icon if is_pinned else file_icon)
+        item.setData(0, PATH_ROLE, str(path))
+        item.setData(0, IS_DIR_ROLE, False)
+        item.setToolTip(0, f"Fixada · {rel_tip}" if is_pinned else rel_tip)
+        item.setFlags(
+            item.flags()
+            | Qt.ItemFlag.ItemIsEditable
+            | Qt.ItemFlag.ItemIsDragEnabled
+            | Qt.ItemFlag.ItemNeverHasChildren
+        )
+        return item
+
     def _rebuild_tree(self) -> None:
         if not self._root_folder or not self._root_folder.is_dir():
             self.tree.clear()
@@ -258,11 +341,40 @@ class Sidebar(QFrame):
         self.tree.blockSignals(True)
         self.tree.clear()
 
-        total_items = self._populate_dir(
+        root_item = self.tree.invisibleRootItem()
+        total_items = 0
+
+        # 0. Notas fixadas (destaque global no topo da árvore, antes das subpastas)
+        all_notes = storage.list_notes(
             self._root_folder,
-            self.tree.invisibleRootItem(),
+            recursive=True,
+            sort_by=self._sort_by,
+            pinned=self._pinned,
+        )
+        hoisted_pinned: set[Path] = set()
+        for path in all_notes:
+            if path not in self._pinned:
+                continue
+            if matching_notes is not None and path not in matching_notes:
+                continue
+            hoisted_pinned.add(path)
+            item = self._create_note_item(
+                path,
+                is_pinned=True,
+                show_rel_folder=(path.parent != self._root_folder),
+            )
+            root_item.addChild(item)
+            if self._current_note is not None and path == self._current_note:
+                self.tree.setCurrentItem(item)
+            total_items += 1
+
+        # 1 & 2. Subpastas e demais notas
+        total_items += self._populate_dir(
+            self._root_folder,
+            root_item,
             matching_notes,
             force_expand=bool(query),
+            skip_notes=hoisted_pinned,
         )
 
         self.tree.blockSignals(False)
@@ -279,11 +391,11 @@ class Sidebar(QFrame):
         parent_item: QTreeWidgetItem,
         matching_notes: set[Path] | None,
         force_expand: bool,
+        skip_notes: set[Path] | None = None,
     ) -> int:
         count = 0
+        skipped = skip_notes or set()
         folder_icon = self._icon("folder")
-        file_icon = self._icon("file")
-        pin_icon = self._icon("pin")
 
         # 1. Subpastas
         for sub in storage.list_subfolders(directory):
@@ -293,23 +405,38 @@ class Sidebar(QFrame):
             dir_item.setData(0, PATH_ROLE, str(sub))
             dir_item.setData(0, IS_DIR_ROLE, True)
             dir_item.setToolTip(0, str(sub.relative_to(self._root_folder)))
-            dir_item.setFlags(dir_item.flags() | Qt.ItemFlag.ItemIsEditable)
+            dir_item.setFlags(
+                dir_item.flags()
+                | Qt.ItemFlag.ItemIsEditable
+                | Qt.ItemFlag.ItemIsDragEnabled
+                | Qt.ItemFlag.ItemIsDropEnabled
+            )
 
-            sub_count = self._populate_dir(sub, dir_item, matching_notes, force_expand)
+            sub_count = self._populate_dir(
+                sub,
+                dir_item,
+                matching_notes,
+                force_expand,
+                skip_notes=skipped,
+            )
             if matching_notes is not None and sub_count == 0:
                 continue
             parent_item.addChild(dir_item)
             should_expand = (
                 force_expand
                 or sub in self._expanded_dirs
-                or (self._current_note is not None and self._current_note.is_relative_to(sub))
+                or (
+                    self._current_note is not None
+                    and self._current_note not in skipped
+                    and self._current_note.is_relative_to(sub)
+                )
             )
             dir_item.setExpanded(should_expand)
             if should_expand:
                 self._expanded_dirs.add(sub)
             count += 1 + sub_count
 
-        # 2. Notas (.md) diretas desta pasta
+        # 2. Notas (.md) diretas desta pasta (exceto as já fixadas no topo)
         direct_notes = storage.list_notes(
             directory,
             recursive=False,
@@ -317,20 +444,12 @@ class Sidebar(QFrame):
             pinned=self._pinned,
         )
         for path in direct_notes:
+            if path in skipped:
+                continue
             if matching_notes is not None and path not in matching_notes:
                 continue
             is_pinned = path in self._pinned
-            item = QTreeWidgetItem()
-            item.setText(0, path.stem)
-            item.setIcon(0, pin_icon if is_pinned else file_icon)
-            item.setData(0, PATH_ROLE, str(path))
-            item.setData(0, IS_DIR_ROLE, False)
-            try:
-                rel_tip = str(path.relative_to(self._root_folder))
-            except ValueError:
-                rel_tip = path.name
-            item.setToolTip(0, f"Fixada · {rel_tip}" if is_pinned else rel_tip)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+            item = self._create_note_item(path, is_pinned=is_pinned)
             parent_item.addChild(item)
             if self._current_note is not None and path == self._current_note:
                 self.tree.setCurrentItem(item)
@@ -417,8 +536,12 @@ class Sidebar(QFrame):
             else:
                 child.setIcon(0, pin_icon if path in self._pinned else file_icon)
 
-    def _on_search_changed(self) -> None:
-        self._rebuild_tree()
+    def _on_search_changed(self, text: str = "") -> None:
+        if not text.strip():
+            self._search_timer.stop()
+            self._rebuild_tree()
+        else:
+            self._search_timer.start()
 
     def _on_item_expanded(self, item: QTreeWidgetItem) -> None:
         raw = item.data(0, PATH_ROLE)
@@ -511,6 +634,12 @@ class Sidebar(QFrame):
             rename.setShortcut("F2")
             rename.triggered.connect(lambda: self.start_rename(path))
 
+            if self._root_folder and path.parent != self._root_folder:
+                move_root = menu.addAction(self._icon("folder"), "Mover para a pasta raiz")
+                move_root.triggered.connect(
+                    lambda: self.moveRequested.emit(path, self._root_folder)
+                )
+
             delete = menu.addAction(self._icon("trash"), "Excluir")
             delete.setShortcut("Del")
             delete.triggered.connect(lambda: self.deleteRequested.emit(path))
@@ -522,6 +651,21 @@ class Sidebar(QFrame):
         new_sub = menu.addAction(self._icon("folder_plus"), "Nova subpasta")
         new_sub.triggered.connect(lambda: self.newFolderRequested.emit(target_dir))
 
+        if self._current_note is not None:
+            menu.addSeparator()
+            exp_pdf = menu.addAction(self._icon("download"), "Exportar nota como PDF…")
+            exp_pdf.triggered.connect(self.exportPdfRequested)
+            exp_html = menu.addAction(self._icon("code"), "Exportar nota como HTML…")
+            exp_html.triggered.connect(self.exportHtmlRequested)
+
+        if self._root_folder is not None:
+            menu.addSeparator()
+            clean_act = menu.addAction(
+                self._icon("image_clean"),
+                "Limpar imagens órfãs (assets/)…",
+            )
+            clean_act.triggered.connect(self.cleanAssetsRequested)
+
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def eventFilter(self, obj, event) -> bool:
@@ -532,6 +676,9 @@ class Sidebar(QFrame):
                 self.renameFinished.emit()
                 return True
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Down):
+                if self._search_timer.isActive():
+                    self._search_timer.stop()
+                    self._rebuild_tree()
                 first = self._first_note_item(self.tree.invisibleRootItem())
                 if first is not None:
                     self.tree.setCurrentItem(first)
