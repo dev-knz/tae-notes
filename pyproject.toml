@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tae-notes"
-version = "0.2.0"
+version = "0.3.0"
 description = "Aplicativo desktop minimalista em PySide6 para anotações em Markdown (.md), inspirado no Notion e Typora."
 readme = "README.md"
 license = { file = "LICENSE" }

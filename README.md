@@ -8,27 +8,40 @@ Aplicativo desktop minimalista em **Python + PySide6** para anotações em Markd
 - **Editor Markdown WYSIWYG / Live Preview local (`QWebEngineView` + Milkdown)**:
   - Empacotado localmente em `mdnotes/web/editor.js` (100% offline, sem CDN em tempo de execução).
   - Formatação instantânea ao digitar `# Título`, `## Subtítulo`, listas `- `, listas de tarefas `- [ ] `, `**negrito**`, `*itálico*`, `` `código` ``, blocos ```` ``` ````, citações `>` e tabelas GFM.
+- **Modo Código-Fonte Markdown Puro (`Ctrl+/`)**:
+  - Alterne instantaneamente entre o editor visual WYSIWYG e a edição do código Markdown bruto, mantendo sincronização automática.
 - **Menu `/` (Slash Commands) estilo Notion**:
   - Digite `/` no início de uma linha para abrir o menu flutuante com filtro em tempo real e navegação pelas setas (`Título 1/2/3`, `Lista com marcadores`, `Lista numerada`, `Lista de tarefas`, `Citação`, `Bloco de código`, `Tabela`, `Divisor`).
 - **Toolbar flutuante ao selecionar texto (Bubble Tooltip)**:
-  - Selecione qualquer trecho de texto para aplicar **Negrito**, *Itálico*, ~~Tachado~~, `Código inline` ou inserir/remover **Link**.
-- **Syntax Highlighting em blocos de código**:
-  - Realce automático de sintaxe (`highlight.js`) com badge da linguagem no canto superior direito para Python, C/C++, JavaScript/TypeScript, Bash, JSON, HTML/CSS, SQL, Rust, Go, YAML, Java e Markdown.
-- **Colar e arrastar imagens (`Ctrl+V` / Drag & Drop)**:
+  - Selecione qualquer trecho de texto para aplicar **Negrito** (`Ctrl+B`), *Itálico* (`Ctrl+I`), ~~Tachado~~, `Código inline` (`Ctrl+E`) ou inserir/editar/remover **Link** (`Ctrl+K`).
+- **Links internos entre notas (`.md`)**:
+  - Links locais para outras notas (ex.: `[Ideias](ideias.md)` ou `[Projeto](subpasta/projeto.md)`) abrem diretamente dentro do **Tae Notes** com `Ctrl+Clique` (e oferecem criar a nota caso ela ainda não exista).
+- **Syntax Highlighting com cache incremental e controles interativos**:
+  - Realce automático de sintaxe (`highlight.js`) com seletor interativo de linguagem e botão **Copiar** no topo de cada bloco de código (Python, C/C++, JavaScript/TypeScript, Bash, JSON, HTML/CSS, SQL, Rust, Go, YAML, Java, Markdown e Texto puro).
+- **Barra flutuante para Tabelas GFM**:
+  - Ao posicionar o cursor em uma tabela, controles flutuantes permitem adicionar/remover linhas e colunas, alinhar colunas (esquerda, centro, direita) ou excluir a tabela.
+- **Colar, arrastar e gerenciar imagens (`Ctrl+V` / Drag & Drop)**:
   - Cole prints da área de transferência ou arraste imagens para o editor: o arquivo é salvo automaticamente na subpasta `assets/` e referenciado como Markdown puro (`![imagem](assets/img-....png)`).
+  - Inclui utilitário para **Limpar imagens órfãs (`assets/`)** que não estejam mais referenciadas por nenhuma nota.
 
-### 2. Organização e Navegação
+### 2. Organização, Navegação e Exportação
 - **Busca instantânea (`Ctrl+P` e `Ctrl+F`)**:
-  - **`Ctrl+P`**: filtra notas e subpastas na barra lateral em tempo real tanto pelo **nome** quanto pelo **conteúdo interno dos arquivos `.md`**.
+  - **`Ctrl+P`**: filtra notas e subpastas na barra lateral em tempo real (com *debounce* e cache em memória por `mtime`) tanto pelo **nome** quanto pelo **conteúdo interno dos arquivos `.md`**.
   - **`Ctrl+F`**: barra de busca local no topo do editor para localizar termos dentro da nota aberta (`Enter` próximo, `Shift+Enter` anterior, `Esc` fechar).
-- **Árvore de diretórios e subpastas**:
-  - Organize notas em subpastas expansíveis, crie novas pastas (`Ctrl+Shift+N` ou botão de nova subpasta), renomeie (`F2` ou duplo-clique) e exclua enviando para a lixeira do sistema.
-- **Ordenação e Notas Fixadas**:
-  - Alterne entre ordenação **A–Z** e **Modificadas recentemente** pelo botão no cabeçalho da barra lateral.
-  - Fixe notas importantes no topo pelo menu de contexto (**Fixar no topo**).
+- **Árvore de diretórios com Drag & Drop**:
+  - Organize notas em subpastas expansíveis, arraste notas e pastas entre diretórios diretamente pela árvore lateral (migrando automaticamente as imagens locais de `assets/`), crie novas pastas (`Ctrl+Shift+N`), renomeie (`F2` ou duplo-clique) e exclua enviando para a lixeira do sistema.
+- **Ordenação e Destaque Global de Notas Fixadas**:
+  - Alterne entre ordenação **A–Z** e **Modificadas recentemente** pelo cabeçalho da barra lateral.
+  - Fixe notas importantes no topo absoluto da árvore (**Fixar no topo**).
+- **Sumário de Cabeçalhos (`Ctrl+Shift+O`) e Contador de Palavras**:
+  - Navegue rapidamente por qualquer seção (`H1`–`H6`) da nota aberta pelo botão de sumário na barra superior e acompanhe a contagem de palavras, tempo estimado de leitura e status de salvamento (`Salvo` / `Editando…`).
+- **Exportação para PDF e HTML (`Ctrl+Shift+E`)**:
+  - Exporte qualquer nota para **PDF** ou **HTML** preservando a tipografia limpa do editor.
 
-### 3. Auto-save, Temas e Empacotamento Linux
-- **Auto-save silencioso e atômico**: debounce de 500 ms + `flush()` imediato ao trocar de nota ou fechar a janela.
+### 3. Auto-save, Monitoramento Externo, Temas e Linux
+- **Auto-save atômico + recarregamento externo**:
+  - *Debounce* de 500 ms + `flush()` imediato ao trocar de nota ou fechar a janela.
+  - Detecta alterações feitas por programas externos (ex.: `git`, Syncthing) na nota aberta e recarrega automaticamente.
 - **Temas Claro e Escuro**: alternância instantânea pelo rodapé da barra lateral ou `Ctrl+Shift+L`.
 - **Integração com o Linux (`.desktop` + `pyproject.toml`)**:
   - Instale o atalho e o ícone SVG diretamente no seu launcher (Rofi / Wofi / GNOME / KDE) com `python main.py --install-desktop`.
@@ -66,6 +79,12 @@ Para remover o atalho do sistema:
 python main.py --uninstall-desktop
 ```
 
+### Executar os Testes Automatizados
+
+```bash
+python -m unittest discover -s tests -v
+```
+
 ## Atalhos de Teclado
 
 | Atalho | Ação |
@@ -75,6 +94,11 @@ python main.py --uninstall-desktop
 | `Ctrl+Shift+N` | Nova subpasta |
 | `Ctrl+P` | Buscar notas por título ou conteúdo |
 | `Ctrl+F` | Buscar texto dentro da nota aberta |
+| `Ctrl+Shift+O` | Abrir sumário (Outline) de cabeçalhos da nota |
+| `Ctrl+/` | Alternar entre editor WYSIWYG e modo Markdown puro |
+| `Ctrl+Shift+E` | Exportar nota atual como PDF |
+| `Ctrl+B` / `Ctrl+I` / `Ctrl+E` | Negrito / Itálico / Código inline |
+| `Ctrl+K` | Inserir ou editar link no texto selecionado |
 | `Ctrl+O` | Escolher pasta raiz de notas |
 | `Ctrl+S` | Forçar salvamento imediato |
 | `F2` / Duplo-clique | Renomear nota ou subpasta selecionada |
@@ -82,4 +106,4 @@ python main.py --uninstall-desktop
 | `Ctrl+\` ou `Ctrl+Shift+B` | Mostrar / ocultar barra lateral |
 | `Ctrl+Shift+L` | Alternar entre Tema Claro e Tema Escuro |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Ajustar zoom do editor |
-| `Ctrl+Clique` em link | Abrir link no navegador padrão |
+| `Ctrl+Clique` em link | Abrir nota interna (`.md`) ou link externo no navegador |
