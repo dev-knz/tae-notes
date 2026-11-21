@@ -66,6 +66,32 @@ _PATHS: dict[str, str] = {
         '<circle cx="9" cy="9" r="2"/>'
         '<path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>'
     ),
+    "sidebar_right": '<rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M15 3v18"/>',
+    "timer": (
+        '<line x1="10" x2="14" y1="2" y2="2"/>'
+        '<line x1="12" x2="15" y1="14" y2="11"/>'
+        '<circle cx="12" cy="14" r="8"/>'
+    ),
+    "play": '<polygon points="6 3 20 12 6 21 6 3"/>',
+    "pause": (
+        '<rect x="6" y="4" width="4" height="16" rx="1"/>'
+        '<rect x="14" y="4" width="4" height="16" rx="1"/>'
+    ),
+    "rotate_ccw": (
+        '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>'
+        '<path d="M3 3v5h5"/>'
+    ),
+    "skip_forward": (
+        '<polygon points="5 4 15 12 5 20 5 4"/>'
+        '<line x1="19" x2="19" y1="5" y2="19"/>'
+    ),
+    "check": '<path d="M20 6 9 17l-5-5"/>',
+    "check_square": (
+        '<path d="m9 11 3 3L22 4"/>'
+        '<path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>'
+    ),
+    "square": '<rect width="18" height="18" x="3" y="3" rx="3"/>',
+    "minus": '<path d="M5 12h14"/>',
 }
 
 _TEMPLATE = (

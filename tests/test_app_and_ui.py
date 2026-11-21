@@ -14,6 +14,12 @@ from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
 from mdnotes.app import migrate_legacy_settings
+from mdnotes.right_sidebar import (
+    MODE_FOCUS,
+    MODE_LONG_BREAK,
+    MODE_SHORT_BREAK,
+    RightSidebar,
+)
 from mdnotes.sidebar import PATH_ROLE, Sidebar
 
 
@@ -55,6 +61,8 @@ class AppAndUiTests(unittest.TestCase):
             qss = theme.stylesheet(p)
             self.assertIn("QTreeWidget#NoteTree", qss)
             self.assertIn("QLabel#StatsLabel", qss)
+            self.assertIn("QFrame#RightSidebar", qss)
+            self.assertIn("QListWidget#TaskList", qss)
 
     def test_sidebar_hoists_pinned_notes_above_subfolders(self) -> None:
         sub = storage.create_subfolder(self.root, "AlphaPasta")
@@ -74,6 +82,74 @@ class AppAndUiTests(unittest.TestCase):
         self.assertEqual(Path(first_child.data(0, PATH_ROLE)), n_sub_pinned)
         self.assertIn("Importante", first_child.text(0))
         self.assertIn("AlphaPasta", first_child.text(0))
+
+    def test_right_sidebar_pomodoro_timer_and_cycles(self) -> None:
+        settings_ini = self.root / "right_pomo.ini"
+        settings = QSettings(str(settings_ini), QSettings.Format.IniFormat)
+
+        panel = RightSidebar(settings=settings)
+        panel.apply_theme(theme.palette(theme.LIGHT))
+        self.assertEqual(panel.pomodoro_mode, MODE_FOCUS)
+        self.assertEqual(panel.format_remaining_time(), "25:00")
+        self.assertFalse(panel.is_pomodoro_running)
+
+        # Ajustar minutos persiste a duração
+        panel.adjust_pomodoro_minutes(+5)
+        self.assertEqual(panel.format_remaining_time(), "30:00")
+
+        # Iniciar, simular tick e pausar
+        panel.start_pomodoro()
+        self.assertTrue(panel.is_pomodoro_running)
+        panel._on_tick()
+        self.assertEqual(panel.remaining_seconds, 30 * 60 - 1)
+        panel.pause_pomodoro()
+        self.assertFalse(panel.is_pomodoro_running)
+
+        # Concluir 4 ciclos de foco deve alternar para pausa curta (1..3) e pausa longa no 4º
+        for expected_cycle in range(1, 5):
+            panel.set_pomodoro_mode(MODE_FOCUS)
+            panel._remaining_seconds = 1
+            panel._on_tick()
+            self.assertEqual(panel.completed_cycles, expected_cycle)
+            expected_next = MODE_LONG_BREAK if expected_cycle == 4 else MODE_SHORT_BREAK
+            self.assertEqual(panel.pomodoro_mode, expected_next)
+
+        panel.reset_pomodoro_cycles()
+        self.assertEqual(panel.completed_cycles, 0)
+
+    def test_right_sidebar_task_list_crud_and_persistence(self) -> None:
+        settings_ini = self.root / "right_tasks.ini"
+        settings = QSettings(str(settings_ini), QSettings.Format.IniFormat)
+
+        panel = RightSidebar(settings=settings)
+        t1 = panel.add_task("Estudar Markdown")
+        t2 = panel.add_task("Revisar código")
+        self.assertIsNotNone(t1)
+        self.assertIsNotNone(t2)
+        self.assertEqual(len(panel.tasks()), 2)
+        self.assertEqual(panel.tasks_badge.text(), "0/2")
+
+        # Concluir primeira tarefa e renomear segunda
+        panel.toggle_task(t1["id"])
+        panel.rename_task(t2["id"], "Revisar PR")
+        self.assertEqual(panel.tasks_badge.text(), "1/2")
+
+        # Recarregar em nova instância de RightSidebar deve restaurar estado salvo
+        panel2 = RightSidebar(settings=settings)
+        loaded = panel2.tasks()
+        self.assertEqual(len(loaded), 2)
+        by_id = {t["id"]: t for t in loaded}
+        self.assertTrue(by_id[t1["id"]]["done"])
+        self.assertEqual(by_id[t2["id"]]["text"], "Revisar PR")
+
+        # Limpar tarefas concluídas
+        panel2.clear_completed_tasks()
+        self.assertEqual(len(panel2.tasks()), 1)
+        self.assertEqual(panel2.tasks()[0]["id"], t2["id"])
+
+        # Excluir tarefa restante
+        panel2.delete_task(t2["id"])
+        self.assertEqual(panel2.tasks(), [])
 
 
 if __name__ == "__main__":

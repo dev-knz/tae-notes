@@ -34,9 +34,11 @@ from PySide6.QtWidgets import (
 
 from . import __app_name__, icons, storage, theme
 from .editor import EditorView
+from .right_sidebar import RightSidebar
 from .sidebar import Sidebar
 
 DEFAULT_SIDEBAR_WIDTH = 250
+DEFAULT_RIGHT_SIDEBAR_WIDTH = 270
 DEFAULT_FOLDER = Path.home() / "Notas"
 
 
@@ -52,6 +54,9 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._editor_loaded_once = False
         self._sidebar_width = int(self.settings.value("sidebarWidth", DEFAULT_SIDEBAR_WIDTH))
+        self._right_sidebar_width = int(
+            self.settings.value("rightSidebarWidth", DEFAULT_RIGHT_SIDEBAR_WIDTH)
+        )
         self._sidebar_anim: QVariantAnimation | None = None
         self._open_request = 0
 
@@ -135,6 +140,14 @@ class MainWindow(QMainWindow):
         self.export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.export_btn.clicked.connect(self.show_export_menu)
 
+        self.right_toggle_btn = QToolButton()
+        self.right_toggle_btn.setIconSize(QSize(17, 17))
+        self.right_toggle_btn.setToolTip(
+            "Mostrar/ocultar barra lateral direita — Pomodoro e Tarefas  (Ctrl+Shift+\\)"
+        )
+        self.right_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.right_toggle_btn.clicked.connect(self.toggle_right_sidebar)
+
         # Barra de busca local na nota aberta (Ctrl+F)
         self.find_bar = QFrame()
         self.find_bar.setObjectName("FindBar")
@@ -185,6 +198,7 @@ class MainWindow(QMainWindow):
         top_layout.addWidget(self.source_btn)
         top_layout.addWidget(self.export_btn)
         top_layout.addWidget(self.find_bar)
+        top_layout.addWidget(self.right_toggle_btn)
 
         self.editor = EditorView()
         self.editor.saveRequested.connect(self._on_save_requested)
@@ -195,21 +209,25 @@ class MainWindow(QMainWindow):
         self.editor.exportHtmlRequested.connect(self.export_html)
         self.editor.ready.connect(self._on_editor_ready)
 
-        right = QWidget()
-        right.setObjectName("Central")
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(0)
-        right_layout.addWidget(topbar)
-        right_layout.addWidget(self.editor, 1)
+        self.right_sidebar = RightSidebar(settings=self.settings)
+
+        center = QWidget()
+        center.setObjectName("Central")
+        center_layout = QVBoxLayout(center)
+        center_layout.setContentsMargins(0, 0, 0, 0)
+        center_layout.setSpacing(0)
+        center_layout.addWidget(topbar)
+        center_layout.addWidget(self.editor, 1)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setHandleWidth(1)
         self.splitter.setChildrenCollapsible(True)
         self.splitter.addWidget(self.sidebar)
-        self.splitter.addWidget(right)
+        self.splitter.addWidget(center)
+        self.splitter.addWidget(self.right_sidebar)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
+        self.splitter.setStretchFactor(2, 0)
         self.splitter.setCollapsible(1, False)
         self.splitter.splitterMoved.connect(self._on_splitter_moved)
 
@@ -229,6 +247,8 @@ class MainWindow(QMainWindow):
         sc(QKeySequence.StandardKey.Find, self.open_find_bar)
         sc("Ctrl+P", self.focus_sidebar_search)
         sc(["Ctrl+\\", "Ctrl+Shift+B"], self.toggle_sidebar)
+        sc(["Ctrl+Shift+\\", "Ctrl+Alt+B"], self.toggle_right_sidebar)
+        sc("Ctrl+Shift+T", self.focus_right_task_input)
         sc("Ctrl+Shift+L", self.toggle_theme)
         sc("Ctrl+/", self.toggle_source_mode)
         sc("Ctrl+Shift+O", self.show_toc_menu)
@@ -255,10 +275,15 @@ class MainWindow(QMainWindow):
         if isinstance(geometry, QByteArray) and not geometry.isEmpty():
             self.restoreGeometry(geometry)
         else:
-            self.resize(1180, 760)
+            self.resize(1280, 760)
         visible = self.settings.value("sidebarVisible", True, bool)
+        right_visible = self.settings.value("rightSidebarVisible", True, bool)
         self.sidebar.setVisible(visible)
-        self.splitter.setSizes([self._sidebar_width if visible else 0, 1000])
+        self.right_sidebar.setVisible(right_visible)
+        left_w = self._sidebar_width if visible else 0
+        right_w = self._right_sidebar_width if right_visible else 0
+        center_w = max(400, self.width() - left_w - right_w)
+        self.splitter.setSizes([left_w, center_w, right_w])
         self._update_toggle_icon()
         zoom = float(self.settings.value("zoom", 1.0))
         self.editor.setZoomFactor(zoom)
@@ -974,11 +999,14 @@ class MainWindow(QMainWindow):
         self._flush_then(do_delete)
 
     # ------------------------------------------------------------------ #
-    # Barra lateral retrátil                                             #
+    # Barras laterais retráteis (esquerda e direita)                     #
     # ------------------------------------------------------------------ #
 
     def _sidebar_visible(self) -> bool:
-        return self.sidebar.isVisible() and self.splitter.sizes()[0] > 0
+        sizes = self.splitter.sizes()
+        return not self.sidebar.isHidden() and (
+            not self.isVisible() or (bool(sizes) and sizes[0] > 0)
+        )
 
     def toggle_sidebar(self) -> None:
         self._set_sidebar_visible(not self._sidebar_visible())
@@ -988,30 +1016,85 @@ class MainWindow(QMainWindow):
             self._set_sidebar_visible(True)
 
     def _set_sidebar_visible(self, show: bool) -> None:
-        total = max(sum(self.splitter.sizes()), self.width())
+        sizes = self.splitter.sizes()
+        total = max(sum(sizes), self.width())
+        right_w = (
+            (sizes[2] if (len(sizes) > 2 and sizes[2] > 0) else self._right_sidebar_width)
+            if self._right_sidebar_visible()
+            else 0
+        )
         if not show:
-            current_w = self.splitter.sizes()[0]
+            current_w = sizes[0] if sizes else 0
             if current_w >= self.sidebar.minimumWidth():
                 self._sidebar_width = current_w
             self.setUpdatesEnabled(False)
             self.sidebar.hide()
-            self.splitter.setSizes([0, total])
+            self.splitter.setSizes([0, max(total - right_w, 1), right_w])
             self.setUpdatesEnabled(True)
             self.editor.focus_editor()
         else:
             w = max(self._sidebar_width, self.sidebar.minimumWidth(), DEFAULT_SIDEBAR_WIDTH)
             self.setUpdatesEnabled(False)
             self.sidebar.show()
-            self.splitter.setSizes([w, max(total - w, 1)])
+            self.splitter.setSizes([w, max(total - w - right_w, 1), right_w])
             self.setUpdatesEnabled(True)
 
-    def _on_splitter_moved(self, pos: int, _index: int) -> None:
-        if pos >= self.sidebar.minimumWidth():
-            self._sidebar_width = pos
+    def _right_sidebar_visible(self) -> bool:
+        sizes = self.splitter.sizes()
+        return not self.right_sidebar.isHidden() and (
+            not self.isVisible() or (len(sizes) > 2 and sizes[2] > 0)
+        )
+
+    def toggle_right_sidebar(self) -> None:
+        self._set_right_sidebar_visible(not self._right_sidebar_visible())
+
+    def _ensure_right_sidebar_visible(self) -> None:
+        if not self._right_sidebar_visible():
+            self._set_right_sidebar_visible(True)
+
+    def focus_right_task_input(self) -> None:
+        self._ensure_right_sidebar_visible()
+        self.right_sidebar.focus_task_input()
+
+    def _set_right_sidebar_visible(self, show: bool) -> None:
+        sizes = self.splitter.sizes()
+        total = max(sum(sizes), self.width())
+        left_w = sizes[0] if self._sidebar_visible() else 0
+        if not show:
+            current_w = sizes[2] if len(sizes) > 2 else 0
+            if current_w >= self.right_sidebar.minimumWidth():
+                self._right_sidebar_width = current_w
+            self.setUpdatesEnabled(False)
+            self.right_sidebar.hide()
+            self.splitter.setSizes([left_w, max(total - left_w, 1), 0])
+            self.setUpdatesEnabled(True)
+            self.editor.focus_editor()
+        else:
+            w = max(
+                self._right_sidebar_width,
+                self.right_sidebar.minimumWidth(),
+                DEFAULT_RIGHT_SIDEBAR_WIDTH,
+            )
+            self.setUpdatesEnabled(False)
+            self.right_sidebar.show()
+            self.splitter.setSizes([left_w, max(total - left_w - w, 1), w])
+            self.setUpdatesEnabled(True)
+
+    def _on_splitter_moved(self, _pos: int, _index: int) -> None:
+        sizes = self.splitter.sizes()
+        if self.sidebar.isVisible() and sizes and sizes[0] >= self.sidebar.minimumWidth():
+            self._sidebar_width = sizes[0]
+        if (
+            self.right_sidebar.isVisible()
+            and len(sizes) > 2
+            and sizes[2] >= self.right_sidebar.minimumWidth()
+        ):
+            self._right_sidebar_width = sizes[2]
 
     def _update_toggle_icon(self) -> None:
         p = theme.palette(self.theme_name)
         self.toggle_btn.setIcon(icons.icon("sidebar", p.muted))
+        self.right_toggle_btn.setIcon(icons.icon("sidebar_right", p.muted))
         self.toc_btn.setIcon(icons.icon("toc", p.muted))
         self.source_btn.setIcon(icons.icon("code", p.muted))
         self.export_btn.setIcon(icons.icon("download", p.muted))
@@ -1034,6 +1117,7 @@ class MainWindow(QMainWindow):
         app.setPalette(theme.qpalette(p))
         app.setStyleSheet(theme.stylesheet(p))
         self.sidebar.apply_theme(p, self.theme_name == theme.DARK)
+        self.right_sidebar.apply_theme(p)
         self.editor.set_theme(self.theme_name, p.editor_bg)
         self._update_toggle_icon()
 
@@ -1051,6 +1135,8 @@ class MainWindow(QMainWindow):
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("sidebarVisible", self._sidebar_visible())
         self.settings.setValue("sidebarWidth", self._sidebar_width)
+        self.settings.setValue("rightSidebarVisible", self._right_sidebar_visible())
+        self.settings.setValue("rightSidebarWidth", self._right_sidebar_width)
         self.settings.sync()
 
     def closeEvent(self, event: QCloseEvent) -> None:

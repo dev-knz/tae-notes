@@ -37,6 +37,9 @@ Aplicativo desktop minimalista em **Python + PySide6** para anotações em Markd
   - Navegue rapidamente por qualquer seção (`H1`–`H6`) da nota aberta pelo botão de sumário na barra superior e acompanhe a contagem de palavras, tempo estimado de leitura e status de salvamento (`Salvo` / `Editando…`).
 - **Exportação para PDF e HTML (`Ctrl+Shift+E`)**:
   - Exporte qualquer nota para **PDF** ou **HTML** preservando a tipografia limpa do editor.
+- **Barra Lateral Direita — Timer Pomodoro e Lista de Tarefas (`Ctrl+Shift+\` / `Ctrl+Alt+B`)**:
+  - **Timer Pomodoro**: modos de **Foco** (25 min), **Pausa curta** (5 min) e **Pausa longa** (15 min a cada 4 ciclos), ajuste rápido de duração (`-` / `+`), barra de progresso, contador de ciclos concluídos e controles de iniciar/pausar, reiniciar e pular etapa.
+  - **Lista de Tarefas persistente (`Ctrl+Shift+T`)**: adicione tarefas rapidamente, marque como concluídas, edite inline com duplo-clique ou `F2`, reordene e limpe tarefas concluídas com salvamento automático.
 
 ### 3. Auto-save, Monitoramento Externo, Temas e Linux
 - **Auto-save atômico + recarregamento externo**:
@@ -101,9 +104,11 @@ python -m unittest discover -s tests -v
 | `Ctrl+K` | Inserir ou editar link no texto selecionado |
 | `Ctrl+O` | Escolher pasta raiz de notas |
 | `Ctrl+S` | Forçar salvamento imediato |
-| `F2` / Duplo-clique | Renomear nota ou subpasta selecionada |
-| `Delete` | Excluir nota ou subpasta selecionada (move para a lixeira) |
-| `Ctrl+\` ou `Ctrl+Shift+B` | Mostrar / ocultar barra lateral |
+| `F2` / Duplo-clique | Renomear nota, subpasta ou tarefa selecionada |
+| `Delete` | Excluir nota, subpasta ou tarefa selecionada |
+| `Ctrl+\` ou `Ctrl+Shift+B` | Mostrar / ocultar barra lateral esquerda |
+| `Ctrl+Shift+\` ou `Ctrl+Alt+B` | Mostrar / ocultar barra lateral direita (Pomodoro e Tarefas) |
+| `Ctrl+Shift+T` | Focar campo de nova tarefa na barra lateral direita |
 | `Ctrl+Shift+L` | Alternar entre Tema Claro e Tema Escuro |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Ajustar zoom do editor |
 | `Ctrl+Clique` em link | Abrir nota interna (`.md`) ou link externo no navegador |

@@ -231,6 +231,148 @@ QSplitter::handle {{
     background: transparent;
 }}
 
+/* ---------- Barra lateral direita (Pomodoro e Tarefas) ---------- */
+QFrame#RightSidebar {{
+    background: {p.sidebar_bg};
+    border: none;
+    border-left: 1px solid {p.border};
+}}
+QLabel#PanelTitle {{
+    color: {p.text_strong};
+    font-size: 13px;
+    font-weight: 600;
+    padding: 0 2px;
+}}
+QLabel#PanelBadge {{
+    color: {p.muted};
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 7px;
+    background: {p.hover};
+    border-radius: 9px;
+}}
+QFrame#SidebarDivider {{
+    background: {p.border};
+    border: none;
+    min-height: 1px;
+    max-height: 1px;
+}}
+QFrame#PomodoroCard {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 8px;
+}}
+QPushButton#PomodoroModeBtn {{
+    background: transparent;
+    color: {p.muted};
+    border: none;
+    border-radius: 5px;
+    padding: 4px 8px;
+    font-size: 12px;
+    font-weight: 500;
+}}
+QPushButton#PomodoroModeBtn:hover {{
+    background: {p.hover};
+    color: {p.text};
+}}
+QPushButton#PomodoroModeBtn:checked {{
+    background: {p.selected};
+    color: {p.text_strong};
+    font-weight: 600;
+}}
+QLabel#PomodoroTime {{
+    color: {p.text_strong};
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}}
+QLabel#PomodoroStatus {{
+    color: {p.muted};
+    font-size: 11.5px;
+}}
+QProgressBar#PomodoroProgress {{
+    background: {p.hover};
+    border: none;
+    border-radius: 2px;
+    min-height: 4px;
+    max-height: 4px;
+}}
+QProgressBar#PomodoroProgress::chunk {{
+    background: {p.accent};
+    border-radius: 2px;
+}}
+QPushButton#PomodoroPrimaryBtn {{
+    background: {p.selected};
+    color: {p.text_strong};
+    border: 1px solid {p.border};
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+}}
+QPushButton#PomodoroPrimaryBtn:hover {{
+    background: {p.hover};
+    border-color: {p.accent};
+}}
+QPushButton#PomodoroPrimaryBtn:pressed {{
+    background: {p.selected};
+}}
+QLineEdit#TaskInput {{
+    background: {p.hover};
+    color: {p.text_strong};
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 5px 8px;
+    font-size: 12.5px;
+    selection-background-color: {p.selected};
+    selection-color: {p.text_strong};
+}}
+QLineEdit#TaskInput:focus {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+}}
+QListWidget#TaskList {{
+    background: transparent;
+    border: none;
+    color: {p.text};
+    font-size: 13px;
+    padding: 2px 0;
+}}
+QListWidget#TaskList::item {{
+    padding: 1px 2px;
+    margin: 1px 8px;
+    border-radius: 5px;
+    border: none;
+}}
+QListWidget#TaskList::item:hover {{
+    background: {p.hover};
+}}
+QListWidget#TaskList::item:selected {{
+    background: {p.selected};
+    color: {p.text_strong};
+}}
+QLabel#TaskItemLabel {{
+    color: {p.text};
+    font-size: 13px;
+    background: transparent;
+}}
+QLabel#TaskItemLabelDone {{
+    color: {p.muted};
+    font-size: 13px;
+    text-decoration: line-through;
+    background: transparent;
+}}
+QLineEdit#TaskInlineEdit {{
+    background: {p.input_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.accent};
+    border-radius: 4px;
+    padding: 1px 4px;
+    font-size: 13px;
+    selection-background-color: {p.selected};
+    selection-color: {p.text_strong};
+}}
+
 /* ---------- Barras de rolagem finas ---------- */
 QScrollBar:vertical {{
     background: transparent;
