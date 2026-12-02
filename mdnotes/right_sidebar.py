@@ -1,11 +1,11 @@
-"""Barra lateral direita: Timer Pomodoro e Lista de Tarefas persistente."""
+"""Barra lateral direita: Timer Pomodoro com anel circular e Lista de Tarefas persistente."""
 
 from __future__ import annotations
 
 import json
-import uuid
 
-from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QDate, QEvent, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -18,13 +18,15 @@ from PySide6.QtWidgets import (
     QMenu,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from . import icons
-from .theme import Palette
+from .tasks import TaskStore, format_day_heading, format_short_date_badge, parse_iso_date
+from .theme import DARK, Palette
 
 TASK_ID_ROLE = Qt.ItemDataRole.UserRole
 
@@ -44,9 +46,149 @@ MODE_LABELS: dict[str, str] = {
     MODE_LONG_BREAK: "Pausa longa",
 }
 
+MODE_ACCENTS_LIGHT: dict[str, str] = {
+    MODE_FOCUS: "#c45544",
+    MODE_SHORT_BREAK: "#3f846b",
+    MODE_LONG_BREAK: "#4a749c",
+}
 
-class _TaskRowWidget(QWidget):
-    """Linha individual da lista de tarefas com checkbox, texto editável e botão excluir."""
+MODE_ACCENTS_DARK: dict[str, str] = {
+    MODE_FOCUS: "#e07a6a",
+    MODE_SHORT_BREAK: "#63ab8f",
+    MODE_LONG_BREAK: "#709cc7",
+}
+
+
+def mode_accent_color(mode: str, palette: Palette | None) -> str:
+    is_dark = palette is not None and palette.name == DARK
+    table = MODE_ACCENTS_DARK if is_dark else MODE_ACCENTS_LIGHT
+    return table.get(mode, table[MODE_FOCUS])
+
+
+class _PomodoroRingDial(QWidget):
+    """Mostrador circular minimalista com arco de progresso suave e indicadores de ciclo."""
+
+    def __init__(
+        self,
+        time_label: QLabel,
+        status_label: QLabel,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setFixedSize(156, 156)
+        self._progress: float = 0.0
+        self._running: bool = False
+        self._mode: str = MODE_FOCUS
+        self._completed_cycles: int = 0
+        self._palette: Palette | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 34, 20, 38)
+        layout.setSpacing(1)
+        layout.addStretch(1)
+        layout.addWidget(status_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(time_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
+
+    def set_state(
+        self,
+        *,
+        mode: str,
+        progress: float,
+        running: bool,
+        completed_cycles: int,
+        palette: Palette | None,
+    ) -> None:
+        self._mode = mode
+        self._progress = max(0.0, min(1.0, progress))
+        self._running = running
+        self._completed_cycles = max(0, completed_cycles)
+        self._palette = palette
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        w = float(self.width())
+        h = float(self.height())
+        cx = w / 2.0
+        cy = h / 2.0
+        radius = min(w, h) / 2.0 - 9.0
+        rect = QRectF(cx - radius, cy - radius, radius * 2.0, radius * 2.0)
+
+        track_hex = self._palette.hover if self._palette else "#ecebe8"
+        border_hex = self._palette.border if self._palette else "#e8e7e3"
+        accent_hex = mode_accent_color(self._mode, self._palette)
+
+        # Halo interno sutil
+        inner_bg = QColor(track_hex)
+        inner_bg.setAlpha(75)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(inner_bg)
+        painter.drawEllipse(QPointF(cx, cy), radius - 5.0, radius - 5.0)
+
+        # Trilho circular
+        track_pen = QPen(QColor(border_hex), 5.5)
+        track_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(track_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(rect)
+
+        # Arco de progresso (sentido horário a partir de 12h)
+        accent_color = QColor(accent_hex)
+        if not self._running and self._progress <= 0.0:
+            # No estado inicial em repouso, desenha um anel translúcido suave + marcador no topo
+            idle_color = QColor(accent_color)
+            idle_color.setAlpha(55)
+            idle_pen = QPen(idle_color, 5.5)
+            painter.setPen(idle_pen)
+            painter.drawEllipse(rect)
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(accent_color)
+            painter.drawEllipse(QPointF(cx, cy - radius), 3.2, 3.2)
+        else:
+            arc_pen = QPen(accent_color, 5.5)
+            arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(arc_pen)
+            span_deg = max(4.0, self._progress * 360.0)
+            painter.drawArc(rect, int(90 * 16), int(-span_deg * 16))
+
+        # 4 pontos indicadores de ciclo na parte inferior do mostrador
+        dots_total = 4
+        if self._completed_cycles > 0 and self._completed_cycles % 4 == 0 and self._mode == MODE_LONG_BREAK:
+            filled_dots = 4
+        else:
+            filled_dots = self._completed_cycles % 4
+
+        dot_spacing = 12.0
+        start_x = cx - (dot_spacing * (dots_total - 1)) / 2.0
+        dot_y = cy + 37.0
+
+        for i in range(dots_total):
+            dx = start_x + i * dot_spacing
+            is_active_dot = i == filled_dots and self._mode == MODE_FOCUS and self._running
+            if i < filled_dots:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(accent_color)
+                painter.drawEllipse(QPointF(dx, dot_y), 3.3, 3.3)
+            elif is_active_dot:
+                active_pen = QPen(accent_color, 1.5)
+                painter.setPen(active_pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(QPointF(dx, dot_y), 3.3, 3.3)
+            else:
+                empty_color = QColor(border_hex)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(empty_color)
+                painter.drawEllipse(QPointF(dx, dot_y), 2.8, 2.8)
+
+        painter.end()
+
+
+class TaskRowWidget(QWidget):
+    """Linha individual da lista de tarefas com checkbox, texto editável, etiqueta de data opcional e botão excluir."""
 
     toggled = Signal(str)
     renamed = Signal(str, str)
@@ -58,6 +200,8 @@ class _TaskRowWidget(QWidget):
         text: str,
         done: bool,
         palette: Palette | None,
+        date_badge: str | None = None,
+        date_tooltip: str | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -74,8 +218,10 @@ class _TaskRowWidget(QWidget):
 
         self.label = QLabel(text, self)
         self.label.setObjectName("TaskItemLabelDone" if done else "TaskItemLabel")
-        self.label.setToolTip(text)
+        self.label.setToolTip(f"{text} ({date_tooltip})" if date_tooltip else text)
         self.label.setWordWrap(False)
+        self.label.setMinimumWidth(24)
+        self.label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.label.installEventFilter(self)
 
         self.editor = QLineEdit(text, self)
@@ -83,6 +229,13 @@ class _TaskRowWidget(QWidget):
         self.editor.hide()
         self.editor.editingFinished.connect(self._commit_edit)
         self.editor.installEventFilter(self)
+
+        self.date_label: QLabel | None = None
+        if date_badge:
+            self.date_label = QLabel(date_badge, self)
+            self.date_label.setObjectName("TaskDateBadge")
+            if date_tooltip:
+                self.date_label.setToolTip(date_tooltip)
 
         self.delete_btn = QToolButton(self)
         self.delete_btn.setIconSize(QSize(13, 13))
@@ -96,6 +249,8 @@ class _TaskRowWidget(QWidget):
         layout.addWidget(self.check_btn)
         layout.addWidget(self.label, 1)
         layout.addWidget(self.editor, 1)
+        if self.date_label is not None:
+            layout.addWidget(self.date_label)
         layout.addWidget(self.delete_btn)
 
         self.apply_theme(palette)
@@ -119,6 +274,8 @@ class _TaskRowWidget(QWidget):
     def start_edit(self) -> None:
         self.editor.setText(self._text)
         self.label.hide()
+        if self.date_label is not None:
+            self.date_label.hide()
         self.editor.show()
         self.editor.setFocus()
         self.editor.selectAll()
@@ -126,6 +283,8 @@ class _TaskRowWidget(QWidget):
     def _cancel_edit(self) -> None:
         self.editor.hide()
         self.label.show()
+        if self.date_label is not None:
+            self.date_label.show()
 
     def _commit_edit(self) -> None:
         if not self.editor.isVisible():
@@ -133,6 +292,8 @@ class _TaskRowWidget(QWidget):
         new_text = self.editor.text().strip()
         self.editor.hide()
         self.label.show()
+        if self.date_label is not None:
+            self.date_label.show()
         if new_text and new_text != self._text:
             self._text = new_text
             self.label.setText(new_text)
@@ -150,19 +311,29 @@ class _TaskRowWidget(QWidget):
         return super().eventFilter(obj, event)
 
 
+_TaskRowWidget = TaskRowWidget
+
+
 class RightSidebar(QFrame):
-    """Painel lateral direito com Timer Pomodoro e Lista de Tarefas."""
+    """Painel lateral direito com Timer Pomodoro circular e Lista de Tarefas."""
 
     pomodoroPhaseFinished = Signal(str, int)  # (modo_encerrado, ciclos_concluidos)
     pomodoroTick = Signal(str, int, bool)     # (modo_atual, segundos_restantes, rodando)
     tasksChanged = Signal()
+    openDateInCalendarRequested = Signal(str)  # data ISO 'YYYY-MM-DD'
 
-    def __init__(self, settings: QSettings | None = None, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        settings: QSettings | None = None,
+        task_store: TaskStore | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("RightSidebar")
-        self.setMinimumWidth(235)
+        self.setMinimumWidth(240)
         self._settings = settings if settings is not None else QSettings()
         self._palette: Palette | None = None
+        self._pending_select_id: str | None = None
 
         # Estado do Pomodoro
         self._mode: str = MODE_FOCUS
@@ -176,8 +347,13 @@ class RightSidebar(QFrame):
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._on_tick)
 
-        # Estado das Tarefas
-        self._tasks: list[dict] = self._load_tasks()
+        # Estado das Tarefas (compartilhado com o Calendário via TaskStore)
+        self._task_store = (
+            task_store
+            if task_store is not None
+            else TaskStore(settings=self._settings)
+        )
+        self._task_store.subscribe(self._on_store_tasks_changed)
 
         self._build_ui()
         self._update_pomodoro_ui()
@@ -203,13 +379,19 @@ class RightSidebar(QFrame):
         self.reset_cycles_btn.clicked.connect(self.reset_pomodoro_cycles)
 
         pomo_header = QHBoxLayout()
-        pomo_header.setContentsMargins(14, 12, 10, 6)
+        pomo_header.setContentsMargins(14, 12, 10, 8)
         pomo_header.setSpacing(4)
         pomo_header.addWidget(self.pomo_title, 1)
         pomo_header.addWidget(self.cycle_badge)
         pomo_header.addWidget(self.reset_cycles_btn)
 
-        # Seletor de modo (Foco | Pausa | Longa)
+        # Cartão principal do Pomodoro
+        self.pomo_card = QFrame()
+        self.pomo_card.setObjectName("PomodoroCard")
+
+        # Barra segmentada de modo (Foco | Pausa | Longa) dentro do cartão
+        self.mode_bar = QFrame()
+        self.mode_bar.setObjectName("PomodoroModeBar")
         self.focus_mode_btn = QPushButton("Foco")
         self.short_break_btn = QPushButton("Pausa")
         self.long_break_btn = QPushButton("Longa")
@@ -218,87 +400,104 @@ class RightSidebar(QFrame):
             MODE_SHORT_BREAK: self.short_break_btn,
             MODE_LONG_BREAK: self.long_break_btn,
         }
-        mode_row = QHBoxLayout()
-        mode_row.setContentsMargins(10, 0, 10, 6)
-        mode_row.setSpacing(4)
+        mode_bar_layout = QHBoxLayout(self.mode_bar)
+        mode_bar_layout.setContentsMargins(2, 2, 2, 2)
+        mode_bar_layout.setSpacing(2)
         for mode_key, btn in self._mode_buttons.items():
             btn.setObjectName("PomodoroModeBtn")
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _=False, m=mode_key: self.set_pomodoro_mode(m))
-            mode_row.addWidget(btn, 1)
+            mode_bar_layout.addWidget(btn, 1)
 
-        # Cartão do relógio Pomodoro
-        self.pomo_card = QFrame()
-        self.pomo_card.setObjectName("PomodoroCard")
-
+        # Mostrador circular com botões laterais -1m / +1m
         self.minus_min_btn = QToolButton()
-        self.minus_min_btn.setIconSize(QSize(14, 14))
+        self.minus_min_btn.setObjectName("PomodoroAdjustBtn")
+        self.minus_min_btn.setFixedSize(26, 26)
+        self.minus_min_btn.setIconSize(QSize(13, 13))
         self.minus_min_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.minus_min_btn.setToolTip("Diminuir 1 minuto")
         self.minus_min_btn.clicked.connect(lambda: self.adjust_pomodoro_minutes(-1))
-
-        self.time_label = QLabel("25:00")
-        self.time_label.setObjectName("PomodoroTime")
-        self.time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        self.plus_min_btn = QToolButton()
-        self.plus_min_btn.setIconSize(QSize(14, 14))
-        self.plus_min_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.plus_min_btn.setToolTip("Aumentar 1 minuto")
-        self.plus_min_btn.clicked.connect(lambda: self.adjust_pomodoro_minutes(+1))
-
-        time_row = QHBoxLayout()
-        time_row.setContentsMargins(4, 2, 4, 0)
-        time_row.addWidget(self.minus_min_btn)
-        time_row.addWidget(self.time_label, 1)
-        time_row.addWidget(self.plus_min_btn)
 
         self.status_label = QLabel("Pronto para focar")
         self.status_label.setObjectName("PomodoroStatus")
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.progress_bar = QProgressBar()
+        self.time_label = QLabel("25:00")
+        self.time_label.setObjectName("PomodoroTime")
+        self.time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.dial = _PomodoroRingDial(
+            time_label=self.time_label,
+            status_label=self.status_label,
+            parent=self.pomo_card,
+        )
+
+        self.plus_min_btn = QToolButton()
+        self.plus_min_btn.setObjectName("PomodoroAdjustBtn")
+        self.plus_min_btn.setFixedSize(26, 26)
+        self.plus_min_btn.setIconSize(QSize(13, 13))
+        self.plus_min_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.plus_min_btn.setToolTip("Aumentar 1 minuto")
+        self.plus_min_btn.clicked.connect(lambda: self.adjust_pomodoro_minutes(+1))
+
+        dial_row = QHBoxLayout()
+        dial_row.setContentsMargins(0, 2, 0, 2)
+        dial_row.setSpacing(4)
+        dial_row.addStretch(1)
+        dial_row.addWidget(self.minus_min_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        dial_row.addWidget(self.dial, 0, Qt.AlignmentFlag.AlignCenter)
+        dial_row.addWidget(self.plus_min_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        dial_row.addStretch(1)
+
+        # Mantém QProgressBar sincronizada (oculta, para compatibilidade programática)
+        self.progress_bar = QProgressBar(self)
         self.progress_bar.setObjectName("PomodoroProgress")
         self.progress_bar.setTextVisible(False)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
+        self.progress_bar.hide()
 
-        self.start_pause_btn = QPushButton("Iniciar")
-        self.start_pause_btn.setObjectName("PomodoroPrimaryBtn")
-        self.start_pause_btn.setIconSize(QSize(14, 14))
-        self.start_pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.start_pause_btn.clicked.connect(self.toggle_pomodoro)
-
+        # Controles inferiores: Reiniciar | Iniciar/Pausar | Pular
         self.reset_btn = QToolButton()
-        self.reset_btn.setIconSize(QSize(15, 15))
+        self.reset_btn.setObjectName("PomodoroIconBtn")
+        self.reset_btn.setFixedSize(30, 30)
+        self.reset_btn.setIconSize(QSize(14, 14))
         self.reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.reset_btn.setToolTip("Reiniciar timer")
         self.reset_btn.clicked.connect(self.reset_pomodoro)
 
+        self.start_pause_btn = QPushButton("Iniciar")
+        self.start_pause_btn.setObjectName("PomodoroPrimaryBtn")
+        self.start_pause_btn.setFixedHeight(30)
+        self.start_pause_btn.setIconSize(QSize(13, 13))
+        self.start_pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.start_pause_btn.clicked.connect(self.toggle_pomodoro)
+
         self.skip_btn = QToolButton()
-        self.skip_btn.setIconSize(QSize(15, 15))
+        self.skip_btn.setObjectName("PomodoroIconBtn")
+        self.skip_btn.setFixedSize(30, 30)
+        self.skip_btn.setIconSize(QSize(14, 14))
         self.skip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.skip_btn.setToolTip("Pular para a próxima etapa")
         self.skip_btn.clicked.connect(self.skip_pomodoro_phase)
 
         controls_row = QHBoxLayout()
-        controls_row.setContentsMargins(0, 2, 0, 0)
-        controls_row.setSpacing(6)
-        controls_row.addWidget(self.start_pause_btn, 1)
+        controls_row.setContentsMargins(4, 0, 4, 2)
+        controls_row.setSpacing(8)
         controls_row.addWidget(self.reset_btn)
+        controls_row.addWidget(self.start_pause_btn, 1)
         controls_row.addWidget(self.skip_btn)
 
         card_layout = QVBoxLayout(self.pomo_card)
         card_layout.setContentsMargins(10, 10, 10, 10)
-        card_layout.setSpacing(6)
-        card_layout.addLayout(time_row)
-        card_layout.addWidget(self.status_label)
-        card_layout.addWidget(self.progress_bar)
+        card_layout.setSpacing(8)
+        card_layout.addWidget(self.mode_bar)
+        card_layout.addLayout(dial_row)
         card_layout.addLayout(controls_row)
 
         card_wrap = QHBoxLayout()
-        card_wrap.setContentsMargins(10, 0, 10, 10)
+        card_wrap.setContentsMargins(10, 0, 10, 12)
         card_wrap.addWidget(self.pomo_card)
 
         # ---- Divisor ----
@@ -360,7 +559,6 @@ class RightSidebar(QFrame):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addLayout(pomo_header)
-        layout.addLayout(mode_row)
         layout.addLayout(card_wrap)
         layout.addWidget(divider)
         layout.addLayout(tasks_header)
@@ -523,63 +721,52 @@ class RightSidebar(QFrame):
         self.progress_bar.setRange(0, total)
         self.progress_bar.setValue(elapsed)
 
+        progress_ratio = elapsed / float(total)
+        self.dial.set_state(
+            mode=self._mode,
+            progress=progress_ratio,
+            running=self._running,
+            completed_cycles=self._completed_cycles,
+            palette=self._palette,
+        )
+
+        accent = mode_accent_color(self._mode, self._palette)
         color = self._palette.text_strong if self._palette else "#37352f"
         if self._running:
             self.start_pause_btn.setText("Pausar")
-            self.start_pause_btn.setIcon(icons.icon("pause", color))
+            self.start_pause_btn.setIcon(icons.icon("pause", accent))
             if self._mode == MODE_FOCUS:
-                self.status_label.setText("Em foco…")
+                self.status_label.setText("Em foco")
             elif self._mode == MODE_SHORT_BREAK:
-                self.status_label.setText("Em pausa curta…")
+                self.status_label.setText("Pausa curta")
             else:
-                self.status_label.setText("Em pausa longa…")
+                self.status_label.setText("Pausa longa")
         else:
             is_paused_midway = 0 < self._remaining_seconds < self._total_seconds
             self.start_pause_btn.setText("Retomar" if is_paused_midway else "Iniciar")
-            self.start_pause_btn.setIcon(icons.icon("play", color))
+            self.start_pause_btn.setIcon(icons.icon("play", accent if is_paused_midway else color))
             if just_finished == MODE_FOCUS:
-                self.status_label.setText("Foco concluído! Hora de pausar.")
+                self.status_label.setText("Foco concluído!")
             elif just_finished in (MODE_SHORT_BREAK, MODE_LONG_BREAK):
-                self.status_label.setText("Pausa concluída! Pronto para focar.")
+                self.status_label.setText("Pausa concluída!")
             elif is_paused_midway:
-                self.status_label.setText(f"{MODE_LABELS[self._mode]} (pausado)")
+                self.status_label.setText("Pausado")
             elif self._mode == MODE_FOCUS:
                 self.status_label.setText("Pronto para focar")
             else:
-                self.status_label.setText(f"Pronto para {MODE_LABELS[self._mode].lower()}")
+                self.status_label.setText(MODE_LABELS[self._mode])
 
     # ------------------------------------------------------------------ #
     # Lógica da Lista de Tarefas                                         #
     # ------------------------------------------------------------------ #
 
-    def _load_tasks(self) -> list[dict]:
-        raw = self._settings.value("tasksList", "", str)
-        if not raw:
-            return []
-        try:
-            parsed = json.loads(raw)
-            if not isinstance(parsed, list):
-                return []
-            valid: list[dict] = []
-            for item in parsed:
-                if isinstance(item, dict) and str(item.get("text", "")).strip():
-                    valid.append(
-                        {
-                            "id": str(item.get("id") or uuid.uuid4().hex[:10]),
-                            "text": str(item["text"]).strip(),
-                            "done": bool(item.get("done", False)),
-                        }
-                    )
-            return valid
-        except (ValueError, TypeError):
-            return []
-
-    def _save_tasks(self) -> None:
-        self._settings.setValue("tasksList", json.dumps(self._tasks, ensure_ascii=False))
+    def _on_store_tasks_changed(self) -> None:
+        select_id, self._pending_select_id = self._pending_select_id, None
+        self._rebuild_tasks_ui(select_id=select_id)
         self.tasksChanged.emit()
 
     def tasks(self) -> list[dict]:
-        return [dict(t) for t in self._tasks]
+        return self._task_store.tasks()
 
     def focus_task_input(self) -> None:
         self.task_input.setFocus()
@@ -592,64 +779,40 @@ class RightSidebar(QFrame):
         self.task_input.clear()
         self.add_task(text)
 
-    def add_task(self, text: str, done: bool = False) -> dict | None:
-        clean = text.strip()
-        if not clean:
-            return None
-        task = {
-            "id": uuid.uuid4().hex[:10],
-            "text": clean,
-            "done": bool(done),
-        }
-        self._tasks.append(task)
-        self._save_tasks()
-        self._rebuild_tasks_ui(select_id=task["id"])
-        return dict(task)
+    def add_task(self, text: str, done: bool = False, date: str | QDate | None = None) -> dict | None:
+        task = self._task_store.add_task(text, done=done, date=date)
+        if task is not None:
+            self._select_task_item(task["id"])
+        return task
 
     def toggle_task(self, task_id: str) -> None:
-        for task in self._tasks:
-            if task["id"] == task_id:
-                task["done"] = not task["done"]
-                self._save_tasks()
-                self._rebuild_tasks_ui(select_id=task_id)
-                return
+        self._pending_select_id = task_id
+        self._task_store.toggle_task(task_id)
 
     def rename_task(self, task_id: str, new_text: str) -> None:
-        clean = new_text.strip()
-        if not clean:
-            return
-        for task in self._tasks:
-            if task["id"] == task_id:
-                task["text"] = clean
-                self._save_tasks()
-                self._rebuild_tasks_ui(select_id=task_id)
-                return
+        self._pending_select_id = task_id
+        self._task_store.rename_task(task_id, new_text)
+
+    def set_task_date(self, task_id: str, date: str | QDate | None) -> None:
+        self._pending_select_id = task_id
+        self._task_store.set_task_date(task_id, date)
 
     def delete_task(self, task_id: str) -> None:
-        before = len(self._tasks)
-        self._tasks = [t for t in self._tasks if t["id"] != task_id]
-        if len(self._tasks) != before:
-            self._save_tasks()
-            self._rebuild_tasks_ui()
+        self._task_store.delete_task(task_id)
 
     def move_task(self, task_id: str, delta: int) -> None:
-        idx = next((i for i, t in enumerate(self._tasks) if t["id"] == task_id), -1)
-        if idx < 0:
-            return
-        new_idx = max(0, min(len(self._tasks) - 1, idx + delta))
-        if new_idx == idx:
-            return
-        task = self._tasks.pop(idx)
-        self._tasks.insert(new_idx, task)
-        self._save_tasks()
-        self._rebuild_tasks_ui(select_id=task_id)
+        self._pending_select_id = task_id
+        self._task_store.move_task(task_id, delta)
 
     def clear_completed_tasks(self) -> None:
-        remaining = [t for t in self._tasks if not t["done"]]
-        if len(remaining) != len(self._tasks):
-            self._tasks = remaining
-            self._save_tasks()
-            self._rebuild_tasks_ui()
+        self._task_store.clear_completed_tasks()
+
+    def _select_task_item(self, task_id: str) -> None:
+        for i in range(self.task_list.count()):
+            item = self.task_list.item(i)
+            if item.data(TASK_ID_ROLE) == task_id:
+                self.task_list.setCurrentItem(item)
+                return
 
     def _rebuild_tasks_ui(self, select_id: str | None = None) -> None:
         current_id = select_id
@@ -659,19 +822,27 @@ class RightSidebar(QFrame):
         scroll = self.task_list.verticalScrollBar().value()
         self.task_list.clear()
 
+        all_tasks = self._task_store.tasks()
         # Exibe pendentes primeiro e concluídas abaixo, preservando a ordem relativa
-        ordered = [t for t in self._tasks if not t["done"]] + [
-            t for t in self._tasks if t["done"]
+        ordered = [t for t in all_tasks if not t["done"]] + [
+            t for t in all_tasks if t["done"]
         ]
 
+        today = QDate.currentDate()
         for task in ordered:
             item = QListWidgetItem(self.task_list)
             item.setData(TASK_ID_ROLE, task["id"])
-            row = _TaskRowWidget(
+            iso_date = task.get("date")
+            badge = format_short_date_badge(iso_date, today=today) if iso_date else None
+            qdate = parse_iso_date(iso_date) if iso_date else None
+            date_tip = format_day_heading(qdate) if qdate is not None else None
+            row = TaskRowWidget(
                 task_id=task["id"],
                 text=task["text"],
                 done=task["done"],
                 palette=self._palette,
+                date_badge=badge,
+                date_tooltip=date_tip,
                 parent=self.task_list,
             )
             row.toggled.connect(self.toggle_task)
@@ -685,8 +856,8 @@ class RightSidebar(QFrame):
 
         self.task_list.verticalScrollBar().setValue(scroll)
 
-        total = len(self._tasks)
-        done_count = sum(1 for t in self._tasks if t["done"])
+        total = len(all_tasks)
+        done_count = sum(1 for t in all_tasks if t["done"])
         self.tasks_badge.setText(f"{done_count}/{total}")
         self.clear_done_btn.setEnabled(done_count > 0)
         self.empty_tasks_label.setVisible(total == 0)
@@ -694,10 +865,11 @@ class RightSidebar(QFrame):
     def _show_task_context_menu(self, pos) -> None:
         item = self.task_list.itemAt(pos)
         menu = QMenu(self)
+        all_tasks = self._task_store.tasks()
 
         if item is not None:
             task_id = item.data(TASK_ID_ROLE)
-            task = next((t for t in self._tasks if t["id"] == task_id), None)
+            task = next((t for t in all_tasks if t["id"] == task_id), None)
             row = self.task_list.itemWidget(item)
             if task is not None:
                 toggle_label = "Reabrir tarefa" if task["done"] else "Marcar como concluída"
@@ -707,10 +879,29 @@ class RightSidebar(QFrame):
                 )
                 toggle_act.triggered.connect(lambda: self.toggle_task(task_id))
 
-                if isinstance(row, _TaskRowWidget):
+                if isinstance(row, TaskRowWidget):
                     edit_act = menu.addAction(self._icon("pencil"), "Editar tarefa")
                     edit_act.setShortcut("F2")
                     edit_act.triggered.connect(row.start_edit)
+
+                menu.addSeparator()
+                today_iso = QDate.currentDate().toString("yyyy-MM-dd")
+                task_date = task.get("date")
+                if task_date:
+                    view_cal = menu.addAction(self._icon("calendar"), "Ver no calendário")
+                    view_cal.triggered.connect(
+                        lambda _=False, d=task_date: self.openDateInCalendarRequested.emit(d)
+                    )
+                    if task_date != today_iso:
+                        to_today = menu.addAction(self._icon("calendar_plus"), "Mover para hoje")
+                        to_today.triggered.connect(lambda: self.set_task_date(task_id, today_iso))
+                    clear_date = menu.addAction(self._icon("close"), "Remover data do calendário")
+                    clear_date.triggered.connect(lambda: self.set_task_date(task_id, None))
+                else:
+                    sched_today = menu.addAction(
+                        self._icon("calendar_plus"), "Agendar para hoje no calendário"
+                    )
+                    sched_today.triggered.connect(lambda: self.set_task_date(task_id, today_iso))
 
                 menu.addSeparator()
                 up_act = menu.addAction(self._icon("chevron_up"), "Mover para cima")
@@ -723,7 +914,7 @@ class RightSidebar(QFrame):
                 del_act.setShortcut("Del")
                 del_act.triggered.connect(lambda: self.delete_task(task_id))
 
-        if any(t["done"] for t in self._tasks):
+        if any(t["done"] for t in all_tasks):
             if not menu.isEmpty():
                 menu.addSeparator()
             clear_act = menu.addAction(self._icon("trash"), "Limpar tarefas concluídas")
@@ -746,7 +937,7 @@ class RightSidebar(QFrame):
                     return True
                 if key == Qt.Key.Key_F2:
                     row = self.task_list.itemWidget(item)
-                    if isinstance(row, _TaskRowWidget):
+                    if isinstance(row, TaskRowWidget):
                         row.start_edit()
                     return True
         return super().eventFilter(obj, event)
