@@ -62,7 +62,7 @@ MIN_SCALE = 0.25
 MAX_SCALE = 6.0
 MIN_POINT_DISTANCE = 0.35        # em unidades de cena: descarta pontos redundantes
 ERASER_RADIUS_PX = 7.0           # raio da borracha em pixels de tela
-SCRIBBLE_ERASE_MARGIN_PX = 10.0  # margem de tolerância da área de apagamento do rabisco
+SCRIBBLE_ERASE_MARGIN_PX = 4.0   # margem justa da área de apagamento do rabisco
 TABLET_MOUSE_GUARD_S = 0.15      # ignora mouse "fantasma" logo após eventos de caneta
 DRAW_HOLD_DELAY_MS = 450         # tempo segurando parado para disparar Shape Snap
 DRAW_HOLD_TOLERANCE_PX = 3.0     # limiar de tremor em pixels de tela durante a espera
@@ -779,7 +779,7 @@ class DrawingCanvas(QGraphicsView):
 
     def _scribble_hits(self, item: StrokeItem) -> list[StrokeItem]:
         """Retorna os traços existentes (caneta ou marca-texto) cuja geometria intersecta o rabisco."""
-        margin = max(8.0, SCRIBBLE_ERASE_MARGIN_PX / max(self.scale_factor, 1e-6))
+        margin = max(3.5, SCRIBBLE_ERASE_MARGIN_PX / max(self.scale_factor, 1e-6))
         stroker = QPainterPathStroker()
         stroker.setWidth(margin * 2.0)
         stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -793,8 +793,8 @@ class DrawingCanvas(QGraphicsView):
             if isinstance(hit, StrokeItem) and hit is not item and hit.stroke.id in self._items
         ]
 
-    def _try_scribble_erase(self, item: StrokeItem, switch_to_erasing: bool) -> bool:
-        """Detecta Scribble-to-Erase, descarta o rabisco e apaga todos os traços intersectados."""
+    def _try_scribble_erase(self, item: StrokeItem) -> bool:
+        """Detecta Scribble-to-Erase ao soltar a caneta, descarta o rabisco e apaga os traços intersectados."""
         if (
             not self._pen_settings.riscar_apagar
             or item.stroke.highlighter
@@ -825,12 +825,7 @@ class DrawingCanvas(QGraphicsView):
         if not removed:
             return False
 
-        if switch_to_erasing:
-            self._erasing = True
-            self._erased = removed
-            self._last_erase_pos = self._last_scene_pos
-        else:
-            self.strokesErased.emit(removed)
+        self.strokesErased.emit(removed)
         return True
 
     def begin_stroke(
@@ -906,10 +901,6 @@ class DrawingCanvas(QGraphicsView):
             return
         item.add_point(x, y, self._effective_pressure(pressure))
 
-        # Detecção em tempo real de Riscar para Apagar (Scribble-to-Erase)
-        if len(item.stroke.points) >= 6 and self._try_scribble_erase(item, switch_to_erasing=True):
-            return
-
         if y + SCENE_EXTRA_BELOW / 2 > self._content_bottom:
             self._content_bottom = max(self._content_bottom, y)
             self._update_scene_rect()
@@ -928,7 +919,7 @@ class DrawingCanvas(QGraphicsView):
         self._ema_pos = None
         if item is None:
             return None
-        if not was_snapped and self._try_scribble_erase(item, switch_to_erasing=False):
+        if not was_snapped and self._try_scribble_erase(item):
             return None
         if not was_snapped and len(item.stroke.points) >= 3:
             if self._pen_settings.suavizacao > 0:

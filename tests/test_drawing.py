@@ -1256,12 +1256,49 @@ class ShapeRecognitionTests(unittest.TestCase):
             pts.append((verts[-1][0], verts[-1][1], 0.7))
             return pts
 
-        h_zig = _interp([(100, 100), (190, 102), (105, 110), (188, 114), (102, 122)])
-        x_scribble = _interp([(100, 100), (180, 120), (105, 108), (185, 100), (102, 125)])
+        # Rabiscos deliberados (ida-volta-ida-volta-ida sobre a mesma região: >= 5 pernas / 4 inversões)
+        h_zig = _interp([(100, 100), (190, 102), (105, 110), (188, 114), (102, 122), (192, 126)])
+        x_scribble = _interp([(100, 100), (185, 122), (105, 104), (182, 124), (102, 120), (186, 102)])
+        collinear_zig = _interp([(100, 100), (185, 100), (102, 101), (184, 101), (101, 102), (185, 102)])
         self.assertTrue(is_scribble_erase(h_zig, duration_s=0.4))
         self.assertTrue(is_scribble_erase(x_scribble, duration_s=0.5))
+        self.assertTrue(is_scribble_erase(collinear_zig, duration_s=0.4))
         # Gesto lento demais não dispara
-        self.assertFalse(is_scribble_erase(h_zig, duration_s=4.5))
+        self.assertFalse(is_scribble_erase(h_zig, duration_s=3.2))
+
+        # Rabisco curto de apenas 3 inversões não deve apagar acidentalmente
+        short_zig = _interp([(100, 100), (190, 102), (105, 110), (188, 114), (102, 122)])
+        self.assertFalse(is_scribble_erase(short_zig, duration_s=0.4))
+
+        # Escrita cursiva progressiva e símbolos ("mmm", "minimum", "eee", "8", "∞", "@") NUNCA apagam
+        cursive_mmm = _interp([
+            (100, 120), (104, 100), (112, 120), (118, 100), (126, 120), (132, 100), (140, 120),
+        ])
+        cursive_minimum = _interp([
+            (100 + i * 9, 120 if i % 2 == 0 else 100) for i in range(15)
+        ])
+        cursive_loops = [
+            (100.0 + i * 2.2 + 9.0 * math.cos(i * 0.55), 115.0 + 12.0 * math.sin(i * 0.55), 0.7)
+            for i in range(55)
+        ]
+        digit_8 = [
+            (150.0 + 14.0 * math.sin(4.0 * math.pi * i / 40), 120.0 - 22.0 * math.cos(2.0 * math.pi * i / 40), 0.7)
+            for i in range(41)
+        ]
+        infinity = [
+            (150.0 + 22.0 * math.cos(2.0 * math.pi * i / 40), 120.0 + 14.0 * math.sin(4.0 * math.pi * i / 40), 0.7)
+            for i in range(41)
+        ]
+        at_sign = [
+            (150.0 + (4.0 + 0.45 * i) * math.cos(i * 0.35), 120.0 + (4.0 + 0.45 * i) * math.sin(i * 0.35), 0.7)
+            for i in range(42)
+        ]
+        self.assertFalse(is_scribble_erase(cursive_mmm, duration_s=0.4))
+        self.assertFalse(is_scribble_erase(cursive_minimum, duration_s=0.6))
+        self.assertFalse(is_scribble_erase(cursive_loops, duration_s=0.6))
+        self.assertFalse(is_scribble_erase(digit_8, duration_s=0.4))
+        self.assertFalse(is_scribble_erase(infinity, duration_s=0.4))
+        self.assertFalse(is_scribble_erase(at_sign, duration_s=0.4))
 
         # Letras comuns e formas geométricas não são confundidas com rabisco de apagar
         letter_m = _interp([(100, 130), (104, 100), (120, 126), (136, 100), (140, 130)])

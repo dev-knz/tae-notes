@@ -603,9 +603,9 @@ def recognize_shape(points: list[Point3]) -> RecognizedShape | None:
 # Detector de gesto "Riscar para Apagar" (Scribble-to-Erase)                  #
 # --------------------------------------------------------------------------- #
 
-SCRIBBLE_MAX_DURATION_S = 3.0
-SCRIBBLE_MIN_REVERSALS = 3
-SCRIBBLE_MIN_TURN_DEG = 120.0
+SCRIBBLE_MAX_DURATION_S = 2.5
+SCRIBBLE_MIN_REVERSALS = 4
+SCRIBBLE_MIN_TURN_DEG = 135.0
 
 
 def _segments_intersect(a: Point2, b: Point2, c: Point2, d: Point2) -> bool:
@@ -620,13 +620,61 @@ def _segments_intersect(a: Point2, b: Point2, c: Point2, d: Point2) -> bool:
     return (o1 * o2 < 0.0) and (o3 * o4 < 0.0)
 
 
-def is_scribble_erase(points: list[Point3], duration_s: float | None = None) -> bool:
-    """Identifica se o traço é um rabisco rápido de zigue-zague (Scribble-to-Erase).
+def _extract_scribble_legs(pts2: list[Point2], min_step: float, min_leg: float) -> list[Point2]:
+    """Extrai vértices de inversão preservando vai-e-vem colinear (que RDP colapsaria)."""
+    sampled: list[Point2] = [pts2[0]]
+    for p in pts2[1:]:
+        if _dist(sampled[-1], p) >= min_step:
+            sampled.append(p)
+    if _dist(sampled[-1], pts2[-1]) > 1e-6:
+        sampled.append(pts2[-1])
+    if len(sampled) < 3:
+        return sampled
 
-    Critérios:
-    - Gesto curto (<= 3 s quando informado) e compacto (alta razão comprimento / diagonal);
-    - Pelo menos 3 inversões bruscas de direção (> 120°) entre pernas relevantes;
-    - Alta densidade de cruzamentos próprios OU vai-e-vem concentrado sobre a mesma faixa.
+    verts: list[Point2] = [sampled[0]]
+    anchor = sampled[0]
+    far = sampled[1]
+    far_dist = _dist(anchor, far)
+
+    for p in sampled[2:]:
+        lx, ly = far[0] - anchor[0], far[1] - anchor[1]
+        ll = math.hypot(lx, ly)
+        sx, sy = p[0] - far[0], p[1] - far[1]
+        sl = math.hypot(sx, sy)
+        if ll >= min_leg and sl > 1e-6:
+            cos_turn = (lx * sx + ly * sy) / (ll * sl)
+            if cos_turn < 0.25:
+                verts.append(far)
+                anchor = far
+                far = p
+                far_dist = _dist(anchor, far)
+                continue
+        d = _dist(anchor, p)
+        if d >= far_dist:
+            far = p
+            far_dist = d
+        elif far_dist >= min_leg:
+            verts.append(far)
+            anchor = far
+            far = p
+            far_dist = _dist(anchor, far)
+        else:
+            far = p
+            far_dist = d
+
+    if _dist(verts[-1], far) > 1e-6:
+        verts.append(far)
+    return verts
+
+
+def is_scribble_erase(points: list[Point3], duration_s: float | None = None) -> bool:
+    """Identifica se o traço é um rabisco deliberado de zigue-zague (Scribble-to-Erase).
+
+    Política conservadora para evitar falsos positivos na escrita cursiva/à mão livre:
+    - Gesto rápido (<= 2,5 s quando informado), compacto e com tamanho mínimo relevante;
+    - Alta razão comprimento / diagonal (>= 3,0) e pelo menos 5 pernas / 4 inversões agudas (>= 135°);
+    - Pernas longas em relação à diagonal (vai-e-vem sobre a mesma região, não progressão linear);
+    - Forte sobreposição espacial entre a 1ª e a 2ª metade do gesto ao longo do eixo principal.
     """
     if len(points) < 6:
         return False
@@ -639,21 +687,22 @@ def is_scribble_erase(points: list[Point3], duration_s: float | None = None) -> 
     w = max(xs) - min(xs)
     h = max(ys) - min(ys)
     diag = math.hypot(w, h)
-    if diag < 18.0 or max(w, h) < 16.0:
+    if diag < 24.0 or max(w, h) < 22.0:
         return False
 
     total_len = _path_length(pts2)
-    if total_len < 55.0:
+    if total_len < 100.0:
         return False
     density = total_len / diag
-    if density < 2.2:
+    if density < 3.0:
         return False
 
-    verts = rdp_simplify(pts2, epsilon=max(3.0, 0.04 * diag))
-    if len(verts) < 5:
+    min_leg = max(10.0, 0.16 * diag)
+    min_step = max(3.0, 0.035 * diag)
+    verts = _extract_scribble_legs(pts2, min_step=min_step, min_leg=min_leg)
+    if len(verts) < 6:
         return False
 
-    min_leg = max(6.0, 0.10 * diag)
     segs: list[tuple[Point2, Point2, float, float, float]] = []
     for a, b in zip(verts, verts[1:]):
         dx = b[0] - a[0]
@@ -662,44 +711,58 @@ def is_scribble_erase(points: list[Point3], duration_s: float | None = None) -> 
         if length >= min_leg:
             segs.append((a, b, dx, dy, length))
 
-    if len(segs) < 4:
+    n_segs = len(segs)
+    if n_segs < 5:
+        return False
+
+    avg_leg_len = sum(s[4] for s in segs) / n_segs
+    if avg_leg_len / diag < 0.48:
         return False
 
     reversals = 0
-    sharp_reversals = 0
     for (_, _, dx1, dy1, l1), (_, _, dx2, dy2, l2) in zip(segs, segs[1:]):
         cos_a = max(-1.0, min(1.0, (dx1 * dx2 + dy1 * dy2) / (l1 * l2)))
         turn_deg = math.degrees(math.acos(cos_a))
-        if turn_deg > SCRIBBLE_MIN_TURN_DEG:
+        if turn_deg >= SCRIBBLE_MIN_TURN_DEG:
             reversals += 1
-            if turn_deg > 135.0:
-                sharp_reversals += 1
 
     if reversals < SCRIBBLE_MIN_REVERSALS:
         return False
 
-    # Conta cruzamentos próprios entre segmentos não adjacentes
+    # Eixo principal do vai-e-vem (direção média das pernas via vetor de ângulo dobrado)
+    sx = sum(length * math.cos(2.0 * math.atan2(dy, dx)) for _, _, dx, dy, length in segs)
+    sy = sum(length * math.sin(2.0 * math.atan2(dy, dx)) for _, _, dx, dy, length in segs)
+    axis = 0.5 * math.atan2(sy, sx)
+    ca, sa = math.cos(axis), math.sin(axis)
+
+    u_vals = [p[0] * ca + p[1] * sa for p in verts]
+    v_vals = [-p[0] * sa + p[1] * ca for p in verts]
+    u_span = max(u_vals) - min(u_vals)
+    v_span = max(v_vals) - min(v_vals)
+    if u_span < 18.0 or u_span < 0.75 * v_span:
+        return False
+
+    # Sobreposição entre a 1ª e a 2ª metade do traço no eixo principal (rejeita escrita progressiva)
+    mid = len(u_vals) // 2
+    u1_min, u1_max = min(u_vals[: mid + 1]), max(u_vals[: mid + 1])
+    u2_min, u2_max = min(u_vals[mid:]), max(u_vals[mid:])
+    u_min_half = min(u1_max - u1_min, u2_max - u2_min)
+    if u_min_half <= 1e-6:
+        return False
+    u_overlap = max(0.0, min(u1_max, u2_max) - max(u1_min, u2_min)) / u_min_half
+    if u_overlap < 0.55:
+        return False
+
+    avg_cover = sum(abs((b[0] - a[0]) * ca + (b[1] - a[1]) * sa) for a, b, _, _, _ in segs) / (n_segs * u_span)
+
     crossings = 0
-    n_segs = len(segs)
     for i in range(n_segs):
         a, b = segs[i][0], segs[i][1]
         for j in range(i + 2, n_segs):
             if _segments_intersect(a, b, segs[j][0], segs[j][1]):
                 crossings += 1
 
-    if crossings >= 2:
-        return True
-
-    # Vai-e-vem compacto sem cruzamento explícito (ex.: zigue-zague limpo sobre uma palavra)
-    sx = sum(length * math.cos(2.0 * math.atan2(dy, dx)) for _, _, dx, dy, length in segs)
-    sy = sum(length * math.sin(2.0 * math.atan2(dy, dx)) for _, _, dx, dy, length in segs)
-    axis = 0.5 * math.atan2(sy, sx)
-    ca, sa = math.cos(axis), math.sin(axis)
-    proj_pts = [p[0] * ca + p[1] * sa for p in verts]
-    u_span = max(proj_pts) - min(proj_pts)
-    if u_span <= 1e-6:
-        return False
-    avg_cover = sum(abs((b[0] - a[0]) * ca + (b[1] - a[1]) * sa) for a, b, _, _, _ in segs) / (n_segs * u_span)
-
-    return sharp_reversals >= SCRIBBLE_MIN_REVERSALS and density >= 2.5 and avg_cover >= 0.50
+    if crossings >= 3:
+        return avg_cover >= 0.45
+    return avg_cover >= 0.52
 
