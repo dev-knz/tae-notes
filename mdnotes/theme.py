@@ -225,6 +225,29 @@ QLineEdit#FindInput {{
     padding: 3px 6px;
     font-size: 12.5px;
 }}
+QFrame#ViewTabBar {{
+    background: {p.sidebar_bg};
+    border: 1px solid {p.border};
+    border-radius: 7px;
+}}
+QPushButton#ViewTabBtn {{
+    background: transparent;
+    color: {p.muted};
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 500;
+}}
+QPushButton#ViewTabBtn:hover {{
+    color: {p.text};
+}}
+QPushButton#ViewTabBtn:checked {{
+    background: {p.input_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.border};
+    font-weight: 600;
+}}
 
 /* ---------- Divisor ---------- */
 QSplitter::handle {{
@@ -260,35 +283,69 @@ QFrame#SidebarDivider {{
 QFrame#PomodoroCard {{
     background: {p.input_bg};
     border: 1px solid {p.border};
+    border-radius: 12px;
+}}
+QFrame#PomodoroModeBar {{
+    background: {p.hover};
+    border: 1px solid {p.border};
     border-radius: 8px;
 }}
 QPushButton#PomodoroModeBtn {{
     background: transparent;
     color: {p.muted};
-    border: none;
-    border-radius: 5px;
+    border: 1px solid transparent;
+    border-radius: 6px;
     padding: 4px 8px;
     font-size: 12px;
     font-weight: 500;
 }}
 QPushButton#PomodoroModeBtn:hover {{
-    background: {p.hover};
     color: {p.text};
 }}
 QPushButton#PomodoroModeBtn:checked {{
-    background: {p.selected};
+    background: {p.input_bg};
     color: {p.text_strong};
+    border: 1px solid {p.border};
     font-weight: 600;
 }}
 QLabel#PomodoroTime {{
     color: {p.text_strong};
-    font-size: 30px;
+    font-size: 29px;
     font-weight: 700;
-    letter-spacing: 1px;
+    letter-spacing: 0.5px;
+    background: transparent;
 }}
 QLabel#PomodoroStatus {{
     color: {p.muted};
-    font-size: 11.5px;
+    font-size: 11px;
+    font-weight: 500;
+    background: transparent;
+}}
+QToolButton#PomodoroAdjustBtn {{
+    background: {p.sidebar_bg};
+    border: 1px solid {p.border};
+    border-radius: 13px;
+    padding: 4px;
+}}
+QToolButton#PomodoroAdjustBtn:hover {{
+    background: {p.hover};
+    border-color: {p.accent};
+}}
+QToolButton#PomodoroAdjustBtn:pressed {{
+    background: {p.selected};
+}}
+QToolButton#PomodoroIconBtn {{
+    background: {p.sidebar_bg};
+    border: 1px solid {p.border};
+    border-radius: 15px;
+    padding: 5px;
+}}
+QToolButton#PomodoroIconBtn:hover {{
+    background: {p.hover};
+    border-color: {p.accent};
+}}
+QToolButton#PomodoroIconBtn:pressed {{
+    background: {p.selected};
 }}
 QProgressBar#PomodoroProgress {{
     background: {p.hover};
@@ -305,8 +362,8 @@ QPushButton#PomodoroPrimaryBtn {{
     background: {p.selected};
     color: {p.text_strong};
     border: 1px solid {p.border};
-    border-radius: 6px;
-    padding: 5px 12px;
+    border-radius: 15px;
+    padding: 6px 16px;
     font-size: 12.5px;
     font-weight: 600;
 }}
@@ -371,6 +428,93 @@ QLineEdit#TaskInlineEdit {{
     font-size: 13px;
     selection-background-color: {p.selected};
     selection-color: {p.text_strong};
+}}
+QLabel#TaskDateBadge {{
+    color: {p.muted};
+    background: {p.hover};
+    border: 1px solid {p.border};
+    border-radius: 7px;
+    padding: 1px 6px;
+    font-size: 10.5px;
+    font-weight: 500;
+}}
+
+/* ---------- Aba de Calendário ---------- */
+QWidget#CalendarView, QWidget#CalendarMainPane {{
+    background: {p.editor_bg};
+}}
+QLabel#CalendarMonthTitle {{
+    color: {p.text_strong};
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+    background: transparent;
+}}
+QPushButton#CalendarNavBtn {{
+    background: {p.input_bg};
+    color: {p.text};
+    border: 1px solid {p.border};
+    border-radius: 7px;
+    padding: 4px 12px;
+    font-size: 12.5px;
+    font-weight: 500;
+}}
+QPushButton#CalendarNavBtn:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+    border-color: {p.accent};
+}}
+QPushButton#CalendarNavBtn:pressed {{
+    background: {p.selected};
+}}
+QToolButton#CalendarIconBtn {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 7px;
+    padding: 4px;
+}}
+QToolButton#CalendarIconBtn:hover {{
+    background: {p.hover};
+    border-color: {p.accent};
+}}
+QToolButton#CalendarIconBtn:pressed {{
+    background: {p.selected};
+}}
+QFrame#CalendarGridCard {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 12px;
+}}
+QFrame#CalendarWeekdayBar {{
+    background: {p.sidebar_bg};
+    border: none;
+    border-bottom: 1px solid {p.border};
+    border-top-left-radius: 11px;
+    border-top-right-radius: 11px;
+}}
+QLabel#CalendarWeekday {{
+    color: {p.muted};
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    background: transparent;
+}}
+QFrame#CalendarDayPanel {{
+    background: {p.sidebar_bg};
+    border: 1px solid {p.border};
+    border-radius: 12px;
+}}
+QLabel#CalendarDayTitle {{
+    color: {p.text_strong};
+    font-size: 14px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#CalendarDaySubtitle {{
+    color: {p.muted};
+    font-size: 11.5px;
+    font-weight: 500;
+    background: transparent;
 }}
 
 /* ---------- Barras de rolagem finas ---------- */
@@ -453,12 +597,16 @@ QDialog QPushButton:hover, QMessageBox QPushButton:hover {{
 QDialog QPushButton:default, QMessageBox QPushButton:default {{
     border-color: {p.accent};
 }}
-QDialog QLineEdit {{
+QDialog QLineEdit, QDialog QDateEdit {{
     background: {p.input_bg};
     color: {p.text};
     border: 1px solid {p.border};
     border-radius: 5px;
     padding: 5px 7px;
+}}
+QDialog QDateEdit::drop-down {{
+    border: none;
+    width: 20px;
 }}
 QStatusBar {{
     background: {p.editor_bg};

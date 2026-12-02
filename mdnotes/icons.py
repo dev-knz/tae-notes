@@ -92,6 +92,19 @@ _PATHS: dict[str, str] = {
     ),
     "square": '<rect width="18" height="18" x="3" y="3" rx="3"/>',
     "minus": '<path d="M5 12h14"/>',
+    "calendar": (
+        '<rect width="18" height="18" x="3" y="4" rx="2" ry="2"/>'
+        '<line x1="16" x2="16" y1="2" y2="6"/>'
+        '<line x1="8" x2="8" y1="2" y2="6"/>'
+        '<line x1="3" x2="21" y1="10" y2="10"/>'
+    ),
+    "calendar_plus": (
+        '<path d="M8 2v4M16 2v4"/>'
+        '<path d="M21 13V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8"/>'
+        '<path d="M3 10h18M16 19h6M19 16v6"/>'
+    ),
+    "chevron_left": '<path d="m15 18-6-6 6-6"/>',
+    "chevron_right": '<path d="m9 18 6-6-6-6"/>',
 }
 
 _TEMPLATE = (
