@@ -566,6 +566,85 @@ QToolButton#DrawZoomBtn:hover {{
 QToolButton#DrawZoomBtn:pressed {{
     background: {p.selected};
 }}
+QFrame#PenPopover {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 12px;
+}}
+QLabel#PenPopoverTitle {{
+    color: {p.text_strong};
+    font-size: 12.5px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#PenPopoverLabel {{
+    color: {p.text};
+    font-size: 12px;
+    font-weight: 500;
+    background: transparent;
+}}
+QLabel#PenPopoverValue {{
+    color: {p.muted};
+    font-size: 11.5px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#PenPopoverHint {{
+    color: {p.muted};
+    font-size: 10px;
+    background: transparent;
+}}
+QToolButton#PenPopoverResetBtn {{
+    background: transparent;
+    color: {p.muted};
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 500;
+}}
+QToolButton#PenPopoverResetBtn:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+}}
+QToolButton#PenPopoverResetBtn:pressed {{
+    background: {p.selected};
+}}
+QSlider#PenSlider {{
+    min-height: 20px;
+    background: transparent;
+}}
+QSlider#PenSlider::groove:horizontal {{
+    background: {p.hover};
+    height: 4px;
+    border-radius: 2px;
+}}
+QSlider#PenSlider::sub-page:horizontal {{
+    background: {p.accent};
+    height: 4px;
+    border-radius: 2px;
+}}
+QSlider#PenSlider::add-page:horizontal {{
+    background: {p.hover};
+    height: 4px;
+    border-radius: 2px;
+}}
+QSlider#PenSlider::handle:horizontal {{
+    background: {p.input_bg};
+    border: 2px solid {p.text_strong};
+    width: 12px;
+    height: 12px;
+    margin: -6px 0;
+    border-radius: 8px;
+}}
+QSlider#PenSlider::handle:horizontal:hover {{
+    background: {p.selected};
+    border-color: {p.text_strong};
+}}
+QSlider#PenSlider::handle:horizontal:pressed {{
+    background: {p.text_strong};
+    border-color: {p.text_strong};
+}}
 
 /* ---------- Barras de rolagem finas ---------- */
 QScrollBar:vertical {{
