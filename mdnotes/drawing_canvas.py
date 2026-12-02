@@ -6,9 +6,10 @@ barra de ferramentas e persistência ficam em `drawing_view.DrawingView`.
 
 from __future__ import annotations
 
+import math
 import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QKeyEvent,
@@ -45,6 +46,7 @@ from .drawing_model import (
     segment_width_for_pressure,
     smooth_stroke_points,
 )
+from .shape_recognition import RecognizedShape, recognize_shape
 from .theme import DARK, Palette
 
 TOOL_PEN = "pen"
@@ -55,6 +57,9 @@ MAX_SCALE = 6.0
 MIN_POINT_DISTANCE = 0.35        # em unidades de cena: descarta pontos redundantes
 ERASER_RADIUS_PX = 7.0           # raio da borracha em pixels de tela
 TABLET_MOUSE_GUARD_S = 0.15      # ignora mouse "fantasma" logo após eventos de caneta
+DRAW_HOLD_DELAY_MS = 450         # tempo segurando parado para disparar Shape Snap
+DRAW_HOLD_TOLERANCE_PX = 3.0     # limiar de tremor em pixels de tela durante a espera
+SNAP_PULSE_DURATION_MS = 260     # duração do pulso visual sutil ao converter a forma
 PATTERN_SPACING = 32.0
 SCENE_MARGIN_X = 80.0
 SCENE_MIN_HEIGHT = 2400.0
@@ -72,6 +77,8 @@ class StrokeItem(QGraphicsPathItem):
         self._poly = QPainterPath()
         self._bounds = QRectF()
         self._shape_cache: QPainterPath | None = None
+        self._snap_pulse_alpha = 0.0
+        self._snap_pulse_color = "#9aa7b4"
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption, True)
         self._rebuild_path()
@@ -122,14 +129,26 @@ class StrokeItem(QGraphicsPathItem):
         self._shape_cache = None
 
     def rebuild_from_points(self, points: list[tuple[float, float, float]]) -> None:
-        """Substitui os pontos do traço (ex.: após suavização Chaikin) e consolida o QPainterPath."""
+        """Substitui os pontos do traço (ex.: após suavização Chaikin ou Shape Snap) e consolida o QPainterPath."""
         self.prepareGeometryChange()
         self.stroke.points = list(points)
         self._rebuild_path()
         self.update()
 
+    def set_snap_pulse(self, alpha: float, color_hex: str | None = None) -> None:
+        clamped = max(0.0, min(1.0, float(alpha)))
+        was_active = self._snap_pulse_alpha > 0.0
+        now_active = clamped > 0.0
+        if was_active != now_active:
+            self.prepareGeometryChange()
+        self._snap_pulse_alpha = clamped
+        if color_hex is not None:
+            self._snap_pulse_color = color_hex
+        self.update()
+
     def _pad(self) -> float:
-        return self.stroke.width / 2.0 + 2.0
+        extra = 6.0 if self._snap_pulse_alpha > 0.0 else 2.0
+        return self.stroke.width / 2.0 + extra
 
     def add_point(self, x: float, y: float, pressure: float) -> None:
         pts = self.stroke.points
@@ -184,6 +203,21 @@ class StrokeItem(QGraphicsPathItem):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         color = QColor(resolve_color(self.stroke.color, self._dark))
 
+        if self._snap_pulse_alpha > 0.01 and len(pts) >= 2:
+            halo = QColor(self._snap_pulse_color)
+            halo.setAlphaF(0.42 * self._snap_pulse_alpha)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(
+                QPen(
+                    halo,
+                    self.stroke.width + 6.0,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.RoundJoin,
+                )
+            )
+            painter.drawPath(self._poly)
+
         if self.stroke.highlighter:
             color.setAlphaF(HIGHLIGHTER_ALPHA)
             cap = Qt.PenCapStyle.RoundCap if len(pts) == 1 else Qt.PenCapStyle.FlatCap
@@ -221,6 +255,7 @@ class DrawingCanvas(QGraphicsView):
     strokesErased = Signal(object)    # list[Stroke] apagados em um gesto de borracha
     zoomChanged = Signal(float)       # fator de escala atual
     interactionStarted = Signal()     # emitido ao iniciar desenho/apagamento/pan no canvas
+    shapeSnapped = Signal(str)        # emitido ao converter traço em forma geométrica (Draw-and-Hold)
 
     def __init__(self, parent=None, use_opengl: bool = True) -> None:
         super().__init__(parent)
@@ -254,6 +289,7 @@ class DrawingCanvas(QGraphicsView):
         self._paper = "#ffffff"
         self._gutter = "#f6f6f4"
         self._grid = "#d6d5d0"
+        self._accent = "#9aa7b4"
 
         # Conteúdo
         self._items: dict[str, StrokeItem] = {}
@@ -273,6 +309,22 @@ class DrawingCanvas(QGraphicsView):
         self._pan_last = QPointF()
         self._pan_by_middle = False
         self._space_down = False
+
+        # Estado de Draw-and-Hold (Desenhar e Segurar)
+        self._hold_timer = QTimer(self)
+        self._hold_timer.setSingleShot(True)
+        self._hold_timer.setInterval(DRAW_HOLD_DELAY_MS)
+        self._hold_timer.timeout.connect(self._on_hold_timeout)
+        self._hold_anchor_vp: QPointF | None = None
+        self._last_scene_pos: QPointF | None = None
+        self._snapped_shape: RecognizedShape | None = None
+        self._snap_grab_pos: tuple[float, float] | None = None
+
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(25)
+        self._pulse_timer.timeout.connect(self._tick_snap_pulse)
+        self._pulse_item: StrokeItem | None = None
+        self._pulse_started_ts = 0.0
 
         self._update_scene_rect()
         self._apply_cursor()
@@ -350,6 +402,7 @@ class DrawingCanvas(QGraphicsView):
                 sensibilidade_pressao=self._pen_settings.sensibilidade_pressao,
                 curva_gamma=self._pen_settings.curva_gamma,
                 suavizacao=self._pen_settings.suavizacao,
+                ajuste_formas=self._pen_settings.ajuste_formas,
             ).clamped()
 
     @property
@@ -376,6 +429,7 @@ class DrawingCanvas(QGraphicsView):
         self._paper = "#1e1e1e" if dark else "#ffffff"
         self._gutter = "#181818" if dark else p.sidebar_bg
         self._grid = "#3a3a3a" if dark else "#d6d5d0"
+        self._accent = p.accent
         for item in self._items.values():
             item.set_dark(dark)
         self.viewport().update()
@@ -394,6 +448,8 @@ class DrawingCanvas(QGraphicsView):
         item = self._items.pop(stroke_id, None)
         if item is None:
             return None
+        if self._pulse_item is item:
+            self._stop_snap_pulse()
         self._scene.removeItem(item)
         return item.stroke
 
@@ -405,8 +461,14 @@ class DrawingCanvas(QGraphicsView):
         return len(self._items)
 
     def clear_strokes(self) -> None:
+        self._hold_timer.stop()
+        self._stop_snap_pulse()
         self._current = None
         self._ema_pos = None
+        self._hold_anchor_vp = None
+        self._last_scene_pos = None
+        self._snapped_shape = None
+        self._snap_grab_pos = None
         self._scene.clear()
         self._items.clear()
         self._content_bottom = 0.0
@@ -420,7 +482,7 @@ class DrawingCanvas(QGraphicsView):
         self.viewport().update()
 
     # ------------------------------------------------------------------ #
-    # Desenho e borracha                                                 #
+    # Desenho, Draw-and-Hold e borracha                                  #
     # ------------------------------------------------------------------ #
 
     def _effective_pressure(self, raw_pressure: float) -> float:
@@ -432,20 +494,113 @@ class DrawingCanvas(QGraphicsView):
             self._pen_settings.curva_gamma,
         )
 
-    def begin_stroke(self, scene_pos: QPointF, pressure: float) -> None:
+    def _start_snap_pulse(self, item: StrokeItem) -> None:
+        self._stop_snap_pulse()
+        self._pulse_item = item
+        self._pulse_started_ts = time.monotonic()
+        item.set_snap_pulse(1.0, self._accent)
+        self._pulse_timer.start()
+
+    def _stop_snap_pulse(self) -> None:
+        self._pulse_timer.stop()
+        if self._pulse_item is not None:
+            try:
+                self._pulse_item.set_snap_pulse(0.0)
+            except RuntimeError:
+                pass
+            self._pulse_item = None
+
+    def _tick_snap_pulse(self) -> None:
+        item = self._pulse_item
+        if item is None:
+            self._pulse_timer.stop()
+            return
+        elapsed_ms = (time.monotonic() - self._pulse_started_ts) * 1000.0
+        if elapsed_ms >= SNAP_PULSE_DURATION_MS:
+            self._stop_snap_pulse()
+            return
+        alpha = max(0.0, 1.0 - elapsed_ms / SNAP_PULSE_DURATION_MS)
+        item.set_snap_pulse(alpha, self._accent)
+
+    def _on_hold_timeout(self) -> None:
+        item = self._current
+        if item is None or self._snapped_shape is not None or not self._pen_settings.ajuste_formas:
+            return
+        shape = recognize_shape(item.stroke.points)
+        if shape is None:
+            return
+        self._snapped_shape = shape
+        if self._last_scene_pos is not None:
+            self._snap_grab_pos = (self._last_scene_pos.x(), self._last_scene_pos.y())
+        else:
+            last_pt = item.stroke.points[-1]
+            self._snap_grab_pos = (last_pt[0], last_pt[1])
+        item.rebuild_from_points(shape.to_points())
+        self._content_bottom = max(self._content_bottom, item.boundingRect().bottom())
+        self._update_scene_rect()
+        self._start_snap_pulse(item)
+        self.viewport().setCursor(Qt.CursorShape.SizeAllCursor)
+        self.shapeSnapped.emit(shape.kind)
+
+    @property
+    def is_shape_snapped(self) -> bool:
+        return self._snapped_shape is not None
+
+    def begin_stroke(
+        self,
+        scene_pos: QPointF,
+        pressure: float,
+        viewport_pos: QPointF | None = None,
+    ) -> None:
+        self._hold_timer.stop()
+        self._snapped_shape = None
+        self._snap_grab_pos = None
         stroke = Stroke(new_stroke_id(), self._color, self._width, self._highlighter, [])
         item = StrokeItem(stroke, self._dark)
         self._scene.addItem(item)
         x, y = scene_pos.x(), scene_pos.y()
         self._ema_pos = (x, y)
+        self._last_scene_pos = QPointF(x, y)
+        self._hold_anchor_vp = QPointF(viewport_pos) if viewport_pos is not None else QPointF(x, y)
         item.add_point(x, y, self._effective_pressure(pressure))
         self._current = item
+        if self._pen_settings.ajuste_formas:
+            self._hold_timer.start()
 
-    def extend_stroke(self, scene_pos: QPointF, pressure: float) -> None:
+    def extend_stroke(
+        self,
+        scene_pos: QPointF,
+        pressure: float,
+        viewport_pos: QPointF | None = None,
+    ) -> None:
         item = self._current
         if item is None:
             return
+
+        # Modo Shape Snap ativo: arraste redimensiona/rotaciona ou move a extremidade da reta
+        if self._snapped_shape is not None:
+            updated = self._snapped_shape.with_drag((scene_pos.x(), scene_pos.y()), self._snap_grab_pos)
+            item.rebuild_from_points(updated.to_points())
+            self._last_scene_pos = QPointF(scene_pos)
+            bottom = item.boundingRect().bottom()
+            if bottom + SCENE_EXTRA_BELOW / 2 > self._content_bottom:
+                self._content_bottom = max(self._content_bottom, bottom)
+                self._update_scene_rect()
+            return
+
         raw_x, raw_y = scene_pos.x(), scene_pos.y()
+        self._last_scene_pos = QPointF(raw_x, raw_y)
+
+        # Reinicia o QTimer de 450ms se a ponta se mover além do limiar de tremor (~3px)
+        if self._pen_settings.ajuste_formas:
+            ref_pos = viewport_pos if viewport_pos is not None else scene_pos
+            if self._hold_anchor_vp is None or (
+                math.hypot(ref_pos.x() - self._hold_anchor_vp.x(), ref_pos.y() - self._hold_anchor_vp.y())
+                > DRAW_HOLD_TOLERANCE_PX
+            ):
+                self._hold_anchor_vp = QPointF(ref_pos)
+                self._hold_timer.start()
+
         if self._ema_pos is not None:
             x, y = ema_step(
                 self._ema_pos[0],
@@ -467,11 +622,20 @@ class DrawingCanvas(QGraphicsView):
             self._update_scene_rect()
 
     def end_stroke(self) -> Stroke | None:
+        self._hold_timer.stop()
+        was_snapped = self._snapped_shape is not None
+        self._snapped_shape = None
+        self._snap_grab_pos = None
+        self._hold_anchor_vp = None
+        self._last_scene_pos = None
+        if was_snapped:
+            self._apply_cursor()
+
         item, self._current = self._current, None
         self._ema_pos = None
         if item is None:
             return None
-        if len(item.stroke.points) >= 3:
+        if not was_snapped and len(item.stroke.points) >= 3:
             if self._pen_settings.suavizacao > 0:
                 smoothed = smooth_stroke_points(
                     item.stroke.points,
@@ -545,7 +709,7 @@ class DrawingCanvas(QGraphicsView):
             self._last_erase_pos = None
             self.erase_at(scene_pos)
         else:
-            self.begin_stroke(self._clamp_to_page(scene_pos), pressure)
+            self.begin_stroke(self._clamp_to_page(scene_pos), pressure, viewport_pos=pos)
 
     def _continue_interaction(self, pos: QPointF, pressure: float) -> None:
         if self._panning:
@@ -553,7 +717,7 @@ class DrawingCanvas(QGraphicsView):
         elif self._erasing:
             self.erase_at(self._to_scene(pos))
         elif self._current is not None:
-            self.extend_stroke(self._clamp_to_page(self._to_scene(pos)), pressure)
+            self.extend_stroke(self._clamp_to_page(self._to_scene(pos)), pressure, viewport_pos=pos)
 
     def _end_interaction(self) -> None:
         if self._panning:
