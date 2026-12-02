@@ -11,8 +11,8 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
-from PySide6.QtGui import QPointingDevice, QTabletEvent
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QSettings, Qt, QUrl
+from PySide6.QtGui import QColor, QImage, QPointingDevice, QTabletEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -21,7 +21,9 @@ from mdnotes.drawing_canvas import (
     DRAW_HOLD_DELAY_MS,
     TOOL_ERASER,
     TOOL_PEN,
+    TOOL_SELECT,
     Z_HIGHLIGHTER,
+    Z_IMAGE,
     Z_PEN,
     DrawingCanvas,
     StrokeItem,
@@ -31,6 +33,7 @@ from mdnotes.shape_recognition import EllipseShape, LineShape, PolygonShape, is_
 from mdnotes.sidebar import PATH_ROLE, Sidebar
 from mdnotes.drawing_model import (
     DrawingFormatError,
+    DrawingImage,
     PenSettings,
     Stroke,
     apply_pressure_curve,
@@ -179,6 +182,34 @@ class DrawingModelAndStorageTests(unittest.TestCase):
 
         self.assertLess(_tremor(med), _tremor(noisy))
         self.assertLess(_tremor(strong), _tremor(med))
+
+    def test_drawing_image_roundtrip_asset_migration_and_orphan_clean(self) -> None:
+        img = DrawingImage("img1", "assets/img-teste.png", 42.5, 80.0, 320.0, 180.0)
+        text = dumps_document([], "dots", images=[img])
+        doc = loads_document(text)
+        self.assertEqual(len(doc.images), 1)
+        self.assertEqual(doc.images[0], img)
+
+        # Salvar imagem em assets/ e referenciar num .taedraw
+        drawing_path = storage.create_drawing(self.root, "ComImagem")
+        rel = storage.save_image_bytes(self.root, b"\x89PNG\r\n\x1a\nfake", ext="png")
+        orphan_rel = storage.save_image_bytes(self.root, b"\x89PNG\r\n\x1a\norphan", ext="png")
+        storage.write_note(
+            drawing_path,
+            dumps_document([], "dots", images=[DrawingImage("i1", rel, 10.0, 20.0, 200.0, 100.0)]),
+        )
+
+        # Limpeza de imagens órfãs preserva a usada pelo .taedraw e remove apenas a órfã
+        removed = storage.clean_orphan_assets(self.root)
+        self.assertEqual([p.name for p in removed], [Path(orphan_rel).name])
+        self.assertTrue((self.root / rel).is_file())
+
+        # Mover o .taedraw para subpasta migra a imagem de assets/ junto
+        sub = storage.create_subfolder(self.root, "PastaDestino")
+        moved = storage.move_item(drawing_path, sub)
+        self.assertEqual(moved.parent, sub)
+        self.assertTrue((sub / rel).is_file())
+        self.assertFalse((self.root / rel).exists())
 
 
 class SidebarDrawingTests(unittest.TestCase):
@@ -932,6 +963,137 @@ class DrawingViewTests(unittest.TestCase):
                 c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), 0.7))
         c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, zig[-1][0], zig[-1][1], 0.0))
         self.assertEqual(c.stroke_count, 3)
+
+    def test_paste_image_from_clipboard_move_resize_undo_and_reload(self) -> None:
+        v = self.view
+        c = v.canvas
+        path = storage.create_drawing(self.root, "ComImagem")
+        v.load_file(path)
+
+        # Cola uma QImage da área de transferência (como print de tela)
+        qimg = QImage(320, 180, QImage.Format.Format_ARGB32)
+        qimg.fill(QColor("#3f6f9f"))
+        clipboard = QApplication.clipboard()
+        clipboard.setImage(qimg)
+        try:
+            self.assertTrue(v.paste_from_clipboard())
+        finally:
+            clipboard.clear()
+
+        self.assertEqual(c.image_count, 1)
+        img = c.images()[0]
+        self.assertTrue(img.src.startswith("assets/"))
+        self.assertTrue((self.root / img.src).is_file())
+        self.assertEqual(c.selected_image_id, img.id)
+
+        # Camada da imagem fica atrás do marca-texto e da caneta
+        img_item = c._image_items[img.id]
+        self.assertEqual(img_item.zValue(), Z_IMAGE)
+        self.assertLess(Z_IMAGE, Z_HIGHLIGHTER)
+        self.assertLess(Z_HIGHLIGHTER, Z_PEN)
+
+        # Arrasta a imagem pelo centro para movê-la e verifica undo/redo
+        orig_x, orig_y, orig_w, orig_h = img.x, img.y, img.width, img.height
+        c._last_tablet_ts = 0.0
+        center_vp = c.mapFromScene(QPointF(orig_x + orig_w / 2.0, orig_y + orig_h / 2.0))
+        moved_vp = QPoint(center_vp.x() + 50, center_vp.y() + 40)
+        QTest.mousePress(c.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center_vp)
+        QTest.mouseMove(c.viewport(), moved_vp)
+        QTest.mouseRelease(c.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, moved_vp)
+        self._app.processEvents()
+
+        moved = c.images()[0]
+        moved_x, moved_y = moved.x, moved.y
+        self.assertGreater(moved_x, orig_x + 20.0)
+        self.assertGreater(moved_y, orig_y + 15.0)
+        v.undo()
+        self.assertAlmostEqual(c.images()[0].x, orig_x, delta=1.0)
+        self.assertAlmostEqual(c.images()[0].y, orig_y, delta=1.0)
+        v.redo()
+        self.assertAlmostEqual(c.images()[0].x, moved_x, delta=1.0)
+        self.assertAlmostEqual(c.images()[0].y, moved_y, delta=1.0)
+
+        # Redimensiona pela alça inferior direita preservando a proporção (320:180)
+        cur = c.images()[0]
+        pre_x, pre_y, pre_w, pre_h = cur.x, cur.y, cur.width, cur.height
+        br_vp = c.mapFromScene(QPointF(pre_x + pre_w, pre_y + pre_h))
+        bigger_vp = QPoint(br_vp.x() + 80, br_vp.y() + 45)
+        QTest.mousePress(c.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, br_vp)
+        QTest.mouseMove(c.viewport(), bigger_vp)
+        QTest.mouseRelease(c.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, bigger_vp)
+        self._app.processEvents()
+
+        resized = c.images()[0]
+        res_x, res_y, res_w, res_h = resized.x, resized.y, resized.width, resized.height
+        self.assertGreater(res_w, pre_w + 30.0)
+        self.assertAlmostEqual(res_w / res_h, 320.0 / 180.0, delta=0.05)
+        v.undo()
+        self.assertAlmostEqual(c.images()[0].width, pre_w, delta=1.0)
+        v.redo()
+        self.assertAlmostEqual(c.images()[0].width, res_w, delta=1.0)
+
+        # Borracha de traço passando por cima da imagem não apaga a imagem
+        v.eraser_btn.click()
+        self.assertIsNone(c.selected_image_id)
+        mid_vp = c.mapFromScene(QPointF(res_x + res_w / 2.0, res_y + res_h / 2.0))
+        QTest.mousePress(c.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, mid_vp)
+        QTest.mouseMove(c.viewport(), QPoint(mid_vp.x() + 30, mid_vp.y() + 20))
+        QTest.mouseRelease(c.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(mid_vp.x() + 30, mid_vp.y() + 20))
+        self.assertEqual(c.image_count, 1)
+
+        # Persiste no .taedraw e recarrega em uma nova DrawingView com pixmap válido
+        self.assertTrue(v.flush())
+        v2 = DrawingView(use_opengl=False, settings=self.settings)
+        try:
+            v2.load_file(path)
+            self.assertEqual(v2.canvas.image_count, 1)
+            reloaded = v2.canvas.images()[0]
+            self.assertEqual(reloaded.src, img.src)
+            self.assertAlmostEqual(reloaded.x, res_x, delta=0.5)
+            self.assertAlmostEqual(reloaded.width, res_w, delta=0.5)
+            self.assertFalse(v2.canvas._image_items[reloaded.id]._pixmap.isNull())
+        finally:
+            v2.close()
+            v2.deleteLater()
+            self._app.processEvents()
+
+        # Ferramenta Selecionar + tecla Delete remove a imagem e Ctrl+Z restaura
+        v.select_btn.click()
+        self.assertEqual(c.tool, TOOL_SELECT)
+        QTest.mouseClick(c.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, mid_vp)
+        self.assertEqual(c.selected_image_id, img.id)
+        QTest.keyClick(c, Qt.Key.Key_Delete)
+        self.assertEqual(c.image_count, 0)
+        v.undo()
+        self.assertEqual(c.image_count, 1)
+
+    def test_paste_image_file_url_from_clipboard(self) -> None:
+        v = self.view
+        path = storage.create_drawing(self.root, "ColarArquivo")
+        v.load_file(path)
+
+        ext_dir = self.root / "_externo"
+        ext_dir.mkdir()
+        ext_png = ext_dir / "diagrama.png"
+        qimg = QImage(200, 120, QImage.Format.Format_ARGB32)
+        qimg.fill(QColor("#528562"))
+        self.assertTrue(qimg.save(str(ext_png), "PNG"))
+
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(ext_png))])
+        clipboard = QApplication.clipboard()
+        clipboard.setMimeData(mime)
+        try:
+            self.assertTrue(v.paste_from_clipboard())
+        finally:
+            clipboard.clear()
+
+        self.assertEqual(v.canvas.image_count, 1)
+        img = v.canvas.images()[0]
+        self.assertTrue(img.src.startswith("assets/"))
+        self.assertTrue((self.root / img.src).is_file())
+        self.assertAlmostEqual(img.width, 200.0, delta=1.0)
+        self.assertAlmostEqual(img.height, 120.0, delta=1.0)
 
 
 class ShapeRecognitionTests(unittest.TestCase):
