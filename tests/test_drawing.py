@@ -17,9 +17,17 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
-from mdnotes.drawing_canvas import DRAW_HOLD_DELAY_MS, TOOL_ERASER, TOOL_PEN, DrawingCanvas, StrokeItem
+from mdnotes.drawing_canvas import (
+    DRAW_HOLD_DELAY_MS,
+    TOOL_ERASER,
+    TOOL_PEN,
+    Z_HIGHLIGHTER,
+    Z_PEN,
+    DrawingCanvas,
+    StrokeItem,
+)
 from mdnotes.drawing_view import PEN_SETTINGS_KEY, DrawingView
-from mdnotes.shape_recognition import EllipseShape, LineShape, PolygonShape, recognize_shape
+from mdnotes.shape_recognition import EllipseShape, LineShape, PolygonShape, is_scribble_erase, recognize_shape
 from mdnotes.sidebar import PATH_ROLE, Sidebar
 from mdnotes.drawing_model import (
     DrawingFormatError,
@@ -205,13 +213,16 @@ class SidebarDrawingTests(unittest.TestCase):
             gc.collect()
 
 
-def _tablet_event(kind, x: float, y: float, pressure: float) -> QTabletEvent:
+def _tablet_event(kind, x: float, y: float, pressure: float, button=None) -> QTabletEvent:
     pressed = kind != QEvent.Type.TabletRelease
-    button = Qt.MouseButton.LeftButton if pressed else Qt.MouseButton.NoButton
+    if button is None:
+        btn = Qt.MouseButton.LeftButton if pressed else Qt.MouseButton.NoButton
+    else:
+        btn = button if pressed else Qt.MouseButton.NoButton
     pos = QPointF(x, y)
     return QTabletEvent(
         kind, QPointingDevice.primaryPointingDevice(), pos, pos, pressure,
-        0.0, 0.0, 0.0, 0.0, 0.0, Qt.KeyboardModifier.NoModifier, button, button,
+        0.0, 0.0, 0.0, 0.0, 0.0, Qt.KeyboardModifier.NoModifier, btn, btn,
     )
 
 
@@ -451,6 +462,79 @@ class DrawingCanvasTests(unittest.TestCase):
         self.assertFalse(c.is_shape_snapped)
         self.assertEqual(len(snapped), 1)
         c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 288, 420, 0.0))
+
+    def test_highlighter_zvalue_below_pen_on_draw_and_load(self) -> None:
+        c = self.canvas
+        c.set_pen(3.4, False)
+        self._draw_with_pen(120, 140, n=6)
+        pen_stroke = self.added[-1]
+
+        # Marca-texto desenhado DEPOIS da caneta ainda deve ficar em camada inferior
+        c.set_pen(16.0, True)
+        self._draw_with_pen(120, 140, n=6)
+        hl_stroke = self.added[-1]
+
+        self.assertEqual(c._items[hl_stroke.id].zValue(), Z_HIGHLIGHTER)
+        self.assertEqual(c._items[pen_stroke.id].zValue(), Z_PEN)
+        self.assertLess(c._items[hl_stroke.id].zValue(), c._items[pen_stroke.id].zValue())
+
+        # Recarregar de .taedraw preserva exatamente a ordenação zValue
+        doc = loads_document(dumps_document([pen_stroke, hl_stroke]))
+        c.load(doc.strokes, doc.background)
+        self.assertEqual(c._items[hl_stroke.id].zValue(), Z_HIGHLIGHTER)
+        self.assertEqual(c._items[pen_stroke.id].zValue(), Z_PEN)
+
+    def test_tablet_side_button_temporary_eraser(self) -> None:
+        c = self.canvas
+        self._draw_with_pen(100, 160, n=10)
+        self._draw_with_pen(100, 320, n=10)
+        self.assertEqual(c.stroke_count, 2)
+        self.assertEqual(c.tool, TOOL_PEN)
+
+        # Botão lateral (RightButton) apaga temporariamente sem mudar self.tool
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 160, 178, 0.5, button=Qt.MouseButton.RightButton))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 170, 180, 0.5, button=Qt.MouseButton.RightButton))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 170, 180, 0.0, button=Qt.MouseButton.RightButton))
+        self.assertEqual(c.stroke_count, 1)
+        self.assertEqual(len(self.erased), 1)
+        self.assertEqual(c.tool, TOOL_PEN)
+
+        # Botão lateral (MiddleButton) também funciona como borracha temporária
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 160, 338, 0.5, button=Qt.MouseButton.MiddleButton))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 160, 338, 0.0, button=Qt.MouseButton.MiddleButton))
+        self.assertEqual(c.stroke_count, 0)
+        self.assertEqual(c.tool, TOOL_PEN)
+
+        # Ao soltar o botão lateral, o próximo traço normal volta a desenhar com a caneta
+        self._draw_with_pen(100, 200, n=6)
+        self.assertEqual(c.stroke_count, 1)
+
+    def test_scribble_to_erase_removes_pen_and_highlighter_atomically(self) -> None:
+        c = self.canvas
+        c.set_pen_settings(PenSettings(espessura=3.4, sensibilidade_pressao=75, curva_gamma=0, suavizacao=0, riscar_apagar=True))
+        # Desenha um traço de caneta e um de marca-texto na mesma área
+        c.set_pen(3.4, False)
+        self._draw_with_pen(150, 200, n=8)
+        c.set_pen(16.0, True)
+        self._draw_with_pen(150, 212, n=8)
+        c.set_pen(3.4, False)
+        self.assertEqual(c.stroke_count, 2)
+        added_before = len(self.added)
+
+        # Faz um zigue-zague rápido sobre ambos os traços
+        zig = [(145, 195), (245, 200), (150, 212), (242, 216), (148, 228), (240, 232)]
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, zig[0][0], zig[0][1], 0.7))
+        for a, b in zip(zig, zig[1:]):
+            for s in range(1, 5):
+                t = s / 4.0
+                c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), 0.7))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, zig[-1][0], zig[-1][1], 0.0))
+
+        # Os dois traços devem ter sido apagados em um único evento e o rabisco não deve ter sido salvo
+        self.assertEqual(c.stroke_count, 0)
+        self.assertEqual(len(self.added), added_before)
+        self.assertEqual(len(self.erased), 1)
+        self.assertEqual(len(self.erased[0]), 2)
 
 
 class DrawingViewTests(unittest.TestCase):
@@ -783,6 +867,72 @@ class DrawingViewTests(unittest.TestCase):
         v.redo()
         self.assertEqual(c.stroke_count, 1)
 
+    def test_scribble_erase_toggle_undo_and_autosave(self) -> None:
+        v = self.view
+        pop = v.pen_popover
+        path = storage.create_drawing(self.root, "RabiscoApagar")
+        v.load_file(path)
+
+        # Desenha dois traços (caneta + marca-texto) e salva
+        v.width_btns["medium"].click()
+        self._draw(180)
+        v.width_btns["highlighter"].click()
+        self._draw(190)
+        v.width_btns["medium"].click()
+        self.assertTrue(v.flush())
+        self.assertFalse(v.is_dirty)
+        self.assertEqual(v.canvas.stroke_count, 2)
+
+        # Rabisca em zigue-zague sobre os dois traços -> apaga ambos e dispara auto-save
+        c = v.canvas
+        c._last_tablet_ts = 0.0
+        zig = [(105, 175), (205, 185), (110, 198), (200, 206), (112, 218), (202, 224)]
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, zig[0][0], zig[0][1], 0.7))
+        for a, b in zip(zig, zig[1:]):
+            for s in range(1, 5):
+                t = s / 4.0
+                c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), 0.7))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, zig[-1][0], zig[-1][1], 0.0))
+
+        self.assertEqual(c.stroke_count, 0)
+        self.assertTrue(v.is_dirty)
+        QTest.qWait(120)  # auto-save com debounce de 20 ms
+        self.assertFalse(v.is_dirty)
+        self.assertEqual(len(loads_document(storage.read_note(path)).strokes), 0)
+
+        # Um único Ctrl+Z (undo) restaura todos os traços apagados de uma vez
+        v.undo()
+        self.assertEqual(c.stroke_count, 2)
+        v.redo()
+        self.assertEqual(c.stroke_count, 0)
+        v.undo()
+        self.assertEqual(c.stroke_count, 2)
+
+        # Desativar o toggle "Riscar para apagar" persiste e impede apagamento por rabisco
+        self.assertTrue(pop.scribble_erase_toggle.isChecked())
+        pop.scribble_erase_toggle.click()
+        self.assertFalse(pop.scribble_erase_toggle.isChecked())
+        self.assertFalse(c.pen_settings.riscar_apagar)
+
+        v_reloaded = DrawingView(use_opengl=False, settings=self.settings)
+        try:
+            self.assertFalse(v_reloaded.canvas.pen_settings.riscar_apagar)
+            self.assertFalse(v_reloaded.pen_popover.scribble_erase_toggle.isChecked())
+        finally:
+            v_reloaded.close()
+            v_reloaded.deleteLater()
+            self._app.processEvents()
+
+        # Com toggle desligado, o mesmo zigue-zague vira um traço normal sem apagar os anteriores
+        c._last_tablet_ts = 0.0
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, zig[0][0], zig[0][1], 0.7))
+        for a, b in zip(zig, zig[1:]):
+            for s in range(1, 5):
+                t = s / 4.0
+                c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), 0.7))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, zig[-1][0], zig[-1][1], 0.0))
+        self.assertEqual(c.stroke_count, 3)
+
 
 class ShapeRecognitionTests(unittest.TestCase):
     @staticmethod
@@ -868,6 +1018,33 @@ class ShapeRecognitionTests(unittest.TestCase):
             for i in range(60)
         ]
         self.assertIsNone(recognize_shape(fig8))
+
+    def test_scribble_erase_detector(self) -> None:
+        def _interp(verts: list[tuple[float, float]], steps: int = 4) -> list[tuple[float, float, float]]:
+            pts: list[tuple[float, float, float]] = []
+            for a, b in zip(verts, verts[1:]):
+                for s in range(steps):
+                    t = s / steps
+                    pts.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), 0.7))
+            pts.append((verts[-1][0], verts[-1][1], 0.7))
+            return pts
+
+        h_zig = _interp([(100, 100), (190, 102), (105, 110), (188, 114), (102, 122)])
+        x_scribble = _interp([(100, 100), (180, 120), (105, 108), (185, 100), (102, 125)])
+        self.assertTrue(is_scribble_erase(h_zig, duration_s=0.4))
+        self.assertTrue(is_scribble_erase(x_scribble, duration_s=0.5))
+        # Gesto lento demais não dispara
+        self.assertFalse(is_scribble_erase(h_zig, duration_s=4.5))
+
+        # Letras comuns e formas geométricas não são confundidas com rabisco de apagar
+        letter_m = _interp([(100, 130), (104, 100), (120, 126), (136, 100), (140, 130)])
+        letter_w = _interp([(100, 100), (110, 130), (120, 105), (130, 130), (140, 100)])
+        letter_z = _interp([(100, 100), (140, 100), (100, 135), (140, 135)])
+        square = _interp([(100, 100), (200, 100), (200, 200), (100, 200), (100, 100)])
+        self.assertFalse(is_scribble_erase(letter_m, duration_s=0.4))
+        self.assertFalse(is_scribble_erase(letter_w, duration_s=0.4))
+        self.assertFalse(is_scribble_erase(letter_z, duration_s=0.4))
+        self.assertFalse(is_scribble_erase(square, duration_s=0.4))
 
 
 if __name__ == "__main__":
