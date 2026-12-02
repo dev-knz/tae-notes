@@ -36,10 +36,14 @@ from .drawing_model import (
     DEFAULT_COLOR,
     HIGHLIGHTER_ALPHA,
     PAGE_WIDTH,
-    WIDTH_MEDIUM,
+    PenSettings,
     Stroke,
+    apply_pressure_curve,
+    ema_step,
     new_stroke_id,
     resolve_color,
+    segment_width_for_pressure,
+    smooth_stroke_points,
 )
 from .theme import DARK, Palette
 
@@ -70,9 +74,7 @@ class StrokeItem(QGraphicsPathItem):
         self._shape_cache: QPainterPath | None = None
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption, True)
-        pts = stroke.points
-        for i, (x, y, _p) in enumerate(pts):
-            self._extend_geometry(x, y, first=(i == 0))
+        self._rebuild_path()
 
     # -- geometria ------------------------------------------------------ #
 
@@ -84,6 +86,47 @@ class StrokeItem(QGraphicsPathItem):
             self._poly.lineTo(x, y)
             self._bounds = self._bounds.united(QRectF(x - _EPS, y - _EPS, 2 * _EPS, 2 * _EPS))
         self._shape_cache = None
+
+    def _rebuild_path(self) -> None:
+        """Reconstrói o QPainterPath (com curvas quadráticas suaves) e o retângulo delimitador."""
+        pts = self.stroke.points
+        path = QPainterPath()
+        if not pts:
+            self._poly = path
+            self._bounds = QRectF()
+            self._shape_cache = None
+            return
+
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        self._bounds = QRectF(
+            min_x - _EPS,
+            min_y - _EPS,
+            max(max_x - min_x, 0.0) + 2 * _EPS,
+            max(max_y - min_y, 0.0) + 2 * _EPS,
+        )
+
+        path.moveTo(pts[0][0], pts[0][1])
+        if len(pts) == 2:
+            path.lineTo(pts[1][0], pts[1][1])
+        elif len(pts) >= 3:
+            for i in range(1, len(pts) - 1):
+                cx, cy, _ = pts[i]
+                nx, ny, _ = pts[i + 1]
+                path.quadTo(cx, cy, 0.5 * (cx + nx), 0.5 * (cy + ny))
+            path.lineTo(pts[-1][0], pts[-1][1])
+
+        self._poly = path
+        self._shape_cache = None
+
+    def rebuild_from_points(self, points: list[tuple[float, float, float]]) -> None:
+        """Substitui os pontos do traço (ex.: após suavização Chaikin) e consolida o QPainterPath."""
+        self.prepareGeometryChange()
+        self.stroke.points = list(points)
+        self._rebuild_path()
+        self.update()
 
     def _pad(self) -> float:
         return self.stroke.width / 2.0 + 2.0
@@ -132,9 +175,7 @@ class StrokeItem(QGraphicsPathItem):
     # -- renderização --------------------------------------------------- #
 
     def segment_width(self, pressure: float) -> float:
-        if self.stroke.highlighter:
-            return self.stroke.width
-        return self.stroke.width * (0.3 + 0.7 * (max(0.0, min(1.0, pressure)) ** 0.8))
+        return segment_width_for_pressure(self.stroke.width, pressure, self.stroke.highlighter)
 
     def paint(self, painter: QPainter, option, widget=None) -> None:
         pts = self.stroke.points
@@ -179,6 +220,7 @@ class DrawingCanvas(QGraphicsView):
     strokeAdded = Signal(object)      # Stroke recém-desenhado
     strokesErased = Signal(object)    # list[Stroke] apagados em um gesto de borracha
     zoomChanged = Signal(float)       # fator de escala atual
+    interactionStarted = Signal()     # emitido ao iniciar desenho/apagamento/pan no canvas
 
     def __init__(self, parent=None, use_opengl: bool = True) -> None:
         super().__init__(parent)
@@ -202,7 +244,8 @@ class DrawingCanvas(QGraphicsView):
         # Ferramenta e estilo atuais
         self._tool = TOOL_PEN
         self._color = DEFAULT_COLOR
-        self._width = WIDTH_MEDIUM
+        self._pen_settings = PenSettings()
+        self._width = self._pen_settings.espessura
         self._highlighter = False
         self._background = DEFAULT_BACKGROUND
 
@@ -222,6 +265,7 @@ class DrawingCanvas(QGraphicsView):
         self._mouse_drawing = False
         self._temp_eraser = False
         self._current: StrokeItem | None = None
+        self._ema_pos: tuple[float, float] | None = None
         self._erasing = False
         self._erased: list[Stroke] = []
         self._last_erase_pos: QPointF | None = None
@@ -300,6 +344,22 @@ class DrawingCanvas(QGraphicsView):
     def set_pen(self, width: float, highlighter: bool) -> None:
         self._width = float(width)
         self._highlighter = bool(highlighter)
+        if not self._highlighter:
+            self._pen_settings = PenSettings(
+                espessura=self._width,
+                sensibilidade_pressao=self._pen_settings.sensibilidade_pressao,
+                curva_gamma=self._pen_settings.curva_gamma,
+                suavizacao=self._pen_settings.suavizacao,
+            ).clamped()
+
+    @property
+    def pen_settings(self) -> PenSettings:
+        return self._pen_settings
+
+    def set_pen_settings(self, settings: PenSettings) -> None:
+        self._pen_settings = settings.clamped()
+        if not self._highlighter:
+            self._width = self._pen_settings.espessura
 
     @property
     def background(self) -> str:
@@ -346,6 +406,7 @@ class DrawingCanvas(QGraphicsView):
 
     def clear_strokes(self) -> None:
         self._current = None
+        self._ema_pos = None
         self._scene.clear()
         self._items.clear()
         self._content_bottom = 0.0
@@ -362,30 +423,64 @@ class DrawingCanvas(QGraphicsView):
     # Desenho e borracha                                                 #
     # ------------------------------------------------------------------ #
 
+    def _effective_pressure(self, raw_pressure: float) -> float:
+        if self._highlighter:
+            return 1.0
+        return apply_pressure_curve(
+            raw_pressure,
+            self._pen_settings.sensibilidade_pressao,
+            self._pen_settings.curva_gamma,
+        )
+
     def begin_stroke(self, scene_pos: QPointF, pressure: float) -> None:
         stroke = Stroke(new_stroke_id(), self._color, self._width, self._highlighter, [])
         item = StrokeItem(stroke, self._dark)
         self._scene.addItem(item)
-        item.add_point(scene_pos.x(), scene_pos.y(), pressure)
+        x, y = scene_pos.x(), scene_pos.y()
+        self._ema_pos = (x, y)
+        item.add_point(x, y, self._effective_pressure(pressure))
         self._current = item
 
     def extend_stroke(self, scene_pos: QPointF, pressure: float) -> None:
         item = self._current
         if item is None:
             return
-        x, y = scene_pos.x(), scene_pos.y()
+        raw_x, raw_y = scene_pos.x(), scene_pos.y()
+        if self._ema_pos is not None:
+            x, y = ema_step(
+                self._ema_pos[0],
+                self._ema_pos[1],
+                raw_x,
+                raw_y,
+                self._pen_settings.suavizacao,
+            )
+        else:
+            x, y = raw_x, raw_y
+        self._ema_pos = (x, y)
+
         lx, ly, _ = item.stroke.points[-1]
         if (x - lx) ** 2 + (y - ly) ** 2 < MIN_POINT_DISTANCE ** 2:
             return
-        item.add_point(x, y, pressure)
+        item.add_point(x, y, self._effective_pressure(pressure))
         if y + SCENE_EXTRA_BELOW / 2 > self._content_bottom:
             self._content_bottom = max(self._content_bottom, y)
             self._update_scene_rect()
 
     def end_stroke(self) -> Stroke | None:
         item, self._current = self._current, None
+        self._ema_pos = None
         if item is None:
             return None
+        if len(item.stroke.points) >= 3:
+            if self._pen_settings.suavizacao > 0:
+                smoothed = smooth_stroke_points(
+                    item.stroke.points,
+                    self._pen_settings.suavizacao,
+                    min_distance=MIN_POINT_DISTANCE,
+                )
+                item.rebuild_from_points(smoothed)
+            else:
+                item.rebuild_from_points(item.stroke.points)
         self._items[item.stroke.id] = item
         self._content_bottom = max(self._content_bottom, item.boundingRect().bottom())
         self._update_scene_rect()
@@ -439,6 +534,7 @@ class DrawingCanvas(QGraphicsView):
         self._apply_cursor()
 
     def _begin_interaction(self, pos: QPointF, pressure: float) -> None:
+        self.interactionStarted.emit()
         if self._space_down:
             self._begin_pan(pos)
             return
