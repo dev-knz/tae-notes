@@ -550,6 +550,22 @@ QToolButton#DrawToolBtn:checked {{
 QToolButton#DrawToolBtn:disabled {{
     background: transparent;
 }}
+QToolButton#DrawZoomBtn {{
+    background: transparent;
+    color: {p.muted};
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 4px 7px;
+    font-size: 11.5px;
+    font-weight: 600;
+}}
+QToolButton#DrawZoomBtn:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+}}
+QToolButton#DrawZoomBtn:pressed {{
+    background: {p.selected};
+}}
 
 /* ---------- Barras de rolagem finas ---------- */
 QScrollBar:vertical {{

@@ -379,6 +379,28 @@ class DrawingViewTests(unittest.TestCase):
         self.assertTrue(tb.isVisible())
         self.assertLess(abs((tb.x() + tb.width() // 2) - v.width() // 2), 3)
         self.assertIn("QFrame#DrawToolbar", theme.stylesheet(theme.palette(theme.DARK)))
+        self.assertIn("QToolButton#DrawZoomBtn", theme.stylesheet(theme.palette(theme.DARK)))
+
+    def test_zoom_anchor_and_reset_view_button(self) -> None:
+        v = self.view
+        c = v.canvas
+        c.reset_view()
+        self.assertEqual(v.reset_zoom_btn.text(), "100%")
+
+        # Zoom ancorado sob o cursor mantém o mesmo ponto da página sob o cursor
+        anchor = QPointF(420.0, 260.0)
+        scene_before = c._to_scene(anchor)
+        c.zoom_by(2.0, anchor_pos=anchor)
+        scene_after = c._to_scene(anchor)
+        self.assertAlmostEqual(scene_before.x(), scene_after.x(), delta=3.0)
+        self.assertAlmostEqual(scene_before.y(), scene_after.y(), delta=3.0)
+        self.assertEqual(v.reset_zoom_btn.text(), "200%")
+
+        # Clicar no botão de reset restaura 100% e centraliza a página na horizontal
+        v.reset_zoom_btn.click()
+        self.assertEqual(v.reset_zoom_btn.text(), "100%")
+        vp_center = QPointF(c.viewport().width() / 2.0, c.viewport().height() / 2.0)
+        self.assertAlmostEqual(c._to_scene(vp_center).x(), 500.0, delta=6.0)
 
 
 if __name__ == "__main__":

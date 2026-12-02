@@ -120,6 +120,7 @@ class DrawingView(QWidget):
 
         self.canvas.strokeAdded.connect(self._on_stroke_added)
         self.canvas.strokesErased.connect(self._on_strokes_erased)
+        self.canvas.zoomChanged.connect(self._update_zoom_label)
         self._undo.indexChanged.connect(self._on_stack_changed)
 
         layout = QVBoxLayout(self)
@@ -193,17 +194,30 @@ class DrawingView(QWidget):
             row.addWidget(btn)
         row.addWidget(self._separator())
 
-        # Desfazer / refazer / fundo
+        # Desfazer / refazer / fundo / resetar visualização
         self.undo_btn = self._tool_button("Desfazer  (Ctrl+Z)", checkable=False)
         self.undo_btn.clicked.connect(self.undo)
         self.redo_btn = self._tool_button("Refazer  (Ctrl+Y)", checkable=False)
         self.redo_btn.clicked.connect(self.redo)
         self.bg_btn = self._tool_button("Alternar fundo (liso / pontilhado / pautado)", checkable=False)
         self.bg_btn.clicked.connect(self.cycle_background)
+
+        self.reset_zoom_btn = QToolButton(self._toolbar)
+        self.reset_zoom_btn.setObjectName("DrawZoomBtn")
+        self.reset_zoom_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.reset_zoom_btn.setIconSize(QSize(13, 13))
+        self.reset_zoom_btn.setText("100%")
+        self.reset_zoom_btn.setToolTip("Resetar visualização normal da página  (Ctrl+0)")
+        self.reset_zoom_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_zoom_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.reset_zoom_btn.clicked.connect(self.reset_zoom)
+
         for btn in (self.undo_btn, self.redo_btn):
             row.addWidget(btn)
         row.addWidget(self._separator())
         row.addWidget(self.bg_btn)
+        row.addWidget(self._separator())
+        row.addWidget(self.reset_zoom_btn)
 
         self._undo.canUndoChanged.connect(self.undo_btn.setEnabled)
         self._undo.canRedoChanged.connect(self.redo_btn.setEnabled)
@@ -229,9 +243,13 @@ class DrawingView(QWidget):
         self._toolbar.move(x, 12)
         self._toolbar.raise_()
 
+    def _update_zoom_label(self, _scale: float | None = None) -> None:
+        self.reset_zoom_btn.setText(f"{self.canvas.zoom_percent()}%")
+        self._reposition_toolbar()
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._reposition_toolbar()
+        self._update_zoom_label()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -300,7 +318,7 @@ class DrawingView(QWidget):
         self.canvas.zoom_by(factor)
 
     def reset_zoom(self) -> None:
-        self.canvas.reset_view()
+        self.canvas.reset_view(scroll_to_top=False)
 
     # ------------------------------------------------------------------ #
     # Alterações e estado                                                #
@@ -403,6 +421,7 @@ class DrawingView(QWidget):
         self.undo_btn.setIcon(icons.icon("undo", strong))
         self.redo_btn.setIcon(icons.icon("redo", strong))
         self.bg_btn.setIcon(icons.icon("grid", strong))
+        self.reset_zoom_btn.setIcon(icons.icon("rotate_ccw", p.muted))
         for token, btn in self.color_btns.items():
             btn.setIcon(_swatch_icon(resolve_color(token, dark)))
         self.width_btns["thin"].setIcon(_width_icon(strong, 1.4, False))

@@ -52,7 +52,7 @@ MIN_POINT_DISTANCE = 0.35        # em unidades de cena: descarta pontos redundan
 ERASER_RADIUS_PX = 7.0           # raio da borracha em pixels de tela
 TABLET_MOUSE_GUARD_S = 0.15      # ignora mouse "fantasma" logo após eventos de caneta
 PATTERN_SPACING = 32.0
-SCENE_MARGIN_X = 300.0
+SCENE_MARGIN_X = 80.0
 SCENE_MIN_HEIGHT = 2400.0
 SCENE_EXTRA_BELOW = 1600.0
 _EPS = 0.01  # QRectF nulo (largura/altura 0) é ignorado por united(); usa-se tamanho mínimo
@@ -178,6 +178,7 @@ class DrawingCanvas(QGraphicsView):
 
     strokeAdded = Signal(object)      # Stroke recém-desenhado
     strokesErased = Signal(object)    # list[Stroke] apagados em um gesto de borracha
+    zoomChanged = Signal(float)       # fator de escala atual
 
     def __init__(self, parent=None, use_opengl: bool = True) -> None:
         super().__init__(parent)
@@ -188,7 +189,7 @@ class DrawingCanvas(QGraphicsView):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -528,7 +529,8 @@ class DrawingCanvas(QGraphicsView):
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             dy = event.angleDelta().y()
             if dy:
-                self.zoom_by(1.0015 ** dy)
+                clamped_dy = max(-240, min(240, dy))
+                self.zoom_by(1.0012 ** clamped_dy, anchor_pos=event.position())
             event.accept()
             return
         super().wheelEvent(event)
@@ -566,22 +568,55 @@ class DrawingCanvas(QGraphicsView):
     # Zoom / navegação                                                   #
     # ------------------------------------------------------------------ #
 
-    def zoom_by(self, factor: float) -> None:
+    def fit_scale(self) -> float:
+        available = max(200.0, self.viewport().width() - 48.0)
+        return min(max(available / PAGE_WIDTH, MIN_SCALE), 1.6)
+
+    def zoom_percent(self) -> int:
+        base = self.fit_scale()
+        return max(1, round((self.scale_factor / max(base, 1e-6)) * 100))
+
+    def zoom_by(self, factor: float, anchor_pos: QPointF | None = None) -> None:
         current = self.scale_factor
         target = min(max(current * factor, MIN_SCALE), MAX_SCALE)
         if abs(target - current) < 1e-9:
             return
+        if anchor_pos is None:
+            anchor = QPointF(self.viewport().width() / 2.0, self.viewport().height() / 2.0)
+        else:
+            anchor = QPointF(anchor_pos)
+        before_scene = self._to_scene(anchor)
+
         ratio = target / current
         self.scale(ratio, ratio)
 
-    def reset_view(self) -> None:
-        """Ajusta a página à largura visível e volta ao topo."""
-        available = max(200.0, self.viewport().width() - 48.0)
-        scale = min(max(available / PAGE_WIDTH, MIN_SCALE), 1.6)
-        self.resetTransform()
-        self.scale(scale, scale)
-        self.centerOn(PAGE_WIDTH / 2.0, 0.0)
-        self.verticalScrollBar().setValue(self.verticalScrollBar().minimum())
+        after_vp = self.viewportTransform().map(before_scene)
+        delta = after_vp - anchor
+        hbar, vbar = self.horizontalScrollBar(), self.verticalScrollBar()
+        hbar.setValue(hbar.value() + round(delta.x()))
+        vbar.setValue(vbar.value() + round(delta.y()))
+        self.zoomChanged.emit(self.scale_factor)
+
+    def reset_view(self, scroll_to_top: bool = True) -> None:
+        """Ajusta a página à largura visível, centraliza na horizontal e (opcionalmente) volta ao topo."""
+        scale = self.fit_scale()
+        if scroll_to_top:
+            self.resetTransform()
+            self.scale(scale, scale)
+            self.centerOn(PAGE_WIDTH / 2.0, 0.0)
+            self.verticalScrollBar().setValue(self.verticalScrollBar().minimum())
+        else:
+            vp = self.viewport()
+            cur_y = self._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0)).y()
+            half_view_h = vp.height() / (2.0 * max(scale, 1e-6))
+            max_y = max(self._content_bottom, 0.0) + half_view_h
+            target_y = max(0.0, min(cur_y, max_y))
+            self.resetTransform()
+            self.scale(scale, scale)
+            self.centerOn(PAGE_WIDTH / 2.0, target_y)
+            if target_y <= half_view_h:
+                self.verticalScrollBar().setValue(self.verticalScrollBar().minimum())
+        self.zoomChanged.emit(self.scale_factor)
 
     # ------------------------------------------------------------------ #
     # Fundo (papel + grade pontilhada/pautada)                           #
