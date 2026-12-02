@@ -1,0 +1,624 @@
+"""Canvas vetorial de desenho à mão livre: QGraphicsView com suporte a mesa digitalizadora.
+
+O canvas cuida apenas da entrada (caneta/mouse), renderização, pan/zoom e fundo. Desfazer/refazer,
+barra de ferramentas e persistência ficam em `drawing_view.DrawingView`.
+"""
+
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QKeyEvent,
+    QPainter,
+    QPainterPath,
+    QPainterPathStroker,
+    QPen,
+    QPointingDevice,
+    QPolygonF,
+    QSurfaceFormat,
+    QTabletEvent,
+    QTransform,
+)
+from PySide6.QtWidgets import (
+    QFrame,
+    QGraphicsItem,
+    QGraphicsPathItem,
+    QGraphicsScene,
+    QGraphicsView,
+)
+
+from .drawing_model import (
+    BACKGROUNDS,
+    DEFAULT_BACKGROUND,
+    DEFAULT_COLOR,
+    HIGHLIGHTER_ALPHA,
+    PAGE_WIDTH,
+    WIDTH_MEDIUM,
+    Stroke,
+    new_stroke_id,
+    resolve_color,
+)
+from .theme import DARK, Palette
+
+TOOL_PEN = "pen"
+TOOL_ERASER = "eraser"
+
+MIN_SCALE = 0.25
+MAX_SCALE = 6.0
+MIN_POINT_DISTANCE = 0.35        # em unidades de cena: descarta pontos redundantes
+ERASER_RADIUS_PX = 7.0           # raio da borracha em pixels de tela
+TABLET_MOUSE_GUARD_S = 0.15      # ignora mouse "fantasma" logo após eventos de caneta
+PATTERN_SPACING = 32.0
+SCENE_MARGIN_X = 300.0
+SCENE_MIN_HEIGHT = 2400.0
+SCENE_EXTRA_BELOW = 1600.0
+_EPS = 0.01  # QRectF nulo (largura/altura 0) é ignorado por united(); usa-se tamanho mínimo
+
+
+class StrokeItem(QGraphicsPathItem):
+    """Traço vetorial com largura variável conforme a pressão (ou semitransparente, no marca-texto)."""
+
+    def __init__(self, stroke: Stroke, dark: bool) -> None:
+        super().__init__()
+        self.stroke = stroke
+        self._dark = dark
+        self._poly = QPainterPath()
+        self._bounds = QRectF()
+        self._shape_cache: QPainterPath | None = None
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption, True)
+        pts = stroke.points
+        for i, (x, y, _p) in enumerate(pts):
+            self._extend_geometry(x, y, first=(i == 0))
+
+    # -- geometria ------------------------------------------------------ #
+
+    def _extend_geometry(self, x: float, y: float, first: bool) -> None:
+        if first:
+            self._poly.moveTo(x, y)
+            self._bounds = QRectF(x - _EPS, y - _EPS, 2 * _EPS, 2 * _EPS)
+        else:
+            self._poly.lineTo(x, y)
+            self._bounds = self._bounds.united(QRectF(x - _EPS, y - _EPS, 2 * _EPS, 2 * _EPS))
+        self._shape_cache = None
+
+    def _pad(self) -> float:
+        return self.stroke.width / 2.0 + 2.0
+
+    def add_point(self, x: float, y: float, pressure: float) -> None:
+        pts = self.stroke.points
+        last = pts[-1] if pts else None
+        self.prepareGeometryChange()
+        pts.append((x, y, pressure))
+        self._extend_geometry(x, y, first=last is None)
+        pad = self._pad()
+        if last is None:
+            dirty = QRectF(x - pad, y - pad, 2 * pad, 2 * pad)
+        else:
+            dirty = QRectF(QPointF(last[0], last[1]), QPointF(x, y)).normalized()
+            dirty.adjust(-pad, -pad, pad, pad)
+        self.update(dirty)
+
+    def set_dark(self, dark: bool) -> None:
+        if dark != self._dark:
+            self._dark = dark
+            self.update()
+
+    def boundingRect(self) -> QRectF:
+        if not self.stroke.points:
+            return QRectF()
+        pad = self._pad()
+        return self._bounds.adjusted(-pad, -pad, pad, pad)
+
+    def shape(self) -> QPainterPath:
+        if self._shape_cache is None:
+            radius = max(self.stroke.width, 10.0) / 2.0
+            path = QPainterPath()
+            pts = self.stroke.points
+            if len(pts) == 1:
+                path.addEllipse(QPointF(pts[0][0], pts[0][1]), radius, radius)
+            elif pts:
+                stroker = QPainterPathStroker()
+                stroker.setWidth(radius * 2.0)
+                stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+                stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                path = stroker.createStroke(self._poly)
+            self._shape_cache = path
+        return self._shape_cache
+
+    # -- renderização --------------------------------------------------- #
+
+    def segment_width(self, pressure: float) -> float:
+        if self.stroke.highlighter:
+            return self.stroke.width
+        return self.stroke.width * (0.3 + 0.7 * (max(0.0, min(1.0, pressure)) ** 0.8))
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        pts = self.stroke.points
+        if not pts:
+            return
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        color = QColor(resolve_color(self.stroke.color, self._dark))
+
+        if self.stroke.highlighter:
+            color.setAlphaF(HIGHLIGHTER_ALPHA)
+            cap = Qt.PenCapStyle.RoundCap if len(pts) == 1 else Qt.PenCapStyle.FlatCap
+            painter.setPen(QPen(color, self.stroke.width, Qt.PenStyle.SolidLine, cap, Qt.PenJoinStyle.RoundJoin))
+            if len(pts) == 1:
+                painter.drawPoint(QPointF(pts[0][0], pts[0][1]))
+            else:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(self._poly)
+            return
+
+        pen = QPen(color)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        if len(pts) == 1:
+            pen.setWidthF(self.segment_width(pts[0][2]))
+            painter.setPen(pen)
+            painter.drawPoint(QPointF(pts[0][0], pts[0][1]))
+            return
+
+        pad = self._pad()
+        er = option.exposedRect.adjusted(-pad, -pad, pad, pad)
+        left, right, top, bottom = er.left(), er.right(), er.top(), er.bottom()
+        for (x0, y0, p0), (x1, y1, p1) in zip(pts, pts[1:]):
+            if max(x0, x1) < left or min(x0, x1) > right or max(y0, y1) < top or min(y0, y1) > bottom:
+                continue
+            pen.setWidthF(self.segment_width((p0 + p1) / 2.0))
+            painter.setPen(pen)
+            painter.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+
+
+class DrawingCanvas(QGraphicsView):
+    """Página infinita na vertical, com caneta sensível à pressão, borracha de traço, pan e zoom."""
+
+    strokeAdded = Signal(object)      # Stroke recém-desenhado
+    strokesErased = Signal(object)    # list[Stroke] apagados em um gesto de borracha
+
+    def __init__(self, parent=None, use_opengl: bool = True) -> None:
+        super().__init__(parent)
+        self.setObjectName("DrawCanvas")
+        self._scene = QGraphicsScene(self)
+        self.setScene(self._scene)
+
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+        self.uses_opengl = False
+        if use_opengl:
+            self._install_opengl_viewport()
+
+        # Ferramenta e estilo atuais
+        self._tool = TOOL_PEN
+        self._color = DEFAULT_COLOR
+        self._width = WIDTH_MEDIUM
+        self._highlighter = False
+        self._background = DEFAULT_BACKGROUND
+
+        # Tema
+        self._dark = False
+        self._paper = "#ffffff"
+        self._gutter = "#f6f6f4"
+        self._grid = "#d6d5d0"
+
+        # Conteúdo
+        self._items: dict[str, StrokeItem] = {}
+        self._content_bottom = 0.0
+
+        # Estado de interação
+        self.is_tablet_active = False
+        self._last_tablet_ts = 0.0
+        self._mouse_drawing = False
+        self._temp_eraser = False
+        self._current: StrokeItem | None = None
+        self._erasing = False
+        self._erased: list[Stroke] = []
+        self._last_erase_pos: QPointF | None = None
+        self._panning = False
+        self._pan_last = QPointF()
+        self._pan_by_middle = False
+        self._space_down = False
+
+        self._update_scene_rect()
+        self._apply_cursor()
+
+    # ------------------------------------------------------------------ #
+    # Infra                                                              #
+    # ------------------------------------------------------------------ #
+
+    def _install_opengl_viewport(self) -> None:
+        try:
+            from PySide6.QtOpenGLWidgets import QOpenGLWidget
+
+            gl = QOpenGLWidget()
+            fmt = QSurfaceFormat()
+            fmt.setSamples(4)
+            gl.setFormat(fmt)
+            self.setViewport(gl)
+            self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+            self.uses_opengl = True
+        except Exception as exc:  # noqa: BLE001 - OpenGL indisponível: mantém viewport raster
+            print(f"[drawing] OpenGL indisponível, usando renderização raster: {exc}")
+
+    @property
+    def scale_factor(self) -> float:
+        return self.transform().m11()
+
+    def _to_scene(self, pos: QPointF) -> QPointF:
+        inverted, ok = self.viewportTransform().inverted()
+        return inverted.map(pos) if ok else pos
+
+    @staticmethod
+    def _clamp_to_page(p: QPointF) -> QPointF:
+        return QPointF(min(max(p.x(), 0.0), PAGE_WIDTH), max(p.y(), 0.0))
+
+    def _update_scene_rect(self) -> None:
+        height = max(SCENE_MIN_HEIGHT, self._content_bottom + SCENE_EXTRA_BELOW)
+        rect = QRectF(-SCENE_MARGIN_X, -100.0, PAGE_WIDTH + 2 * SCENE_MARGIN_X, height + 100.0)
+        if rect != self._scene.sceneRect():
+            self._scene.setSceneRect(rect)
+
+    # ------------------------------------------------------------------ #
+    # API pública: ferramentas, tema e conteúdo                          #
+    # ------------------------------------------------------------------ #
+
+    @property
+    def tool(self) -> str:
+        return self._tool
+
+    def set_tool(self, tool: str) -> None:
+        if tool in (TOOL_PEN, TOOL_ERASER):
+            self._tool = tool
+            self._apply_cursor()
+
+    @property
+    def color(self) -> str:
+        return self._color
+
+    def set_color(self, color: str) -> None:
+        self._color = color
+
+    @property
+    def pen_width(self) -> float:
+        return self._width
+
+    @property
+    def is_highlighter(self) -> bool:
+        return self._highlighter
+
+    def set_pen(self, width: float, highlighter: bool) -> None:
+        self._width = float(width)
+        self._highlighter = bool(highlighter)
+
+    @property
+    def background(self) -> str:
+        return self._background
+
+    def set_background(self, background: str) -> None:
+        if background in BACKGROUNDS and background != self._background:
+            self._background = background
+            self.viewport().update()
+
+    def set_theme(self, p: Palette) -> None:
+        dark = p.name == DARK
+        self._dark = dark
+        self._paper = "#1e1e1e" if dark else "#ffffff"
+        self._gutter = "#181818" if dark else p.sidebar_bg
+        self._grid = "#3a3a3a" if dark else "#d6d5d0"
+        for item in self._items.values():
+            item.set_dark(dark)
+        self.viewport().update()
+
+    def add_stroke(self, stroke: Stroke) -> StrokeItem:
+        """Insere um traço já pronto na cena (carregamento, desfazer/refazer). Não emite sinais."""
+        item = StrokeItem(stroke, self._dark)
+        self._scene.addItem(item)
+        self._items[stroke.id] = item
+        if stroke.points:
+            self._content_bottom = max(self._content_bottom, item.boundingRect().bottom())
+            self._update_scene_rect()
+        return item
+
+    def remove_stroke(self, stroke_id: str) -> Stroke | None:
+        item = self._items.pop(stroke_id, None)
+        if item is None:
+            return None
+        self._scene.removeItem(item)
+        return item.stroke
+
+    def strokes(self) -> list[Stroke]:
+        return [item.stroke for item in self._items.values()]
+
+    @property
+    def stroke_count(self) -> int:
+        return len(self._items)
+
+    def clear_strokes(self) -> None:
+        self._current = None
+        self._scene.clear()
+        self._items.clear()
+        self._content_bottom = 0.0
+        self._update_scene_rect()
+
+    def load(self, strokes: list[Stroke], background: str) -> None:
+        self.clear_strokes()
+        self._background = background if background in BACKGROUNDS else DEFAULT_BACKGROUND
+        for stroke in strokes:
+            self.add_stroke(stroke)
+        self.viewport().update()
+
+    # ------------------------------------------------------------------ #
+    # Desenho e borracha                                                 #
+    # ------------------------------------------------------------------ #
+
+    def begin_stroke(self, scene_pos: QPointF, pressure: float) -> None:
+        stroke = Stroke(new_stroke_id(), self._color, self._width, self._highlighter, [])
+        item = StrokeItem(stroke, self._dark)
+        self._scene.addItem(item)
+        item.add_point(scene_pos.x(), scene_pos.y(), pressure)
+        self._current = item
+
+    def extend_stroke(self, scene_pos: QPointF, pressure: float) -> None:
+        item = self._current
+        if item is None:
+            return
+        x, y = scene_pos.x(), scene_pos.y()
+        lx, ly, _ = item.stroke.points[-1]
+        if (x - lx) ** 2 + (y - ly) ** 2 < MIN_POINT_DISTANCE ** 2:
+            return
+        item.add_point(x, y, pressure)
+        if y + SCENE_EXTRA_BELOW / 2 > self._content_bottom:
+            self._content_bottom = max(self._content_bottom, y)
+            self._update_scene_rect()
+
+    def end_stroke(self) -> Stroke | None:
+        item, self._current = self._current, None
+        if item is None:
+            return None
+        self._items[item.stroke.id] = item
+        self._content_bottom = max(self._content_bottom, item.boundingRect().bottom())
+        self._update_scene_rect()
+        self.strokeAdded.emit(item.stroke)
+        return item.stroke
+
+    def erase_at(self, scene_pos: QPointF) -> list[Stroke]:
+        """Apaga por inteiro os traços sob o ponto (e ao longo do segmento desde o último ponto)."""
+        radius = ERASER_RADIUS_PX / max(self.scale_factor, 1e-6)
+        start = self._last_erase_pos if self._last_erase_pos is not None else scene_pos
+        line = QPainterPath(start)
+        line.lineTo(scene_pos)
+        stroker = QPainterPathStroker()
+        stroker.setWidth(radius * 2.0)
+        stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+        area = stroker.createStroke(line)
+        area.addEllipse(scene_pos, radius, radius)
+        self._last_erase_pos = scene_pos
+
+        removed: list[Stroke] = []
+        hits = self._scene.items(
+            area, Qt.ItemSelectionMode.IntersectsItemShape, Qt.SortOrder.DescendingOrder, QTransform()
+        )
+        for item in hits:
+            if isinstance(item, StrokeItem) and item.stroke.id in self._items:
+                stroke = self.remove_stroke(item.stroke.id)
+                if stroke is not None:
+                    removed.append(stroke)
+        self._erased.extend(removed)
+        return removed
+
+    # ------------------------------------------------------------------ #
+    # Gestos (compartilhados entre caneta e mouse)                       #
+    # ------------------------------------------------------------------ #
+
+    def _begin_pan(self, pos: QPointF) -> None:
+        self._panning = True
+        self._pan_last = QPointF(pos)
+        self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def _do_pan(self, pos: QPointF) -> None:
+        delta = pos - self._pan_last
+        self._pan_last = QPointF(pos)
+        hbar, vbar = self.horizontalScrollBar(), self.verticalScrollBar()
+        hbar.setValue(hbar.value() - round(delta.x()))
+        vbar.setValue(vbar.value() - round(delta.y()))
+
+    def _end_pan(self) -> None:
+        self._panning = False
+        self._pan_by_middle = False
+        self._apply_cursor()
+
+    def _begin_interaction(self, pos: QPointF, pressure: float) -> None:
+        if self._space_down:
+            self._begin_pan(pos)
+            return
+        scene_pos = self._to_scene(pos)
+        if self._tool == TOOL_ERASER or self._temp_eraser:
+            self._erasing = True
+            self._erased = []
+            self._last_erase_pos = None
+            self.erase_at(scene_pos)
+        else:
+            self.begin_stroke(self._clamp_to_page(scene_pos), pressure)
+
+    def _continue_interaction(self, pos: QPointF, pressure: float) -> None:
+        if self._panning:
+            self._do_pan(pos)
+        elif self._erasing:
+            self.erase_at(self._to_scene(pos))
+        elif self._current is not None:
+            self.extend_stroke(self._clamp_to_page(self._to_scene(pos)), pressure)
+
+    def _end_interaction(self) -> None:
+        if self._panning:
+            self._end_pan()
+        elif self._erasing:
+            self._erasing = False
+            self._last_erase_pos = None
+            erased, self._erased = self._erased, []
+            if erased:
+                self.strokesErased.emit(erased)
+        elif self._current is not None:
+            self.end_stroke()
+        self._temp_eraser = False
+
+    # ------------------------------------------------------------------ #
+    # Eventos: caneta (prioridade) e mouse (fallback)                    #
+    # ------------------------------------------------------------------ #
+
+    def tabletEvent(self, event: QTabletEvent) -> None:
+        # Aceitar impede que o Qt sintetize eventos de mouse (duplicação em Wayland/Linux).
+        event.accept()
+        self._last_tablet_ts = time.monotonic()
+        etype = event.type()
+        pos = event.position()
+        if etype == QTabletEvent.Type.TabletPress:
+            self.is_tablet_active = True
+            self.setFocus()
+            self._temp_eraser = event.pointerType() == QPointingDevice.PointerType.Eraser
+            self._begin_interaction(pos, event.pressure())
+        elif etype == QTabletEvent.Type.TabletMove:
+            if self.is_tablet_active:
+                self._continue_interaction(pos, event.pressure())
+        elif etype == QTabletEvent.Type.TabletRelease:
+            if self.is_tablet_active:
+                self._end_interaction()
+            self.is_tablet_active = False
+
+    def _mouse_blocked(self) -> bool:
+        return self.is_tablet_active or (time.monotonic() - self._last_tablet_ts) < TABLET_MOUSE_GUARD_S
+
+    def mousePressEvent(self, event) -> None:
+        event.accept()
+        if self._mouse_blocked():
+            return
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._pan_by_middle = True
+            self._begin_pan(event.position())
+        elif event.button() == Qt.MouseButton.LeftButton:
+            self.setFocus()
+            self._mouse_drawing = True
+            self._begin_interaction(event.position(), 1.0)
+
+    def mouseMoveEvent(self, event) -> None:
+        event.accept()
+        if self._mouse_blocked():
+            return
+        if self._panning or self._mouse_drawing:
+            self._continue_interaction(event.position(), 1.0)
+
+    def mouseReleaseEvent(self, event) -> None:
+        event.accept()
+        if event.button() == Qt.MouseButton.MiddleButton and self._pan_by_middle:
+            self._end_pan()
+        elif event.button() == Qt.MouseButton.LeftButton and self._mouse_drawing:
+            self._mouse_drawing = False
+            self._end_interaction()
+
+    def wheelEvent(self, event) -> None:
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            dy = event.angleDelta().y()
+            if dy:
+                self.zoom_by(1.0015 ** dy)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Space:
+            if not event.isAutoRepeat() and not self._space_down:
+                self._space_down = True
+                if not self._panning:
+                    self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Space:
+            if not event.isAutoRepeat():
+                self._space_down = False
+                if not self._panning:
+                    self._apply_cursor()
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        self._space_down = False
+        if not self._panning:
+            self._apply_cursor()
+        super().focusOutEvent(event)
+
+    def _apply_cursor(self) -> None:
+        self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+
+    # ------------------------------------------------------------------ #
+    # Zoom / navegação                                                   #
+    # ------------------------------------------------------------------ #
+
+    def zoom_by(self, factor: float) -> None:
+        current = self.scale_factor
+        target = min(max(current * factor, MIN_SCALE), MAX_SCALE)
+        if abs(target - current) < 1e-9:
+            return
+        ratio = target / current
+        self.scale(ratio, ratio)
+
+    def reset_view(self) -> None:
+        """Ajusta a página à largura visível e volta ao topo."""
+        available = max(200.0, self.viewport().width() - 48.0)
+        scale = min(max(available / PAGE_WIDTH, MIN_SCALE), 1.6)
+        self.resetTransform()
+        self.scale(scale, scale)
+        self.centerOn(PAGE_WIDTH / 2.0, 0.0)
+        self.verticalScrollBar().setValue(self.verticalScrollBar().minimum())
+
+    # ------------------------------------------------------------------ #
+    # Fundo (papel + grade pontilhada/pautada)                           #
+    # ------------------------------------------------------------------ #
+
+    def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
+        painter.fillRect(rect, QColor(self._gutter))
+        paper = rect.intersected(QRectF(0.0, 0.0, PAGE_WIDTH, 1.0e7))
+        if paper.isEmpty():
+            return
+        painter.fillRect(paper, QColor(self._paper))
+
+        grid = QColor(self._grid)
+        step = PATTERN_SPACING
+        if self._background == "dots":
+            first_x = int(paper.left() // step) * step
+            first_y = int(paper.top() // step) * step
+            points = QPolygonF()
+            x = first_x
+            while x <= paper.right():
+                y = first_y
+                while y <= paper.bottom():
+                    if 0.0 < x < PAGE_WIDTH and y > 0.0:
+                        points.append(QPointF(x, y))
+                    y += step
+                x += step
+            painter.setPen(QPen(grid, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawPoints(points)
+        elif self._background == "lines":
+            painter.setPen(QPen(grid, 0))
+            y = max(int(paper.top() // step) * step, step)
+            while y <= paper.bottom():
+                painter.drawLine(QPointF(paper.left(), y), QPointF(paper.right(), y))
+                y += step
+
+        painter.setPen(QPen(grid, 0))
+        if rect.left() <= 0.0:
+            painter.drawLine(QPointF(0.0, paper.top()), QPointF(0.0, paper.bottom()))
+        if rect.right() >= PAGE_WIDTH:
+            painter.drawLine(QPointF(PAGE_WIDTH, paper.top()), QPointF(PAGE_WIDTH, paper.bottom()))
