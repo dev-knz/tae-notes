@@ -4,11 +4,36 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QUndoCommand, QUndoStack
+from PySide6.QtCore import (
+    QBuffer,
+    QByteArray,
+    QEvent,
+    QIODevice,
+    QPoint,
+    QPointF,
+    QRectF,
+    QSettings,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QImage,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+    QShortcut,
+    QUndoCommand,
+    QUndoStack,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QToolButton,
@@ -17,18 +42,21 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons, storage
-from .drawing_canvas import TOOL_ERASER, TOOL_PEN, DrawingCanvas
+from .drawing_canvas import MIN_IMAGE_SIZE, TOOL_ERASER, TOOL_PEN, TOOL_SELECT, DrawingCanvas
 from .drawing_model import (
     BACKGROUNDS,
     COLOR_TOKENS,
     HIGHLIGHTER_ALPHA,
+    PAGE_WIDTH,
     WIDTH_HIGHLIGHTER,
     WIDTH_MEDIUM,
     WIDTH_THIN,
+    DrawingImage,
     PenSettings,
     Stroke,
     dumps_document,
     loads_document,
+    new_image_id,
     resolve_color,
 )
 from .pen_popover import PenSettingsPopover
@@ -72,6 +100,59 @@ class _StrokeChangeCommand(QUndoCommand):
             self._canvas.remove_stroke(stroke.id)
         for stroke in self._removed:
             self._canvas.add_stroke(stroke)
+
+
+class _ImageChangeCommand(QUndoCommand):
+    """Comando de desfazer/refazer para inserção ou remoção de uma imagem no canvas."""
+
+    def __init__(self, canvas: DrawingCanvas, image: DrawingImage, added: bool, text: str) -> None:
+        super().__init__(text)
+        self._canvas = canvas
+        self._image = image
+        self._added = added
+        self._first = True
+
+    def redo(self) -> None:
+        if self._first:
+            self._first = False
+            return
+        if self._added:
+            self._canvas.add_image(self._image)
+        else:
+            self._canvas.remove_image(self._image.id)
+
+    def undo(self) -> None:
+        if self._added:
+            self._canvas.remove_image(self._image.id)
+        else:
+            self._canvas.add_image(self._image)
+
+
+class _ImageTransformCommand(QUndoCommand):
+    """Comando de desfazer/refazer para mover ou redimensionar uma imagem."""
+
+    def __init__(
+        self,
+        canvas: DrawingCanvas,
+        image_id: str,
+        old_rect: tuple[float, float, float, float],
+        new_rect: tuple[float, float, float, float],
+    ) -> None:
+        super().__init__("Ajustar imagem")
+        self._canvas = canvas
+        self._image_id = image_id
+        self._old_rect = old_rect
+        self._new_rect = new_rect
+        self._first = True
+
+    def redo(self) -> None:
+        if self._first:
+            self._first = False
+            return
+        self._canvas.set_image_geometry(self._image_id, self._new_rect)
+
+    def undo(self) -> None:
+        self._canvas.set_image_geometry(self._image_id, self._old_rect)
 
 
 def _swatch_icon(color_hex: str) -> QIcon:
@@ -164,6 +245,10 @@ class DrawingView(QWidget):
 
         self.canvas.strokeAdded.connect(self._on_stroke_added)
         self.canvas.strokesErased.connect(self._on_strokes_erased)
+        self.canvas.imageAdded.connect(self._on_image_added)
+        self.canvas.imageRemoved.connect(self._on_image_removed)
+        self.canvas.imageTransformed.connect(self._on_image_transformed)
+        self.canvas.imageFilesDropped.connect(self._on_image_files_dropped)
         self.canvas.zoomChanged.connect(self._update_zoom_label)
         self.canvas.interactionStarted.connect(self.hide_pen_popover)
         self._undo.indexChanged.connect(self._on_stack_changed)
@@ -212,21 +297,25 @@ class DrawingView(QWidget):
         row.setContentsMargins(6, 4, 6, 4)
         row.setSpacing(2)
 
-        # Ferramentas: caneta (com indicador de menu flutuante) / borracha de traço
+        # Ferramentas: caneta (com indicador de menu flutuante) / borracha / selecionar imagem
         self.pen_btn = self._tool_button(
             "Caneta — clique novamente para ajustar espessura, pressão e estabilização"
         )
         self.pen_btn.setIconSize(QSize(24, 16))
         self.pen_btn.installEventFilter(self)
         self.eraser_btn = self._tool_button("Borracha de traço (apaga o traço inteiro)")
+        self.select_btn = self._tool_button("Selecionar / mover imagens  (Delete para remover)")
         tool_group = QButtonGroup(self)
         tool_group.setExclusive(True)
         tool_group.addButton(self.pen_btn)
         tool_group.addButton(self.eraser_btn)
+        tool_group.addButton(self.select_btn)
         self.pen_btn.clicked.connect(self._on_pen_button_clicked)
         self.eraser_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_ERASER))
+        self.select_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_SELECT))
         row.addWidget(self.pen_btn)
         row.addWidget(self.eraser_btn)
+        row.addWidget(self.select_btn)
         row.addWidget(self._separator())
 
         # Cores
@@ -253,7 +342,9 @@ class DrawingView(QWidget):
             row.addWidget(btn)
         row.addWidget(self._separator())
 
-        # Desfazer / refazer / fundo / resetar visualização
+        # Inserir imagem / desfazer / refazer / fundo / resetar visualização
+        self.image_btn = self._tool_button("Inserir imagem  (ou Ctrl+V para colar)", checkable=False)
+        self.image_btn.clicked.connect(self.choose_and_insert_image)
         self.undo_btn = self._tool_button("Desfazer  (Ctrl+Z)", checkable=False)
         self.undo_btn.clicked.connect(self.undo)
         self.redo_btn = self._tool_button("Refazer  (Ctrl+Y)", checkable=False)
@@ -271,6 +362,8 @@ class DrawingView(QWidget):
         self.reset_zoom_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.reset_zoom_btn.clicked.connect(self.reset_zoom)
 
+        row.addWidget(self.image_btn)
+        row.addWidget(self._separator())
         for btn in (self.undo_btn, self.redo_btn):
             row.addWidget(btn)
         row.addWidget(self._separator())
@@ -296,6 +389,7 @@ class DrawingView(QWidget):
             ("Ctrl+Z", self.undo),
             ("Ctrl+Y", self.redo),
             ("Ctrl+Shift+Z", self.redo),
+            ("Ctrl+V", self.paste_from_clipboard),
         ):
             sc = QShortcut(QKeySequence(keys), self)
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -394,6 +488,7 @@ class DrawingView(QWidget):
     def _sync_toolbar_state(self) -> None:
         self.pen_btn.setChecked(self.canvas.tool == TOOL_PEN)
         self.eraser_btn.setChecked(self.canvas.tool == TOOL_ERASER)
+        self.select_btn.setChecked(self.canvas.tool == TOOL_SELECT)
         for token, btn in self.color_btns.items():
             btn.setChecked(token == self.canvas.color)
         if self.canvas.is_highlighter:
@@ -497,6 +592,112 @@ class DrawingView(QWidget):
         self.canvas.reset_view(scroll_to_top=False)
 
     # ------------------------------------------------------------------ #
+    # Imagens (colar Ctrl+V, escolher arquivo e arrastar)                #
+    # ------------------------------------------------------------------ #
+
+    def _place_image_item(
+        self,
+        rel_src: str,
+        pixmap: QPixmap,
+        center: QPointF | None = None,
+    ) -> DrawingImage | None:
+        if pixmap.isNull() or pixmap.width() <= 0 or pixmap.height() <= 0:
+            return None
+        w = float(pixmap.width())
+        h = float(pixmap.height())
+        max_w = PAGE_WIDTH * 0.72
+        max_h = 900.0
+        scale = min(1.0, max_w / w, max_h / h)
+        w = max(MIN_IMAGE_SIZE, w * scale)
+        h = max(MIN_IMAGE_SIZE, h * scale)
+
+        target = center if center is not None else self.canvas.visible_center_scene()
+        x = min(max(target.x() - w / 2.0, 16.0), max(16.0, PAGE_WIDTH - w - 16.0))
+        y = max(16.0, target.y() - h / 2.0)
+        img = DrawingImage(id=new_image_id(), src=rel_src, x=x, y=y, width=w, height=h)
+        self.canvas.insert_image(img, pixmap=pixmap)
+        return img
+
+    def insert_qimage(self, qimage: QImage, center: QPointF | None = None) -> DrawingImage | None:
+        """Salva um QImage (ex.: print da área de transferência) em assets/ e insere no canvas."""
+        if qimage.isNull() or self._path is None:
+            return None
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        ok = qimage.save(buf, "PNG")
+        buf.close()
+        if not ok or ba.isEmpty():
+            return None
+        try:
+            rel_src = storage.save_image_bytes(self._path.parent, bytes(ba), ext="png")
+        except (OSError, storage.NoteError) as exc:
+            self.saveFailed.emit(str(exc))
+            return None
+        return self._place_image_item(rel_src, QPixmap.fromImage(qimage), center=center)
+
+    def insert_image_file(self, file_path: Path, center: QPointF | None = None) -> DrawingImage | None:
+        """Copia um arquivo de imagem para assets/ e insere no canvas."""
+        if self._path is None or not file_path.is_file():
+            return None
+        try:
+            rel_src = storage.copy_image_file(self._path.parent, file_path)
+        except (OSError, storage.NoteError) as exc:
+            self.saveFailed.emit(str(exc))
+            return None
+        pm = QPixmap(str(self._path.parent / rel_src))
+        return self._place_image_item(rel_src, pm, center=center)
+
+    def paste_from_clipboard(self) -> bool:
+        """Cola imagem (ou arquivo de imagem) da área de transferência no canvas (Ctrl+V)."""
+        if self._path is None:
+            return False
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return False
+        mime = clipboard.mimeData()
+        if mime is not None and mime.hasUrls():
+            inserted = False
+            base_center = self.canvas.visible_center_scene()
+            offset = 0.0
+            for url in mime.urls():
+                if url.isLocalFile():
+                    p = Path(url.toLocalFile())
+                    if p.is_file() and p.suffix.lower() in storage.IMAGE_SUFFIXES:
+                        if self.insert_image_file(p, center=QPointF(base_center.x() + offset, base_center.y() + offset)):
+                            inserted = True
+                            offset += 24.0
+            if inserted:
+                return True
+        if mime is not None and mime.hasImage():
+            img = clipboard.image()
+            if not img.isNull():
+                return self.insert_qimage(img) is not None
+        img = clipboard.image()
+        if not img.isNull():
+            return self.insert_qimage(img) is not None
+        return False
+
+    def choose_and_insert_image(self) -> None:
+        if self._path is None:
+            return
+        self.hide_pen_popover()
+        file_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "Inserir imagem no desenho",
+            str(self._path.parent),
+            "Imagens (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.svg)",
+        )
+        if file_str:
+            self.insert_image_file(Path(file_str))
+
+    def _on_image_files_dropped(self, paths: list[Path], scene_pos: QPointF) -> None:
+        offset = 0.0
+        for p in paths:
+            if self.insert_image_file(p, center=QPointF(scene_pos.x() + offset, scene_pos.y() + offset)):
+                offset += 24.0
+
+    # ------------------------------------------------------------------ #
     # Alterações e estado                                                #
     # ------------------------------------------------------------------ #
 
@@ -505,6 +706,20 @@ class DrawingView(QWidget):
 
     def _on_strokes_erased(self, strokes: list[Stroke]) -> None:
         self._undo.push(_StrokeChangeCommand(self.canvas, [], strokes, "Apagar traço"))
+
+    def _on_image_added(self, image: DrawingImage) -> None:
+        self._undo.push(_ImageChangeCommand(self.canvas, image, added=True, text="Inserir imagem"))
+
+    def _on_image_removed(self, image: DrawingImage) -> None:
+        self._undo.push(_ImageChangeCommand(self.canvas, image, added=False, text="Remover imagem"))
+
+    def _on_image_transformed(
+        self,
+        image_id: str,
+        old_rect: tuple[float, float, float, float],
+        new_rect: tuple[float, float, float, float],
+    ) -> None:
+        self._undo.push(_ImageTransformCommand(self.canvas, image_id, old_rect, new_rect))
 
     def _on_stack_changed(self, _index: int) -> None:
         self._after_change()
@@ -524,6 +739,7 @@ class DrawingView(QWidget):
 
     def set_path(self, path: Path) -> None:
         self._path = path
+        self.canvas.set_base_dir(path.parent)
 
     @property
     def last_text(self) -> str:
@@ -539,7 +755,8 @@ class DrawingView(QWidget):
         doc = loads_document(text)
         self._save_timer.stop()
         self._path = path
-        self.canvas.load(doc.strokes, doc.background)
+        self.canvas.set_base_dir(path.parent)
+        self.canvas.load(doc.strokes, doc.background, doc.images)
         self._undo.clear()
         self._undo.setClean()
         self._extra_dirty = False
@@ -555,6 +772,7 @@ class DrawingView(QWidget):
     def clear_document(self) -> None:
         self._save_timer.stop()
         self._path = None
+        self.canvas.set_base_dir(None)
         self.canvas.clear_strokes()
         self._undo.clear()
         self._undo.setClean()
@@ -570,7 +788,7 @@ class DrawingView(QWidget):
             return True
         if not path.exists():
             return True  # arquivo removido/movido externamente: não recria
-        text = dumps_document(self.canvas.strokes(), self.canvas.background)
+        text = dumps_document(self.canvas.strokes(), self.canvas.background, self.canvas.images())
         self.aboutToSave.emit()
         try:
             storage.write_note(path, text)
@@ -594,6 +812,8 @@ class DrawingView(QWidget):
         strong = p.text_strong
         self.pen_btn.setIcon(_pen_dropdown_icon(strong, p.muted))
         self.eraser_btn.setIcon(icons.icon("eraser", strong))
+        self.select_btn.setIcon(icons.icon("pointer", strong))
+        self.image_btn.setIcon(icons.icon("image_plus", strong))
         self.undo_btn.setIcon(icons.icon("undo", strong))
         self.redo_btn.setIcon(icons.icon("redo", strong))
         self.bg_btn.setIcon(icons.icon("grid", strong))
