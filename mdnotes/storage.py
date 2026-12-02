@@ -281,10 +281,10 @@ def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
     if not referenced:
         return
 
-    # Verifica quais assets ainda são usados por outras notas em old_dir
+    # Verifica quais assets ainda são usados por outras notas/desenhos em old_dir
     still_used: set[str] = set()
     for sibling in list_notes(old_dir, recursive=False):
-        if sibling == note_path or sibling.suffix.lower() != NOTE_SUFFIX:
+        if sibling == note_path or sibling.suffix.lower() not in ITEM_SUFFIXES:
             continue
         try:
             still_used.update(_ASSET_REF_RE.findall(read_note(sibling)))
@@ -311,7 +311,7 @@ def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
 
 
 def move_item(path: Path, target_dir: Path) -> Path:
-    """Move uma nota (.md) ou subpasta para `target_dir`, migrando assets se necessário."""
+    """Move uma nota (.md), desenho (.taedraw) ou subpasta para `target_dir`, migrando assets se necessário."""
     if not path.exists():
         raise NoteError("O item de origem não existe mais.")
     if not target_dir.is_dir():
@@ -331,7 +331,7 @@ def move_item(path: Path, target_dir: Path) -> Path:
         label = path.name if is_dir else path.stem
         raise NoteError(f'Já existe {kind} chamada "{label}" na pasta de destino.')
 
-    if not is_dir and path.suffix.lower() == NOTE_SUFFIX:
+    if not is_dir and path.suffix.lower() in ITEM_SUFFIXES:
         _migrate_note_assets(path, old_dir, target_dir)
 
     _SEARCH_CACHE.pop(path, None)
@@ -354,6 +354,34 @@ def delete_note(path: Path) -> None:
             path.unlink()
 
 
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"}
+
+
+def save_image_bytes(base_dir: Path, raw: bytes, ext: str = "png") -> str:
+    """Salva bytes de imagem em `<base_dir>/assets/` e retorna o caminho relativo."""
+    clean_ext = ext.lstrip(".").lower() or "png"
+    if clean_ext == "jpeg":
+        clean_ext = "jpg"
+    assets_dir = base_dir / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    stem = f"img-{stamp}"
+    target = unique_path(assets_dir, stem, suffix=f".{clean_ext}")
+    target.write_bytes(raw)
+    return f"assets/{target.name}"
+
+
+def copy_image_file(base_dir: Path, src_path: Path) -> str:
+    """Copia um arquivo de imagem externo para `<base_dir>/assets/` e retorna o caminho relativo."""
+    if not src_path.is_file():
+        raise NoteError("Arquivo de imagem não encontrado.")
+    suffix = src_path.suffix.lower()
+    if suffix not in IMAGE_SUFFIXES:
+        raise NoteError("Formato de imagem não suportado.")
+    return save_image_bytes(base_dir, src_path.read_bytes(), ext=suffix.lstrip("."))
+
+
 def save_image(base_dir: Path, data_url: str, hint_name: str = "") -> str:
     """Salva uma imagem (data URL base64) em `<base_dir>/assets/` e retorna o caminho relativo."""
     match = _DATA_URL_RE.match(data_url.strip())
@@ -362,26 +390,18 @@ def save_image(base_dir: Path, data_url: str, hint_name: str = "") -> str:
     fmt, b64_data = match.groups()
     ext_map = {"jpeg": "jpg", "svg+xml": "svg", "webp": "webp", "gif": "gif", "png": "png"}
     ext = ext_map.get(fmt.lower(), "png")
-
-    assets_dir = base_dir / "assets"
-    assets_dir.mkdir(parents=True, exist_ok=True)
-
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    stem = f"img-{stamp}"
-    target = unique_path(assets_dir, stem, suffix=f".{ext}")
     raw = base64.b64decode(b64_data)
-    target.write_bytes(raw)
-    return f"assets/{target.name}"
+    return save_image_bytes(base_dir, raw, ext=ext)
 
 
 def clean_orphan_assets(root_folder: Path) -> list[Path]:
-    """Move para a lixeira imagens em `assets/` que não são referenciadas por nenhuma nota."""
+    """Move para a lixeira imagens em `assets/` que não são referenciadas por nenhuma nota ou desenho."""
     if not root_folder.is_dir():
         return []
 
     referenced_names: set[str] = set()
     for note in list_notes(root_folder, recursive=True):
-        if note.suffix.lower() != NOTE_SUFFIX:
+        if note.suffix.lower() not in ITEM_SUFFIXES:
             continue
         try:
             content = read_note(note)

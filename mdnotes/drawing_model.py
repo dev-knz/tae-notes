@@ -108,19 +108,75 @@ class Stroke:
             raise DrawingFormatError(f"Traço inválido: {exc}") from exc
 
 
+def new_image_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+@dataclass
+class DrawingImage:
+    id: str
+    src: str        # caminho relativo (ex.: "assets/img-20261202-122000.png")
+    x: float
+    y: float
+    width: float
+    height: float
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "src": self.src,
+            "x": round(float(self.x), 2),
+            "y": round(float(self.y), 2),
+            "largura": round(float(self.width), 2),
+            "altura": round(float(self.height), 2),
+        }
+
+    @classmethod
+    def from_dict(cls, data: object) -> "DrawingImage":
+        if not isinstance(data, dict):
+            raise DrawingFormatError("Imagem inválida.")
+        try:
+            src = str(data["src"]).strip()
+            if not src:
+                raise ValueError("caminho de imagem vazio")
+            x = float(data["x"])
+            y = float(data["y"])
+            width = float(data["largura"])
+            height = float(data["altura"])
+            if not all(math.isfinite(v) for v in (x, y, width, height)) or width <= 0 or height <= 0:
+                raise ValueError("geometria de imagem inválida")
+            return cls(
+                id=str(data["id"]),
+                src=src,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DrawingFormatError(f"Imagem inválida: {exc}") from exc
+
+
 @dataclass
 class Drawing:
     strokes: list[Stroke] = field(default_factory=list)
     background: str = DEFAULT_BACKGROUND
+    images: list[DrawingImage] = field(default_factory=list)
 
 
-def dumps_document(strokes: list[Stroke], background: str = DEFAULT_BACKGROUND) -> str:
-    doc = {
+def dumps_document(
+    strokes: list[Stroke],
+    background: str = DEFAULT_BACKGROUND,
+    images: list[DrawingImage] | None = None,
+) -> str:
+    doc: dict = {
         "formato": FORMAT_NAME,
         "versao": FORMAT_VERSION,
         "fundo": background if background in BACKGROUNDS else DEFAULT_BACKGROUND,
         "tracos": [s.to_dict() for s in strokes],
     }
+    if images:
+        doc["imagens"] = [img.to_dict() for img in images]
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -137,10 +193,17 @@ def loads_document(text: str) -> Drawing:
     raw = doc.get("tracos", [])
     if not isinstance(raw, list):
         raise DrawingFormatError("Lista de traços inválida.")
+    raw_images = doc.get("imagens", [])
+    if not isinstance(raw_images, list):
+        raise DrawingFormatError("Lista de imagens inválida.")
     background = doc.get("fundo", DEFAULT_BACKGROUND)
     if background not in BACKGROUNDS:
         background = DEFAULT_BACKGROUND
-    return Drawing(strokes=[Stroke.from_dict(item) for item in raw], background=background)
+    return Drawing(
+        strokes=[Stroke.from_dict(item) for item in raw],
+        background=background,
+        images=[DrawingImage.from_dict(item) for item in raw_images],
+    )
 
 
 # --------------------------------------------------------------------------- #
