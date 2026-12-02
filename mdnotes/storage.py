@@ -12,11 +12,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QFile
 
-from .drawing_model import dumps_document
+from .drawing_model import PAGE_TYPE_PDF, dumps_document, loads_document
+from .pdf_engine import create_pdf_notebook_pages
 
 NOTE_SUFFIX = ".md"
 DRAW_SUFFIX = ".taedraw"
+PDF_SUFFIX = ".pdf"
 ITEM_SUFFIXES = (NOTE_SUFFIX, DRAW_SUFFIX)
+BROWSE_SUFFIXES = (NOTE_SUFFIX, DRAW_SUFFIX, PDF_SUFFIX)
 DEFAULT_DRAWING_NAME = "Desenho sem título"
 DEFAULT_NOTE_NAME = "Sem título"
 DEFAULT_FOLDER_NAME = "Nova pasta"
@@ -62,9 +65,30 @@ def is_drawing(path: Path) -> bool:
     return path.suffix.lower() == DRAW_SUFFIX
 
 
+def is_pdf(path: Path) -> bool:
+    return path.suffix.lower() == PDF_SUFFIX
+
+
+def pdf_annotation_path(pdf_path: Path) -> Path:
+    """Retorna o caminho do caderno `.taedraw` oculto vinculado a um arquivo PDF."""
+    return pdf_path.with_name(f".{pdf_path.name}{DRAW_SUFFIX}")
+
+
+def ensure_pdf_notebook(pdf_path: Path) -> Path:
+    """Garante que exista o `.taedraw` vinculado ao `pdf_path` e retorna o seu caminho."""
+    notebook = pdf_annotation_path(pdf_path)
+    if notebook.is_file():
+        return notebook
+    pages = create_pdf_notebook_pages(pdf_path, base_dir=pdf_path.parent)
+    write_note(notebook, dumps_document(pages=pages))
+    return notebook
+
+
 def _kind_label(path: Path) -> str:
     if path.is_dir():
         return "uma pasta"
+    if is_pdf(path):
+        return "um PDF"
     return "um desenho" if is_drawing(path) else "uma nota"
 
 
@@ -119,13 +143,13 @@ def list_notes(
     sort_by: str = "name",
     pinned: set[Path] | None = None,
 ) -> list[Path]:
-    """Lista os arquivos .md da pasta (recursivamente ou apenas nível atual)."""
+    """Lista os arquivos .md, .taedraw e .pdf da pasta (recursivamente ou apenas nível atual)."""
     notes: list[Path] = []
     try:
         for p in folder.iterdir():
             if p.name.startswith("."):
                 continue
-            if p.is_file() and p.suffix.lower() in ITEM_SUFFIXES:
+            if p.is_file() and p.suffix.lower() in BROWSE_SUFFIXES:
                 notes.append(p)
             elif recursive and p.is_dir() and not is_ignored_dir(p):
                 notes.extend(list_notes(p, recursive=True, sort_by=sort_by))
@@ -149,8 +173,8 @@ def search_notes(folder: Path, query: str) -> set[Path]:
         if q in rel:
             matches.add(note)
             continue
-        if is_drawing(note):
-            continue  # desenhos são buscados apenas pelo nome
+        if is_drawing(note) or is_pdf(note):
+            continue  # desenhos e PDFs são buscados apenas pelo nome
         try:
             if q in _read_note_casefold_cached(note):
                 matches.add(note)
@@ -201,7 +225,7 @@ def validate_name(name: str, is_dir: bool = False) -> str:
     """Normaliza o nome digitado pelo usuário."""
     name = name.strip()
     if not is_dir:
-        for suffix in ITEM_SUFFIXES:
+        for suffix in BROWSE_SUFFIXES:
             if name.lower().endswith(suffix):
                 name = name[: -len(suffix)].rstrip()
                 break
@@ -250,10 +274,31 @@ def create_subfolder(parent: Path, name: str | None = None) -> Path:
     return path
 
 
+def _rewrite_pdf_reference(notebook_path: Path, old_pdf: Path, new_pdf: Path) -> None:
+    """Atualiza `pdf_path` interno de um caderno vinculado quando o PDF é renomeado."""
+    try:
+        doc = loads_document(read_note(notebook_path))
+    except Exception:  # noqa: BLE001
+        return
+    changed = False
+    old_resolved = str(old_pdf.resolve())
+    for page in doc.pages:
+        if page.type != PAGE_TYPE_PDF or not page.pdf_path:
+            continue
+        if page.pdf_path == old_pdf.name or page.pdf_path == old_resolved:
+            page.pdf_path = new_pdf.name
+            changed = True
+    if changed:
+        try:
+            write_note(notebook_path, dumps_document(background=doc.background, pages=doc.pages))
+        except OSError:
+            pass
+
+
 def rename_note(path: Path, new_name: str) -> Path:
     is_dir = path.is_dir()
     name = validate_name(new_name, is_dir=is_dir)
-    suffix = path.suffix if path.suffix.lower() in ITEM_SUFFIXES else NOTE_SUFFIX
+    suffix = path.suffix if path.suffix.lower() in BROWSE_SUFFIXES else NOTE_SUFFIX
     target = path.with_name(name if is_dir else f"{name}{suffix}")
     if target == path:
         return path
@@ -262,8 +307,30 @@ def rename_note(path: Path, new_name: str) -> Path:
         kind = _kind_label(path)
         raise NoteError(f'Já existe {kind} chamada "{name}".')
     _SEARCH_CACHE.pop(path, None)
+    old_companion = pdf_annotation_path(path) if (not is_dir and is_pdf(path)) else None
     os.replace(path, target)
+    if old_companion is not None and old_companion.is_file():
+        new_companion = pdf_annotation_path(target)
+        os.replace(old_companion, new_companion)
+        _rewrite_pdf_reference(new_companion, path, target)
     return target
+
+
+def _iter_asset_holders(directory: Path) -> list[Path]:
+    """Retorna todos os arquivos (.md, .taedraw e cadernos ocultos de PDF) em `directory`."""
+    holders: list[Path] = []
+    try:
+        for p in directory.iterdir():
+            if not p.is_file():
+                continue
+            low = p.name.lower()
+            if p.suffix.lower() in ITEM_SUFFIXES and (
+                not p.name.startswith(".") or low.endswith(f"{PDF_SUFFIX}{DRAW_SUFFIX}")
+            ):
+                holders.append(p)
+    except OSError:
+        return []
+    return holders
 
 
 def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
@@ -283,8 +350,8 @@ def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
 
     # Verifica quais assets ainda são usados por outras notas/desenhos em old_dir
     still_used: set[str] = set()
-    for sibling in list_notes(old_dir, recursive=False):
-        if sibling == note_path or sibling.suffix.lower() not in ITEM_SUFFIXES:
+    for sibling in _iter_asset_holders(old_dir):
+        if sibling == note_path:
             continue
         try:
             still_used.update(_ASSET_REF_RE.findall(read_note(sibling)))
@@ -311,7 +378,7 @@ def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
 
 
 def move_item(path: Path, target_dir: Path) -> Path:
-    """Move uma nota (.md), desenho (.taedraw) ou subpasta para `target_dir`, migrando assets se necessário."""
+    """Move uma nota (.md), desenho (.taedraw), PDF (.pdf) ou subpasta para `target_dir`, migrando assets."""
     if not path.exists():
         raise NoteError("O item de origem não existe mais.")
     if not target_dir.is_dir():
@@ -331,16 +398,22 @@ def move_item(path: Path, target_dir: Path) -> Path:
         label = path.name if is_dir else path.stem
         raise NoteError(f'Já existe {kind} chamada "{label}" na pasta de destino.')
 
+    companion = pdf_annotation_path(path) if (not is_dir and is_pdf(path)) else None
     if not is_dir and path.suffix.lower() in ITEM_SUFFIXES:
         _migrate_note_assets(path, old_dir, target_dir)
+    elif companion is not None and companion.is_file():
+        _migrate_note_assets(companion, old_dir, target_dir)
 
     _SEARCH_CACHE.pop(path, None)
     shutil.move(str(path), str(target))
+    if companion is not None and companion.is_file():
+        dst_companion = pdf_annotation_path(target)
+        if not dst_companion.exists():
+            shutil.move(str(companion), str(dst_companion))
     return target
 
 
-def delete_note(path: Path) -> None:
-    """Move nota ou subpasta para a lixeira do sistema; fallback para remoção direta."""
+def _trash_single(path: Path) -> None:
     if not path.exists():
         return
     _SEARCH_CACHE.pop(path, None)
@@ -352,6 +425,16 @@ def delete_note(path: Path) -> None:
             shutil.rmtree(path)
         else:
             path.unlink()
+
+
+def delete_note(path: Path) -> None:
+    """Move nota, desenho, PDF (com caderno vinculado) ou subpasta para a lixeira do sistema."""
+    if not path.exists():
+        return
+    companion = pdf_annotation_path(path) if (not path.is_dir() and is_pdf(path)) else None
+    _trash_single(path)
+    if companion is not None and companion.exists():
+        _trash_single(companion)
 
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"}
@@ -395,20 +478,19 @@ def save_image(base_dir: Path, data_url: str, hint_name: str = "") -> str:
 
 
 def clean_orphan_assets(root_folder: Path) -> list[Path]:
-    """Move para a lixeira imagens em `assets/` que não são referenciadas por nenhuma nota ou desenho."""
+    """Move para a lixeira imagens em `assets/` que não são referenciadas por nenhuma nota, desenho ou PDF anotado."""
     if not root_folder.is_dir():
         return []
 
     referenced_names: set[str] = set()
-    for note in list_notes(root_folder, recursive=True):
-        if note.suffix.lower() not in ITEM_SUFFIXES:
-            continue
-        try:
-            content = read_note(note)
-        except OSError:
-            continue
-        for match in _ASSET_REF_RE.findall(content):
-            referenced_names.add(Path(match).name)
+    for directory in iter_all_dirs(root_folder):
+        for holder in _iter_asset_holders(directory):
+            try:
+                content = read_note(holder)
+            except OSError:
+                continue
+            for match in _ASSET_REF_RE.findall(content):
+                referenced_names.add(Path(match).name)
 
     removed: list[Path] = []
     for directory in iter_all_dirs(root_folder):

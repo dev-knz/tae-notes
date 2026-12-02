@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QLabel,
+    QMessageBox,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -46,19 +48,24 @@ from .drawing_canvas import MIN_IMAGE_SIZE, TOOL_ERASER, TOOL_PEN, TOOL_SELECT, 
 from .drawing_model import (
     BACKGROUNDS,
     COLOR_TOKENS,
+    DEFAULT_BLANK_PAGE_HEIGHT,
     HIGHLIGHTER_ALPHA,
+    PAGE_TYPE_BLANK,
     PAGE_WIDTH,
     WIDTH_HIGHLIGHTER,
     WIDTH_MEDIUM,
     WIDTH_THIN,
     DrawingImage,
+    DrawingPage,
     PenSettings,
     Stroke,
     dumps_document,
     loads_document,
     new_image_id,
+    new_page_id,
     resolve_color,
 )
+from .pdf_engine import PdfEngineError, export_annotated_pdf
 from .pen_popover import PenSettingsPopover
 from .theme import DARK, Palette
 
@@ -77,9 +84,15 @@ BACKGROUND_LABELS = {"plain": "Fundo liso", "dots": "Fundo pontilhado", "lines":
 
 
 class _StrokeChangeCommand(QUndoCommand):
-    """Comando de desfazer/refazer: adiciona e/ou remove traços. O 1º redo é ignorado (já aplicado)."""
+    """Comando de desfazer/refazer: adiciona e/ou remove traços preservando a página de origem."""
 
-    def __init__(self, canvas: DrawingCanvas, added: list[Stroke], removed: list[Stroke], text: str) -> None:
+    def __init__(
+        self,
+        canvas: DrawingCanvas,
+        added: list[tuple[str, Stroke]],
+        removed: list[tuple[str, Stroke]],
+        text: str,
+    ) -> None:
         super().__init__(text)
         self._canvas = canvas
         self._added = list(added)
@@ -90,25 +103,33 @@ class _StrokeChangeCommand(QUndoCommand):
         if self._first:
             self._first = False
             return
-        for stroke in self._removed:
+        for _pid, stroke in self._removed:
             self._canvas.remove_stroke(stroke.id)
-        for stroke in self._added:
-            self._canvas.add_stroke(stroke)
+        for pid, stroke in self._added:
+            self._canvas.add_stroke(stroke, page_id=pid)
 
     def undo(self) -> None:
-        for stroke in self._added:
+        for _pid, stroke in self._added:
             self._canvas.remove_stroke(stroke.id)
-        for stroke in self._removed:
-            self._canvas.add_stroke(stroke)
+        for pid, stroke in self._removed:
+            self._canvas.add_stroke(stroke, page_id=pid)
 
 
 class _ImageChangeCommand(QUndoCommand):
-    """Comando de desfazer/refazer para inserção ou remoção de uma imagem no canvas."""
+    """Comando de desfazer/refazer para inserção ou remoção de uma imagem em uma página."""
 
-    def __init__(self, canvas: DrawingCanvas, image: DrawingImage, added: bool, text: str) -> None:
+    def __init__(
+        self,
+        canvas: DrawingCanvas,
+        image: DrawingImage,
+        page_id: str,
+        added: bool,
+        text: str,
+    ) -> None:
         super().__init__(text)
         self._canvas = canvas
         self._image = image
+        self._page_id = page_id
         self._added = added
         self._first = True
 
@@ -117,7 +138,7 @@ class _ImageChangeCommand(QUndoCommand):
             self._first = False
             return
         if self._added:
-            self._canvas.add_image(self._image)
+            self._canvas.add_image(self._image, page_id=self._page_id)
         else:
             self._canvas.remove_image(self._image.id)
 
@@ -125,7 +146,7 @@ class _ImageChangeCommand(QUndoCommand):
         if self._added:
             self._canvas.remove_image(self._image.id)
         else:
-            self._canvas.add_image(self._image)
+            self._canvas.add_image(self._image, page_id=self._page_id)
 
 
 class _ImageTransformCommand(QUndoCommand):
@@ -153,6 +174,28 @@ class _ImageTransformCommand(QUndoCommand):
 
     def undo(self) -> None:
         self._canvas.set_image_geometry(self._image_id, self._old_rect)
+
+
+class _PageInsertCommand(QUndoCommand):
+    """Comando de desfazer/refazer para inserção de uma nova página em branco/pautada."""
+
+    def __init__(self, canvas: DrawingCanvas, index: int, page: DrawingPage) -> None:
+        super().__init__("Inserir página")
+        self._canvas = canvas
+        self._index = index
+        self._page = page
+        self._first = True
+
+    def redo(self) -> None:
+        self._canvas.insert_page(self._index, self._page)
+        if self._first:
+            self._first = False
+            self._canvas.scroll_to_page(self._index)
+
+    def undo(self) -> None:
+        removed = self._canvas.remove_page(self._page.page_id)
+        if removed is not None:
+            self._index, self._page = removed
 
 
 def _swatch_icon(color_hex: str) -> QIcon:
@@ -250,6 +293,7 @@ class DrawingView(QWidget):
         self.canvas.imageTransformed.connect(self._on_image_transformed)
         self.canvas.imageFilesDropped.connect(self._on_image_files_dropped)
         self.canvas.zoomChanged.connect(self._update_zoom_label)
+        self.canvas.currentPageChanged.connect(self._on_current_page_changed)
         self.canvas.interactionStarted.connect(self.hide_pen_popover)
         self._undo.indexChanged.connect(self._on_stack_changed)
 
@@ -269,6 +313,8 @@ class DrawingView(QWidget):
         self.pen_popover.set_color(self.canvas.color)
 
         self._sync_toolbar_state()
+        self._sync_pdf_controls()
+        self._on_current_page_changed(1, max(1, self.canvas.page_count))
 
     # ------------------------------------------------------------------ #
     # Barra de ferramentas flutuante                                     #
@@ -277,9 +323,10 @@ class DrawingView(QWidget):
     def _tool_button(self, tooltip: str, checkable: bool = True) -> QToolButton:
         btn = QToolButton(self._toolbar)
         btn.setObjectName("DrawToolBtn")
+        btn.setAutoRaise(True)
         btn.setCheckable(checkable)
         btn.setToolTip(tooltip)
-        btn.setIconSize(QSize(16, 16))
+        btn.setIconSize(QSize(15, 15))
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         return btn
@@ -294,14 +341,14 @@ class DrawingView(QWidget):
         self._toolbar = QFrame(self)
         self._toolbar.setObjectName("DrawToolbar")
         row = QHBoxLayout(self._toolbar)
-        row.setContentsMargins(6, 4, 6, 4)
-        row.setSpacing(2)
+        row.setContentsMargins(5, 3, 5, 3)
+        row.setSpacing(1)
 
         # Ferramentas: caneta (com indicador de menu flutuante) / borracha / selecionar imagem
         self.pen_btn = self._tool_button(
             "Caneta — clique novamente para ajustar espessura, pressão e estabilização"
         )
-        self.pen_btn.setIconSize(QSize(24, 16))
+        self.pen_btn.setIconSize(QSize(22, 15))
         self.pen_btn.installEventFilter(self)
         self.eraser_btn = self._tool_button("Borracha de traço (apaga o traço inteiro)")
         self.select_btn = self._tool_button("Selecionar / mover imagens  (Delete para remover)")
@@ -342,18 +389,44 @@ class DrawingView(QWidget):
             row.addWidget(btn)
         row.addWidget(self._separator())
 
-        # Inserir imagem / desfazer / refazer / fundo / resetar visualização
+        # Inserir imagem / desfazer / refazer / páginas / fundo / PDF / zoom / exportar
         self.image_btn = self._tool_button("Inserir imagem  (ou Ctrl+V para colar)", checkable=False)
         self.image_btn.clicked.connect(self.choose_and_insert_image)
         self.undo_btn = self._tool_button("Desfazer  (Ctrl+Z)", checkable=False)
         self.undo_btn.clicked.connect(self.undo)
         self.redo_btn = self._tool_button("Refazer  (Ctrl+Y)", checkable=False)
         self.redo_btn.clicked.connect(self.redo)
+
+        self.add_page_btn = QToolButton(self._toolbar)
+        self.add_page_btn.setObjectName("DrawZoomBtn")
+        self.add_page_btn.setAutoRaise(True)
+        self.add_page_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.add_page_btn.setIconSize(QSize(13, 13))
+        self.add_page_btn.setText("Página")
+        self.add_page_btn.setToolTip("Inserir nova página em branco/pautada logo após a página atual")
+        self.add_page_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_page_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.add_page_btn.clicked.connect(self.insert_blank_page_after_current)
+
+        self.page_label = QLabel("Página 1 de 1", self._toolbar)
+        self.page_label.setObjectName("DrawPageLabel")
+
         self.bg_btn = self._tool_button("Alternar fundo (liso / pontilhado / pautado)", checkable=False)
         self.bg_btn.clicked.connect(self.cycle_background)
 
+        self.invert_pdf_btn = self._tool_button(
+            "Inverter cores do PDF (leitura noturna no tema escuro)",
+            checkable=True,
+        )
+        self.invert_pdf_btn.toggled.connect(self.set_invert_pdf_colors)
+        self.invert_pdf_btn.hide()
+
+        self.export_pdf_btn = self._tool_button("Exportar caderno como PDF anotado  (Ctrl+Shift+E)", checkable=False)
+        self.export_pdf_btn.clicked.connect(self.choose_and_export_pdf)
+
         self.reset_zoom_btn = QToolButton(self._toolbar)
         self.reset_zoom_btn.setObjectName("DrawZoomBtn")
+        self.reset_zoom_btn.setAutoRaise(True)
         self.reset_zoom_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.reset_zoom_btn.setIconSize(QSize(13, 13))
         self.reset_zoom_btn.setText("100%")
@@ -363,12 +436,15 @@ class DrawingView(QWidget):
         self.reset_zoom_btn.clicked.connect(self.reset_zoom)
 
         row.addWidget(self.image_btn)
+        row.addWidget(self.undo_btn)
+        row.addWidget(self.redo_btn)
         row.addWidget(self._separator())
-        for btn in (self.undo_btn, self.redo_btn):
-            row.addWidget(btn)
+        row.addWidget(self.add_page_btn)
+        row.addWidget(self.page_label)
         row.addWidget(self._separator())
         row.addWidget(self.bg_btn)
-        row.addWidget(self._separator())
+        row.addWidget(self.invert_pdf_btn)
+        row.addWidget(self.export_pdf_btn)
         row.addWidget(self.reset_zoom_btn)
 
         self._undo.canUndoChanged.connect(self.undo_btn.setEnabled)
@@ -603,19 +679,21 @@ class DrawingView(QWidget):
     ) -> DrawingImage | None:
         if pixmap.isNull() or pixmap.width() <= 0 or pixmap.height() <= 0:
             return None
+        target_scene = center if center is not None else self.canvas.visible_center_scene()
+        page_id, local_center, page_w, page_h = self.canvas.scene_pos_to_page_local(target_scene)
+
         w = float(pixmap.width())
         h = float(pixmap.height())
-        max_w = PAGE_WIDTH * 0.72
-        max_h = 900.0
+        max_w = page_w * 0.72
+        max_h = min(900.0, page_h * 0.75)
         scale = min(1.0, max_w / w, max_h / h)
         w = max(MIN_IMAGE_SIZE, w * scale)
         h = max(MIN_IMAGE_SIZE, h * scale)
 
-        target = center if center is not None else self.canvas.visible_center_scene()
-        x = min(max(target.x() - w / 2.0, 16.0), max(16.0, PAGE_WIDTH - w - 16.0))
-        y = max(16.0, target.y() - h / 2.0)
+        x = min(max(local_center.x() - w / 2.0, 16.0), max(16.0, page_w - w - 16.0))
+        y = min(max(local_center.y() - h / 2.0, 16.0), max(16.0, page_h - h - 16.0))
         img = DrawingImage(id=new_image_id(), src=rel_src, x=x, y=y, width=w, height=h)
-        self.canvas.insert_image(img, pixmap=pixmap)
+        self.canvas.insert_image(img, pixmap=pixmap, page_id=page_id)
         return img
 
     def insert_qimage(self, qimage: QImage, center: QPointF | None = None) -> DrawingImage | None:
@@ -698,20 +776,111 @@ class DrawingView(QWidget):
                 offset += 24.0
 
     # ------------------------------------------------------------------ #
+    # Páginas e exportação PDF                                           #
+    # ------------------------------------------------------------------ #
+
+    def _on_current_page_changed(self, current: int, total: int) -> None:
+        self.page_label.setText(f"Página {current} de {total}")
+        self._reposition_toolbar()
+
+    def _sync_pdf_controls(self) -> None:
+        has_pdf = self.canvas.has_pdf_pages
+        self.invert_pdf_btn.setVisible(has_pdf)
+        self.invert_pdf_btn.blockSignals(True)
+        self.invert_pdf_btn.setChecked(self.canvas.invert_pdf_colors)
+        self.invert_pdf_btn.blockSignals(False)
+        self._reposition_toolbar()
+
+    def set_invert_pdf_colors(self, invert: bool) -> None:
+        self.canvas.set_invert_pdf_colors(bool(invert))
+        self.invert_pdf_btn.blockSignals(True)
+        self.invert_pdf_btn.setChecked(self.canvas.invert_pdf_colors)
+        self.invert_pdf_btn.blockSignals(False)
+
+    def insert_blank_page_after_current(self) -> DrawingPage:
+        """Insere uma nova folha em branco/pautada logo após a página atual (com suporte a Ctrl+Z)."""
+        self.hide_pen_popover()
+        insert_idx = self.canvas.current_page_index + 1
+        page = DrawingPage(
+            page_id=new_page_id(),
+            type=PAGE_TYPE_BLANK,
+            width=PAGE_WIDTH,
+            height=DEFAULT_BLANK_PAGE_HEIGHT,
+        )
+        self._undo.push(_PageInsertCommand(self.canvas, insert_idx, page))
+        self._sync_pdf_controls()
+        return page
+
+    def export_to_pdf(self, target_path: Path) -> bool:
+        """Exporta o caderno atual (páginas PDF + páginas em branco + imagens + traços) para `target_path`."""
+        base_dir = self._path.parent if self._path is not None else None
+        try:
+            export_annotated_pdf(
+                self.canvas.export_pages(),
+                target_path,
+                base_dir=base_dir,
+                default_background=self.canvas.background,
+            )
+        except (PdfEngineError, OSError) as exc:
+            self.saveFailed.emit(str(exc))
+            return False
+        return True
+
+    def choose_and_export_pdf(self, suggested_stem: str | None = None) -> Path | None:
+        """Abre diálogo para escolher destino e exporta o caderno atual como PDF anotado."""
+        if self._path is None:
+            return None
+        self.hide_pen_popover()
+        self.flush()
+        stem = suggested_stem
+        if not stem:
+            name = self._path.name
+            if name.startswith(".") and name.lower().endswith(".pdf.taedraw"):
+                stem = f"{Path(name[1: -len('.taedraw')]).stem}-anotado"
+            else:
+                stem = self._path.stem
+        default_target = str(self._path.parent / f"{stem}.pdf")
+        target_str, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exportar caderno como PDF anotado",
+            default_target,
+            "Documento PDF (*.pdf)",
+        )
+        if not target_str:
+            return None
+        target = Path(target_str)
+        if target.suffix.lower() != ".pdf":
+            target = target.with_suffix(".pdf")
+        if not self.export_to_pdf(target):
+            QMessageBox.warning(
+                self,
+                "Exportar PDF",
+                f"Não foi possível exportar o PDF em:\n{target}",
+            )
+            return None
+        return target
+
+    # ------------------------------------------------------------------ #
     # Alterações e estado                                                #
     # ------------------------------------------------------------------ #
 
     def _on_stroke_added(self, stroke: Stroke) -> None:
-        self._undo.push(_StrokeChangeCommand(self.canvas, [stroke], [], "Desenhar traço"))
+        pid = self.canvas.stroke_page_id(stroke.id)
+        self._undo.push(_StrokeChangeCommand(self.canvas, [(pid, stroke)], [], "Desenhar traço"))
 
     def _on_strokes_erased(self, strokes: list[Stroke]) -> None:
-        self._undo.push(_StrokeChangeCommand(self.canvas, [], strokes, "Apagar traço"))
+        page_map = self.canvas.last_erased_pages
+        fallback = self.canvas.page_id_at(0)
+        removed = [(page_map.get(s.id, fallback), s) for s in strokes]
+        self._undo.push(_StrokeChangeCommand(self.canvas, [], removed, "Apagar traço"))
 
     def _on_image_added(self, image: DrawingImage) -> None:
-        self._undo.push(_ImageChangeCommand(self.canvas, image, added=True, text="Inserir imagem"))
+        pid = self.canvas.image_page_id(image.id)
+        self._undo.push(_ImageChangeCommand(self.canvas, image, pid, added=True, text="Inserir imagem"))
 
     def _on_image_removed(self, image: DrawingImage) -> None:
-        self._undo.push(_ImageChangeCommand(self.canvas, image, added=False, text="Remover imagem"))
+        pid = self.canvas.last_removed_image_page or self.canvas.page_id_at(0)
+        self._undo.push(_ImageChangeCommand(self.canvas, image, pid, added=False, text="Remover imagem"))
 
     def _on_image_transformed(
         self,
@@ -756,13 +925,14 @@ class DrawingView(QWidget):
         self._save_timer.stop()
         self._path = path
         self.canvas.set_base_dir(path.parent)
-        self.canvas.load(doc.strokes, doc.background, doc.images)
+        self.canvas.load_document(doc)
         self._undo.clear()
         self._undo.setClean()
         self._extra_dirty = False
         self._last_text = text
         self._update_bg_tooltip()
         self._sync_toolbar_state()
+        self._sync_pdf_controls()
         if self.isVisible():
             self.canvas.reset_view()
         else:
@@ -778,6 +948,7 @@ class DrawingView(QWidget):
         self._undo.setClean()
         self._extra_dirty = False
         self._last_text = ""
+        self._sync_pdf_controls()
         self.metaChanged.emit(0, False)
 
     def flush(self) -> bool:
@@ -788,7 +959,7 @@ class DrawingView(QWidget):
             return True
         if not path.exists():
             return True  # arquivo removido/movido externamente: não recria
-        text = dumps_document(self.canvas.strokes(), self.canvas.background, self.canvas.images())
+        text = dumps_document(background=self.canvas.background, pages=self.canvas.export_pages())
         self.aboutToSave.emit()
         try:
             storage.write_note(path, text)
@@ -816,7 +987,10 @@ class DrawingView(QWidget):
         self.image_btn.setIcon(icons.icon("image_plus", strong))
         self.undo_btn.setIcon(icons.icon("undo", strong))
         self.redo_btn.setIcon(icons.icon("redo", strong))
+        self.add_page_btn.setIcon(icons.icon("file_plus", strong, size=14))
         self.bg_btn.setIcon(icons.icon("grid", strong))
+        self.invert_pdf_btn.setIcon(icons.icon("contrast", strong))
+        self.export_pdf_btn.setIcon(icons.icon("download", strong))
         self.reset_zoom_btn.setIcon(icons.icon("rotate_ccw", p.muted))
         for token, btn in self.color_btns.items():
             btn.setIcon(_swatch_icon(resolve_color(token, dark)))

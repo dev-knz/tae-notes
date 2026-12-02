@@ -119,6 +119,21 @@ _PATHS: dict[str, str] = {
         '<line x1="16" x2="22" y1="5" y2="5"/><line x1="19" x2="19" y1="2" y2="8"/>'
         '<circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>'
     ),
+    "file_pdf": (
+        '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>'
+        '<path d="M14 2v4a2 2 0 0 0 2 2h4"/>'
+        '<rect x="7.5" y="12.5" width="9" height="5" rx="1"/>'
+    ),
+    "file_plus": (
+        '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>'
+        '<path d="M14 2v4a2 2 0 0 0 2 2h4"/>'
+        '<path d="M9 15h6M12 12v6"/>'
+    ),
+    "contrast": (
+        '<circle cx="12" cy="12" r="9"/>'
+        '<path d="M12 3v18"/>'
+        '<path d="M12 7.5 16.5 12M12 12.5 16 16.5"/>'
+    ),
 }
 
 _TEMPLATE = (

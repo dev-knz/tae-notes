@@ -319,7 +319,12 @@ class Sidebar(QFrame):
 
     def _create_note_item(self, path: Path, is_pinned: bool, show_rel_folder: bool = False) -> QTreeWidgetItem:
         pin_icon = self._icon("pin")
-        file_icon = self._icon("pen" if storage.is_drawing(path) else "file")
+        if storage.is_pdf(path):
+            file_icon = self._icon("file_pdf")
+        elif storage.is_drawing(path):
+            file_icon = self._icon("pen")
+        else:
+            file_icon = self._icon("file")
         item = QTreeWidgetItem()
         label = path.stem
         try:

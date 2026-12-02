@@ -538,7 +538,7 @@ QToolButton#DrawToolBtn {{
     background: transparent;
     border: 1px solid transparent;
     border-radius: 7px;
-    padding: 5px;
+    padding: 4px;
 }}
 QToolButton#DrawToolBtn:hover {{
     background: {p.hover};
@@ -555,8 +555,8 @@ QToolButton#DrawZoomBtn {{
     color: {p.muted};
     border: 1px solid transparent;
     border-radius: 7px;
-    padding: 4px 7px;
-    font-size: 11.5px;
+    padding: 3px 5px;
+    font-size: 11px;
     font-weight: 600;
 }}
 QToolButton#DrawZoomBtn:hover {{
@@ -565,6 +565,13 @@ QToolButton#DrawZoomBtn:hover {{
 }}
 QToolButton#DrawZoomBtn:pressed {{
     background: {p.selected};
+}}
+QLabel#DrawPageLabel {{
+    color: {p.muted};
+    font-size: 11px;
+    font-weight: 500;
+    padding: 0 4px;
+    background: transparent;
 }}
 QFrame#PenPopover {{
     background: {p.input_bg};

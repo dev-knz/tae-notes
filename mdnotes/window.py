@@ -40,6 +40,7 @@ from .calendar_view import CalendarView
 from .drawing_model import DrawingFormatError
 from .drawing_view import DrawingView
 from .editor import EditorView
+from .pdf_engine import PdfEngineError
 from .right_sidebar import RightSidebar
 from .sidebar import Sidebar
 from .tasks import TaskStore
@@ -397,18 +398,20 @@ class MainWindow(QMainWindow):
         self._update_toggle_icon()
 
     def _current_is_drawing(self) -> bool:
-        return self.current is not None and storage.is_drawing(self.current)
+        return self.current is not None and (
+            storage.is_drawing(self.current) or storage.is_pdf(self.current)
+        )
 
     def _notes_surface(self) -> QWidget:
-        """Widget da aba Notas: canvas de desenho para .taedraw, editor Markdown para o resto."""
+        """Widget da aba Notas: canvas de desenho para .taedraw/.pdf, editor Markdown para o resto."""
         return self.drawing_view if self._current_is_drawing() else self.editor
 
     def _update_surface_controls(self) -> None:
-        """Ferramentas do editor (sumário, código, exportar, busca) não se aplicam a desenhos."""
+        """Ferramentas do editor Markdown (sumário, código, busca) não se aplicam a desenhos/PDFs."""
         is_draw = self._current_is_drawing()
         self.toc_btn.setVisible(not is_draw)
         self.source_btn.setVisible(not is_draw)
-        self.export_btn.setVisible(not is_draw)
+        self.export_btn.setVisible(True)
         if is_draw:
             self.find_bar.hide()
 
@@ -550,12 +553,14 @@ class MainWindow(QMainWindow):
 
     def show_export_menu(self) -> None:
         menu = QMenu(self)
-        has_note = self.current is not None and not self._current_is_drawing()
+        is_draw = self._current_is_drawing()
+        has_note = self.current is not None and not is_draw
         p = theme.palette(self.theme_name)
 
-        pdf_act = menu.addAction(icons.icon("download", p.muted), "Exportar nota como PDF…")
+        pdf_label = "Exportar caderno como PDF anotado…" if is_draw else "Exportar nota como PDF…"
+        pdf_act = menu.addAction(icons.icon("download", p.muted), pdf_label)
         pdf_act.setShortcut("Ctrl+Shift+E")
-        pdf_act.setEnabled(has_note)
+        pdf_act.setEnabled(self.current is not None)
         pdf_act.triggered.connect(self.export_pdf)
 
         html_act = menu.addAction(icons.icon("code", p.muted), "Exportar nota como HTML…")
@@ -574,7 +579,11 @@ class MainWindow(QMainWindow):
         menu.exec(pos)
 
     def export_pdf(self) -> None:
-        if not self.current or self._current_is_drawing():
+        if not self.current:
+            return
+        if self._current_is_drawing():
+            suggested = f"{self.current.stem}-anotado" if storage.is_pdf(self.current) else self.current.stem
+            self.drawing_view.choose_and_export_pdf(suggested_stem=suggested)
             return
         default_target = str(self.current.with_suffix(".pdf"))
         target_str, _ = QFileDialog.getSaveFileName(
@@ -747,6 +756,11 @@ class MainWindow(QMainWindow):
         if folder and folder != self.folder:
             self._flush_then(lambda: self.set_folder(folder))
 
+    def _watched_active_file(self) -> Path | None:
+        if self._current_is_drawing() and self.drawing_view.path is not None:
+            return self.drawing_view.path
+        return self.current
+
     def _sync_watcher(self) -> None:
         if self._watcher.directories():
             self._watcher.removePaths(self._watcher.directories())
@@ -756,13 +770,15 @@ class MainWindow(QMainWindow):
             dirs = [str(d) for d in storage.iter_all_dirs(self.folder)]
             if dirs:
                 self._watcher.addPaths(dirs)
-        if self.current and self.current.is_file():
-            self._watcher.addPath(str(self.current))
+        watched = self._watched_active_file()
+        if watched and watched.is_file():
+            self._watcher.addPath(str(watched))
 
     def _on_watched_file_changed(self, _path_str: str) -> None:
-        if self.current and self.current.is_file():
-            if str(self.current) not in self._watcher.files():
-                self._watcher.addPath(str(self.current))
+        watched = self._watched_active_file()
+        if watched and watched.is_file():
+            if str(watched) not in self._watcher.files():
+                self._watcher.addPath(str(watched))
         if time.monotonic() < self._ignore_file_events_until:
             return
         self._file_reload_timer.start()
@@ -800,7 +816,7 @@ class MainWindow(QMainWindow):
             self.editor.load_document(self.current, disk_text, focus=False)
 
     def _check_external_drawing_change(self) -> None:
-        path = self.current
+        path = self.drawing_view.path
         if path is None or not path.is_file() or self.drawing_view.is_dirty:
             return
         try:
@@ -902,24 +918,35 @@ class MainWindow(QMainWindow):
             return " / ".join(rel.parts)
         return path.stem
 
-    def _load_drawing(self, path: Path) -> None:
+    def _load_drawing(self, notebook_path: Path, display_path: Path | None = None) -> None:
+        shown = display_path if display_path is not None else notebook_path
         try:
-            self.drawing_view.load_file(path)
+            self.drawing_view.load_file(notebook_path)
         except (OSError, DrawingFormatError) as exc:
-            QMessageBox.warning(self, __app_name__, f"Não foi possível abrir o desenho:\n{exc}")
+            QMessageBox.warning(self, __app_name__, f"Não foi possível abrir o caderno:\n{exc}")
             self._refresh_list()
             return
-        self.current = path
+        self.current = shown
         self._last_disk_text = ""
         self._editor_dirty = False
         self._sync_watcher()
-        self.sidebar.select(path)
-        self.title_label.setText(self._format_title(path))
-        self.settings.setValue("lastNote", str(path))
+        self.sidebar.select(shown)
+        self.title_label.setText(self._format_title(shown))
+        self.settings.setValue("lastNote", str(shown))
         self._show_notes_surface()
         self._on_drawing_meta(self.drawing_view.canvas.stroke_count, False)
 
     def _load(self, path: Path, focus: bool = False) -> None:
+        if storage.is_pdf(path):
+            try:
+                self._ignore_file_events_until = time.monotonic() + 0.65
+                notebook = storage.ensure_pdf_notebook(path)
+            except (OSError, PdfEngineError) as exc:
+                QMessageBox.warning(self, __app_name__, f"Não foi possível abrir o PDF:\n{exc}")
+                self._refresh_list()
+                return
+            self._load_drawing(notebook, display_path=path)
+            return
         if storage.is_drawing(path):
             self._load_drawing(path)
             return
@@ -1129,9 +1156,18 @@ class MainWindow(QMainWindow):
             self._retarget_current(new_path / self.current.relative_to(old_path))
 
     def _retarget_current(self, new_path: Path) -> None:
-        """Atualiza o item aberto (nota ou desenho) após renomear/mover para `new_path`."""
+        """Atualiza o item aberto (nota, desenho ou PDF) após renomear/mover para `new_path`."""
         self.current = new_path
-        if storage.is_drawing(new_path):
+        if storage.is_pdf(new_path):
+            companion = storage.pdf_annotation_path(new_path)
+            if companion.is_file():
+                try:
+                    self.drawing_view.load_file(companion)
+                except (OSError, DrawingFormatError):
+                    self.drawing_view.set_path(companion)
+            else:
+                self.drawing_view.set_path(companion)
+        elif storage.is_drawing(new_path):
             self.drawing_view.set_path(new_path)
         else:
             self.editor.set_doc_id(new_path)
@@ -1191,10 +1227,12 @@ class MainWindow(QMainWindow):
     def delete_note(self, path: Path) -> None:
         is_dir = path.is_dir()
         label = path.name if is_dir else path.stem
+        is_pdf_file = not is_dir and storage.is_pdf(path)
         is_draw = not is_dir and storage.is_drawing(path)
-        kind = "pasta" if is_dir else ("desenho" if is_draw else "nota")
-        article = "O" if is_draw else "A"
-        moved = "movido" if is_draw else "movida"
+        is_masc = is_draw or is_pdf_file
+        kind = "pasta" if is_dir else ("PDF" if is_pdf_file else ("desenho" if is_draw else "nota"))
+        article = "O" if is_masc else "A"
+        moved = "movido" if is_masc else "movida"
         box = QMessageBox(self)
         box.setWindowTitle(f"Excluir {kind}")
         box.setIcon(QMessageBox.Icon.NoIcon)
