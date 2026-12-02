@@ -118,13 +118,23 @@ class DrawingModelAndStorageTests(unittest.TestCase):
             suavizacao=65,
             ajuste_formas=False,
             riscar_apagar=False,
+            botao_borracha=True,
         )
         raw = json.loads(pen.to_json())
         self.assertEqual(
             set(raw),
-            {"espessura", "sensibilidade_pressao", "curva_gamma", "suavizacao", "ajuste_formas", "riscar_apagar"},
+            {
+                "espessura",
+                "sensibilidade_pressao",
+                "curva_gamma",
+                "suavizacao",
+                "ajuste_formas",
+                "riscar_apagar",
+                "botao_borracha",
+            },
         )
         self.assertEqual(PenSettings.from_json(pen.to_json()), pen)
+        self.assertFalse(PenSettings().botao_borracha)
 
         # Limites fora da faixa e JSON corrompido são normalizados com segurança
         clamped = PenSettings(espessura=99.0, sensibilidade_pressao=200, curva_gamma=-99, suavizacao=-10).clamped()
@@ -244,15 +254,33 @@ class SidebarDrawingTests(unittest.TestCase):
             gc.collect()
 
 
-def _tablet_event(kind, x: float, y: float, pressure: float, button=None) -> QTabletEvent:
+_ERASER_DEVICE: QPointingDevice | None = None
+
+
+def _tablet_event(kind, x: float, y: float, pressure: float, button=None, pointer=None) -> QTabletEvent:
+    global _ERASER_DEVICE
     pressed = kind != QEvent.Type.TabletRelease
     if button is None:
         btn = Qt.MouseButton.LeftButton if pressed else Qt.MouseButton.NoButton
     else:
         btn = button if pressed else Qt.MouseButton.NoButton
+    if pointer == QPointingDevice.PointerType.Eraser:
+        if _ERASER_DEVICE is None:
+            _ERASER_DEVICE = QPointingDevice(
+                "eraser",
+                2,
+                QPointingDevice.DeviceType.Stylus,
+                QPointingDevice.PointerType.Eraser,
+                QPointingDevice.Capability.Position | QPointingDevice.Capability.Pressure,
+                1,
+                3,
+            )
+        dev = _ERASER_DEVICE
+    else:
+        dev = QPointingDevice.primaryPointingDevice()
     pos = QPointF(x, y)
     return QTabletEvent(
-        kind, QPointingDevice.primaryPointingDevice(), pos, pos, pressure,
+        kind, dev, pos, pos, pressure,
         0.0, 0.0, 0.0, 0.0, 0.0, Qt.KeyboardModifier.NoModifier, btn, btn,
     )
 
@@ -521,8 +549,21 @@ class DrawingCanvasTests(unittest.TestCase):
         self._draw_with_pen(100, 320, n=10)
         self.assertEqual(c.stroke_count, 2)
         self.assertEqual(c.tool, TOOL_PEN)
+        self.assertFalse(c.pen_settings.botao_borracha)
 
-        # Botão lateral (RightButton) apaga temporariamente sem mudar self.tool
+        # Por padrão (botao_borracha=False), botão lateral NÃO apaga traços acidentalmente
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 160, 178, 0.5, button=Qt.MouseButton.RightButton))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 170, 180, 0.5, button=Qt.MouseButton.RightButton))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 170, 180, 0.0, button=Qt.MouseButton.RightButton))
+        self.assertEqual(len(self.erased), 0)
+        self.assertGreaterEqual(c.stroke_count, 2)
+
+        # Remove o traço extra desenhado acima para manter apenas os 2 originais
+        while c.stroke_count > 2:
+            c.remove_stroke(c.strokes()[-1].id)
+
+        # Ao habilitar botao_borracha=True, botão lateral (RightButton / MiddleButton) apaga temporariamente
+        c.set_pen_settings(PenSettings(botao_borracha=True))
         c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 160, 178, 0.5, button=Qt.MouseButton.RightButton))
         c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 170, 180, 0.5, button=Qt.MouseButton.RightButton))
         c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 170, 180, 0.0, button=Qt.MouseButton.RightButton))
@@ -530,7 +571,6 @@ class DrawingCanvasTests(unittest.TestCase):
         self.assertEqual(len(self.erased), 1)
         self.assertEqual(c.tool, TOOL_PEN)
 
-        # Botão lateral (MiddleButton) também funciona como borracha temporária
         c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 160, 338, 0.5, button=Qt.MouseButton.MiddleButton))
         c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 160, 338, 0.0, button=Qt.MouseButton.MiddleButton))
         self.assertEqual(c.stroke_count, 0)
@@ -539,6 +579,28 @@ class DrawingCanvasTests(unittest.TestCase):
         # Ao soltar o botão lateral, o próximo traço normal volta a desenhar com a caneta
         self._draw_with_pen(100, 200, n=6)
         self.assertEqual(c.stroke_count, 1)
+
+        # Ponta borracha física (PointerType.Eraser) continua funcionando mesmo com botao_borracha=False
+        c.set_pen_settings(PenSettings(botao_borracha=False))
+        c.tabletEvent(
+            _tablet_event(
+                QEvent.Type.TabletPress,
+                130,
+                210,
+                0.5,
+                pointer=QPointingDevice.PointerType.Eraser,
+            )
+        )
+        c.tabletEvent(
+            _tablet_event(
+                QEvent.Type.TabletRelease,
+                130,
+                210,
+                0.0,
+                pointer=QPointingDevice.PointerType.Eraser,
+            )
+        )
+        self.assertEqual(c.stroke_count, 0)
 
     def test_scribble_to_erase_removes_pen_and_highlighter_atomically(self) -> None:
         c = self.canvas
@@ -810,6 +872,8 @@ class DrawingViewTests(unittest.TestCase):
         self.assertNotEqual(pts_before, pts_after)
         self.assertTrue(all(abs(p - 1.0) < 1e-6 for _x, _y, p in pts_after))
 
+        self.assertFalse(pop.side_button_eraser_toggle.isChecked())
+
         # JSON salvo nas configurações locais contém as chaves esperadas
         raw_saved = self.settings.value(PEN_SETTINGS_KEY, "", str)
         self.assertEqual(
@@ -821,6 +885,7 @@ class DrawingViewTests(unittest.TestCase):
                 "suavizacao": 80,
                 "ajuste_formas": True,
                 "riscar_apagar": True,
+                "botao_borracha": False,
             },
         )
 

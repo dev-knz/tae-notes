@@ -531,6 +531,7 @@ class DrawingCanvas(QGraphicsView):
                 suavizacao=self._pen_settings.suavizacao,
                 ajuste_formas=self._pen_settings.ajuste_formas,
                 riscar_apagar=self._pen_settings.riscar_apagar,
+                botao_borracha=self._pen_settings.botao_borracha,
             ).clamped()
 
     @property
@@ -1130,14 +1131,16 @@ class DrawingCanvas(QGraphicsView):
     # Eventos: caneta (prioridade), mouse (fallback) e drag-and-drop     #
     # ------------------------------------------------------------------ #
 
-    @staticmethod
-    def _is_tablet_eraser(event: QTabletEvent) -> bool:
-        """Retorna True se a ponta borracha ou o botão lateral da caneta estiver acionado."""
+    def _is_tablet_eraser(self, event: QTabletEvent) -> bool:
+        """Retorna True para ponta borracha física ou botão lateral (quando habilitado nas preferências)."""
+        if event.pointerType() == QPointingDevice.PointerType.Eraser:
+            return True
+        if not self._pen_settings.botao_borracha:
+            return False
         side_buttons = Qt.MouseButton.RightButton | Qt.MouseButton.MiddleButton
-        return (
-            event.pointerType() == QPointingDevice.PointerType.Eraser
-            or bool(event.buttons() & side_buttons)
-            or event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton)
+        return bool(event.buttons() & side_buttons) or event.button() in (
+            Qt.MouseButton.RightButton,
+            Qt.MouseButton.MiddleButton,
         )
 
     def tabletEvent(self, event: QTabletEvent) -> None:

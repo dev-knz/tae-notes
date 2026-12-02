@@ -269,6 +269,12 @@ class PenSettingsPopover(QFrame):
             "Rabiscar em zigue-zague sobre traços",
             "Riscar para apagar: faça um zigue-zague rápido sobre traços de caneta ou marca-texto para apagá-los sem trocar de ferramenta",
         )
+        self.side_button_eraser_toggle = self._add_toggle_row(
+            layout,
+            "Botão lateral como borracha",
+            "Segurar botão da caneta para apagar",
+            "Quando ativo, segurar o botão lateral da caneta ativa a borracha temporariamente. Desative para evitar apagamentos acidentais ao escrever.",
+        )
 
         self.width_slider.valueChanged.connect(self._on_controls_changed)
         self.sensitivity_slider.valueChanged.connect(self._on_controls_changed)
@@ -276,6 +282,7 @@ class PenSettingsPopover(QFrame):
         self.smoothing_slider.valueChanged.connect(self._on_controls_changed)
         self.shape_snap_toggle.toggled.connect(self._on_controls_changed)
         self.scribble_erase_toggle.toggled.connect(self._on_controls_changed)
+        self.side_button_eraser_toggle.toggled.connect(self._on_controls_changed)
 
         self.set_pen_settings(self._settings, emit=False)
         self.apply_theme(self._palette)
@@ -376,6 +383,7 @@ class PenSettingsPopover(QFrame):
             self.smoothing_slider.setValue(clamped.suavizacao)
             self.shape_snap_toggle.setChecked(clamped.ajuste_formas)
             self.scribble_erase_toggle.setChecked(clamped.riscar_apagar)
+            self.side_button_eraser_toggle.setChecked(clamped.botao_borracha)
             self._update_value_labels()
         finally:
             self._syncing = False
@@ -392,6 +400,7 @@ class PenSettingsPopover(QFrame):
         self.preview.apply_theme(p)
         self.shape_snap_toggle.apply_theme(p)
         self.scribble_erase_toggle.apply_theme(p)
+        self.side_button_eraser_toggle.apply_theme(p)
         self.update()
 
     def reset_defaults(self) -> None:
@@ -417,6 +426,7 @@ class PenSettingsPopover(QFrame):
             suavizacao=self.smoothing_slider.value(),
             ajuste_formas=self.shape_snap_toggle.isChecked(),
             riscar_apagar=self.scribble_erase_toggle.isChecked(),
+            botao_borracha=self.side_button_eraser_toggle.isChecked(),
         ).clamped()
         self._settings = updated
         self._update_value_labels()

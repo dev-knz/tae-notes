@@ -38,6 +38,7 @@ DEFAULT_PRESSURE_CURVE = 0          # -50 (macia) a +50 (firme)
 DEFAULT_SMOOTHING = 25              # 0% a 100%
 DEFAULT_SHAPE_SNAP = True           # Ajuste automático de formas (Desenhar e Segurar)
 DEFAULT_SCRIBBLE_ERASE = True       # Riscar em zigue-zague para apagar (Scribble-to-Erase)
+DEFAULT_SIDE_BUTTON_ERASER = False  # Botão lateral da caneta como borracha temporária (opcional)
 MIN_PRESSURE_WIDTH_RATIO = 0.15
 
 BACKGROUNDS: tuple[str, ...] = ("plain", "dots", "lines")
@@ -221,6 +222,7 @@ class PenSettings:
     suavizacao: int = DEFAULT_SMOOTHING
     ajuste_formas: bool = DEFAULT_SHAPE_SNAP
     riscar_apagar: bool = DEFAULT_SCRIBBLE_ERASE
+    botao_borracha: bool = DEFAULT_SIDE_BUTTON_ERASER
 
     def clamped(self) -> "PenSettings":
         width = float(self.espessura)
@@ -244,6 +246,7 @@ class PenSettings:
             suavizacao=smooth_int,
             ajuste_formas=bool(self.ajuste_formas),
             riscar_apagar=bool(self.riscar_apagar),
+            botao_borracha=bool(self.botao_borracha),
         )
 
     def to_dict(self) -> dict[str, float | int | bool]:
@@ -255,6 +258,7 @@ class PenSettings:
             "suavizacao": c.suavizacao,
             "ajuste_formas": c.ajuste_formas,
             "riscar_apagar": c.riscar_apagar,
+            "botao_borracha": c.botao_borracha,
         }
 
     def to_json(self) -> str:
@@ -278,6 +282,8 @@ class PenSettings:
         snap = raw_snap if isinstance(raw_snap, bool) else defaults.ajuste_formas
         raw_scribble = data.get("riscar_apagar", defaults.riscar_apagar)
         scribble = raw_scribble if isinstance(raw_scribble, bool) else defaults.riscar_apagar
+        raw_side_btn = data.get("botao_borracha", defaults.botao_borracha)
+        side_btn = raw_side_btn if isinstance(raw_side_btn, bool) else defaults.botao_borracha
 
         return cls(
             espessura=_num("espessura", defaults.espessura),
@@ -286,6 +292,7 @@ class PenSettings:
             suavizacao=int(round(_num("suavizacao", defaults.suavizacao))),
             ajuste_formas=snap,
             riscar_apagar=scribble,
+            botao_borracha=side_btn,
         ).clamped()
 
     @classmethod
