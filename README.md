@@ -40,6 +40,9 @@ Aplicativo desktop minimalista em **Python + PySide6** para anotações em Markd
 - **Barra Lateral Direita — Timer Pomodoro e Lista de Tarefas (`Ctrl+Shift+\` / `Ctrl+Alt+B`)**:
   - **Timer Pomodoro**: modos de **Foco** (25 min), **Pausa curta** (5 min) e **Pausa longa** (15 min a cada 4 ciclos), ajuste rápido de duração (`-` / `+`), barra de progresso, contador de ciclos concluídos e controles de iniciar/pausar, reiniciar e pular etapa.
   - **Lista de Tarefas persistente (`Ctrl+Shift+T`)**: adicione tarefas rapidamente, marque como concluídas, edite inline com duplo-clique ou `F2`, reordene e limpe tarefas concluídas com salvamento automático.
+- **Aba de Calendário com Tarefas por Dia (`Ctrl+1` / `Ctrl+2` / `Ctrl+Shift+C`)**:
+  - Alterne entre **Notas** e **Calendário** diretamente pela barra superior.
+  - Navegue entre meses, volte para **Hoje**, clique ou dê duplo-clique em qualquer dia para marcar tarefas, conclua, edite inline, reagende para outras datas ou agende tarefas existentes da barra lateral — tudo sincronizado em tempo real com a Lista de Tarefas e adaptado aos temas Claro e Escuro.
 
 ### 3. Auto-save, Monitoramento Externo, Temas e Linux
 - **Auto-save atômico + recarregamento externo**:
@@ -109,6 +112,8 @@ python -m unittest discover -s tests -v
 | `Ctrl+\` ou `Ctrl+Shift+B` | Mostrar / ocultar barra lateral esquerda |
 | `Ctrl+Shift+\` ou `Ctrl+Alt+B` | Mostrar / ocultar barra lateral direita (Pomodoro e Tarefas) |
 | `Ctrl+Shift+T` | Focar campo de nova tarefa na barra lateral direita |
+| `Ctrl+1` / `Ctrl+2` | Alternar para a aba **Notas** ou **Calendário** |
+| `Ctrl+Shift+C` | Alternar entre as abas **Notas** e **Calendário** |
 | `Ctrl+Shift+L` | Alternar entre Tema Claro e Tema Escuro |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Ajustar zoom do editor |
 | `Ctrl+Clique` em link | Abrir nota interna (`.md`) ou link externo no navegador |
