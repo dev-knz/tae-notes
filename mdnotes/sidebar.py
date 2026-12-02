@@ -107,6 +107,7 @@ class _NoteTreeWidget(QTreeWidget):
 class Sidebar(QFrame):
     noteActivated = Signal(Path)
     newNoteRequested = Signal(Path)       # diretório onde criar a nota
+    newDrawingRequested = Signal(Path)    # diretório onde criar o desenho (.taedraw)
     newFolderRequested = Signal(Path)     # diretório onde criar a subpasta
     renameRequested = Signal(Path, str)
     renameFinished = Signal()
@@ -177,6 +178,15 @@ class Sidebar(QFrame):
         self.new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_btn.clicked.connect(lambda: self.newNoteRequested.emit(self.target_directory()))
 
+        self.new_drawing_btn = QPushButton("Novo desenho")
+        self.new_drawing_btn.setObjectName("SidebarAction")
+        self.new_drawing_btn.setToolTip("Criar caderno de desenho à mão livre  (Ctrl+Shift+D)")
+        self.new_drawing_btn.setIconSize(QSize(15, 15))
+        self.new_drawing_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_drawing_btn.clicked.connect(
+            lambda: self.newDrawingRequested.emit(self.target_directory())
+        )
+
         self.new_folder_btn = QToolButton()
         self.new_folder_btn.setToolTip("Nova subpasta  (Ctrl+Shift+N)")
         self.new_folder_btn.setIconSize(QSize(15, 15))
@@ -198,12 +208,18 @@ class Sidebar(QFrame):
         self.delete_btn.clicked.connect(self._delete_selected)
 
         new_row = QHBoxLayout()
-        new_row.setContentsMargins(8, 0, 8, 6)
+        new_row.setContentsMargins(8, 0, 8, 0)
         new_row.setSpacing(2)
         new_row.addWidget(self.new_btn, 1)
-        new_row.addWidget(self.new_folder_btn)
-        new_row.addWidget(self.rename_btn)
-        new_row.addWidget(self.delete_btn)
+        new_row.addWidget(self.new_drawing_btn, 1)
+
+        tools_row = QHBoxLayout()
+        tools_row.setContentsMargins(8, 0, 8, 6)
+        tools_row.setSpacing(2)
+        tools_row.addStretch(1)
+        tools_row.addWidget(self.new_folder_btn)
+        tools_row.addWidget(self.rename_btn)
+        tools_row.addWidget(self.delete_btn)
 
         # Árvore de pastas e notas com Drag & Drop
         self.tree = _NoteTreeWidget(self)
@@ -256,6 +272,7 @@ class Sidebar(QFrame):
         layout.addLayout(header)
         layout.addLayout(search_row)
         layout.addLayout(new_row)
+        layout.addLayout(tools_row)
         layout.addWidget(self.empty_label)
         layout.addWidget(self.tree, 1)
         layout.addLayout(footer)
@@ -302,7 +319,7 @@ class Sidebar(QFrame):
 
     def _create_note_item(self, path: Path, is_pinned: bool, show_rel_folder: bool = False) -> QTreeWidgetItem:
         pin_icon = self._icon("pin")
-        file_icon = self._icon("file")
+        file_icon = self._icon("pen" if storage.is_drawing(path) else "file")
         item = QTreeWidgetItem()
         label = path.stem
         try:
@@ -492,6 +509,7 @@ class Sidebar(QFrame):
         self._palette = p
         self.folder_btn.setIcon(icons.icon("folder", p.muted))
         self.new_btn.setIcon(icons.icon("plus", p.muted))
+        self.new_drawing_btn.setIcon(icons.icon("pen", p.muted))
         self.new_folder_btn.setIcon(icons.icon("folder_plus", p.muted))
         self.rename_btn.setIcon(icons.icon("pencil", p.muted))
         self.delete_btn.setIcon(icons.icon("trash", p.muted))
@@ -527,6 +545,7 @@ class Sidebar(QFrame):
         folder_icon = self._icon("folder")
         file_icon = self._icon("file")
         pin_icon = self._icon("pin")
+        draw_icon = self._icon("pen")
         for i in range(parent.childCount()):
             child = parent.child(i)
             path = Path(child.data(0, PATH_ROLE))
@@ -535,7 +554,10 @@ class Sidebar(QFrame):
                 child.setIcon(0, folder_icon)
                 self._refresh_tree_icons(child)
             else:
-                child.setIcon(0, pin_icon if path in self._pinned else file_icon)
+                if path in self._pinned:
+                    child.setIcon(0, pin_icon)
+                else:
+                    child.setIcon(0, draw_icon if storage.is_drawing(path) else file_icon)
 
     def _on_search_changed(self, text: str = "") -> None:
         if not text.strip():
@@ -653,10 +675,13 @@ class Sidebar(QFrame):
         new_note = menu.addAction(self._icon("plus"), "Nova nota aqui")
         new_note.triggered.connect(lambda: self.newNoteRequested.emit(target_dir))
 
+        new_draw = menu.addAction(self._icon("pen"), "Novo desenho aqui")
+        new_draw.triggered.connect(lambda: self.newDrawingRequested.emit(target_dir))
+
         new_sub = menu.addAction(self._icon("folder_plus"), "Nova subpasta")
         new_sub.triggered.connect(lambda: self.newFolderRequested.emit(target_dir))
 
-        if self._current_note is not None:
+        if self._current_note is not None and not storage.is_drawing(self._current_note):
             menu.addSeparator()
             exp_pdf = menu.addAction(self._icon("download"), "Exportar nota como PDF…")
             exp_pdf.triggered.connect(self.exportPdfRequested)

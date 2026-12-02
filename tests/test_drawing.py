@@ -9,7 +9,10 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from mdnotes import storage
+from PySide6.QtWidgets import QApplication
+
+from mdnotes import storage, theme
+from mdnotes.sidebar import PATH_ROLE, Sidebar
 from mdnotes.drawing_model import (
     DrawingFormatError,
     Stroke,
@@ -81,6 +84,38 @@ class DrawingModelAndStorageTests(unittest.TestCase):
         storage.clear_search_cache()
         self.assertIn(d, storage.search_notes(self.root, "planta"))
         self.assertNotIn(d, storage.search_notes(self.root, "formato"))
+
+
+class SidebarDrawingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._app = QApplication.instance() or QApplication([])
+
+    def test_new_drawing_button_and_tree_item(self) -> None:
+        import gc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            drawing = storage.create_drawing(root, "Rabisco")
+            sidebar = Sidebar()
+            sidebar.apply_theme(theme.palette(theme.LIGHT), False)
+            sidebar.set_folder(root)
+            sidebar.set_notes(storage.list_notes(root), None)
+
+            emitted: list[Path] = []
+            sidebar.newDrawingRequested.connect(emitted.append)
+            sidebar.new_drawing_btn.click()
+            self.assertEqual(emitted, [root])
+            self.assertEqual(sidebar.new_drawing_btn.text(), "Novo desenho")
+
+            item = sidebar.tree.invisibleRootItem().child(0)
+            self.assertEqual(Path(item.data(0, PATH_ROLE)), drawing)
+            self.assertFalse(item.icon(0).isNull())
+
+            sidebar.close()
+            sidebar.deleteLater()
+            self._app.processEvents()
+            gc.collect()
 
 
 if __name__ == "__main__":
