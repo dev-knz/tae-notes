@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -9,21 +10,27 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
 from PySide6.QtGui import QPointingDevice, QTabletEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
 from mdnotes.drawing_canvas import TOOL_ERASER, TOOL_PEN, DrawingCanvas, StrokeItem
-from mdnotes.drawing_view import DrawingView
+from mdnotes.drawing_view import PEN_SETTINGS_KEY, DrawingView
 from mdnotes.sidebar import PATH_ROLE, Sidebar
 from mdnotes.drawing_model import (
     DrawingFormatError,
+    PenSettings,
     Stroke,
+    apply_pressure_curve,
     dumps_document,
+    ema_step,
+    gamma_from_curve,
     loads_document,
     resolve_color,
+    segment_width_for_pressure,
+    smooth_stroke_points,
 )
 
 
@@ -89,6 +96,69 @@ class DrawingModelAndStorageTests(unittest.TestCase):
         storage.clear_search_cache()
         self.assertIn(d, storage.search_notes(self.root, "planta"))
         self.assertNotIn(d, storage.search_notes(self.root, "formato"))
+
+    def test_pen_settings_clamping_and_json_roundtrip(self) -> None:
+        pen = PenSettings(espessura=5.4, sensibilidade_pressao=40, curva_gamma=-25, suavizacao=65)
+        raw = json.loads(pen.to_json())
+        self.assertEqual(set(raw), {"espessura", "sensibilidade_pressao", "curva_gamma", "suavizacao"})
+        self.assertEqual(PenSettings.from_json(pen.to_json()), pen)
+
+        # Limites fora da faixa e JSON corrompido são normalizados com segurança
+        clamped = PenSettings(espessura=99.0, sensibilidade_pressao=200, curva_gamma=-99, suavizacao=-10).clamped()
+        self.assertEqual(clamped, PenSettings(espessura=12.0, sensibilidade_pressao=100, curva_gamma=-50, suavizacao=0))
+        self.assertEqual(PenSettings.from_json("{invalido"), PenSettings())
+
+    def test_pressure_curve_sensitivity_and_gamma(self) -> None:
+        # Sensibilidade 0% -> monoline (espessura uniforme para qualquer pressão)
+        for p in (0.0, 0.25, 0.5, 1.0):
+            eff = apply_pressure_curve(p, sensitivity=0, curva_gamma=25)
+            self.assertAlmostEqual(eff, 1.0, places=6)
+            self.assertAlmostEqual(segment_width_for_pressure(4.0, eff), 4.0, places=6)
+
+        # Sensibilidade 100% -> variação expressiva entre leve e forte
+        low = apply_pressure_curve(0.1, sensitivity=100, curva_gamma=0)
+        high = apply_pressure_curve(1.0, sensitivity=100, curva_gamma=0)
+        self.assertLess(segment_width_for_pressure(4.0, low), segment_width_for_pressure(4.0, high) * 0.4)
+
+        # Curva gamma: -50 (macia) engrossa mais rápido; +50 (firme) exige mais força
+        self.assertLess(gamma_from_curve(-50), 1.0)
+        self.assertAlmostEqual(gamma_from_curve(0), 1.0, places=6)
+        self.assertGreater(gamma_from_curve(50), 1.0)
+        soft = apply_pressure_curve(0.4, sensitivity=100, curva_gamma=-50)
+        neutral = apply_pressure_curve(0.4, sensitivity=100, curva_gamma=0)
+        firm = apply_pressure_curve(0.4, sensitivity=100, curva_gamma=50)
+        self.assertGreater(soft, neutral)
+        self.assertGreater(neutral, firm)
+
+    def test_ema_and_chaikin_smoothing_reduce_tremor(self) -> None:
+        self.assertEqual(ema_step(10.0, 20.0, 50.0, 80.0, smoothing=0), (50.0, 80.0))
+        ex, ey = ema_step(10.0, 20.0, 50.0, 80.0, smoothing=100)
+        self.assertGreater(ex, 10.0)
+        self.assertLess(ex, 25.0)
+        self.assertGreater(ey, 20.0)
+        self.assertLess(ey, 40.0)
+
+        # Linha horizontal (y=100) com tremor vertical interno (±8 px)
+        noisy = [
+            (float(i * 10), 100.0 if i in (0, 14) else 100.0 + (8.0 if i % 2 else -8.0), 0.7)
+            for i in range(15)
+        ]
+        self.assertEqual(smooth_stroke_points(noisy, smoothing=0), noisy)
+
+        med = smooth_stroke_points(noisy, smoothing=45)
+        strong = smooth_stroke_points(noisy, smoothing=95)
+        # Extremidades preservadas exatamente
+        self.assertEqual(med[0], noisy[0])
+        self.assertEqual(med[-1], noisy[-1])
+        self.assertEqual(strong[0], noisy[0])
+        self.assertEqual(strong[-1], noisy[-1])
+
+        def _tremor(pts: list[tuple[float, float, float]]) -> float:
+            inner = pts[1:-1]
+            return sum(abs(y - 100.0) for _x, y, _p in inner) / max(1, len(inner))
+
+        self.assertLess(_tremor(med), _tremor(noisy))
+        self.assertLess(_tremor(strong), _tremor(med))
 
 
 class SidebarDrawingTests(unittest.TestCase):
@@ -247,6 +317,56 @@ class DrawingCanvasTests(unittest.TestCase):
         self.assertEqual(c._paper, "#1e1e1e")
         self.assertTrue(all(isinstance(i, StrokeItem) for i in c._items.values()))
 
+    def test_canvas_pressure_sensitivity_and_gamma(self) -> None:
+        c = self.canvas
+        # Sensibilidade 0% -> traço monoline (pressão efetiva constante = 1.0)
+        c.set_pen_settings(PenSettings(espessura=4.0, sensibilidade_pressao=0, curva_gamma=0, suavizacao=0))
+        self._draw_with_pen(100, 120, n=6)
+        monoline = self.added[-1]
+        self.assertTrue(all(abs(p - 1.0) < 1e-6 for _x, _y, p in monoline.points))
+
+        # Curva macia (-50) vs firme (+50) na mesma pressão intermediária (0.4)
+        def _draw_const_pressure(y0: float, curve: int) -> Stroke:
+            c.set_pen_settings(PenSettings(espessura=4.0, sensibilidade_pressao=100, curva_gamma=curve, suavizacao=0))
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 100, y0, 0.4))
+            for i in range(1, 6):
+                c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 100 + i * 16, y0, 0.4))
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 180, y0, 0.0))
+            return self.added[-1]
+
+        soft_stroke = _draw_const_pressure(220, -50)
+        firm_stroke = _draw_const_pressure(280, 50)
+        soft_item = c._items[soft_stroke.id]
+        firm_item = c._items[firm_stroke.id]
+        self.assertGreater(soft_stroke.points[2][2], firm_stroke.points[2][2])
+        self.assertGreater(
+            soft_item.segment_width(soft_stroke.points[2][2]),
+            firm_item.segment_width(firm_stroke.points[2][2]),
+        )
+
+    def test_canvas_ema_and_chaikin_stabilization(self) -> None:
+        c = self.canvas
+
+        def _draw_jittery(y_center: float, smoothing: int) -> Stroke:
+            c.set_pen_settings(PenSettings(espessura=3.4, sensibilidade_pressao=75, curva_gamma=0, suavizacao=smoothing))
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 100, y_center, 0.6))
+            for i in range(1, 14):
+                dy = 12.0 if i % 2 else -12.0
+                c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 100 + i * 14, y_center + dy, 0.6))
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 100 + 14 * 14, y_center, 0.0))
+            return self.added[-1]
+
+        raw_stroke = _draw_jittery(180.0, smoothing=0)
+        smooth_stroke = _draw_jittery(320.0, smoothing=90)
+
+        def _vertical_spread(stroke: Stroke) -> float:
+            ys = [y for _x, y, _p in stroke.points]
+            return max(ys) - min(ys)
+
+        self.assertLess(_vertical_spread(smooth_stroke), _vertical_spread(raw_stroke))
+        # QPainterPath final consolidado no StrokeItem não está vazio
+        self.assertFalse(c._items[smooth_stroke.id]._poly.isEmpty())
+
 
 class DrawingViewTests(unittest.TestCase):
     @classmethod
@@ -256,7 +376,8 @@ class DrawingViewTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
-        self.view = DrawingView(use_opengl=False, autosave_ms=20)
+        self.settings = QSettings(str(self.root / "settings.ini"), QSettings.Format.IniFormat)
+        self.view = DrawingView(use_opengl=False, autosave_ms=20, settings=self.settings)
         self.view.resize(900, 700)
         self.view.apply_theme(theme.palette(theme.LIGHT))
         self.view.show()
@@ -353,7 +474,7 @@ class DrawingViewTests(unittest.TestCase):
         self.assertEqual(loads_document(storage.read_note(path)).background, v.canvas.background)
 
         # Reabrir reconstrói os traços e mantém "Salvo"
-        v2 = DrawingView(use_opengl=False)
+        v2 = DrawingView(use_opengl=False, settings=self.settings)
         v2.load_file(path)
         try:
             self.assertEqual(v2.canvas.stroke_count, 1)
@@ -405,6 +526,124 @@ class DrawingViewTests(unittest.TestCase):
         self.assertEqual(v.reset_zoom_btn.text(), "100%")
         vp_center = QPointF(c.viewport().width() / 2.0, c.viewport().height() / 2.0)
         self.assertAlmostEqual(c._to_scene(vp_center).x(), 500.0, delta=6.0)
+
+    def test_pen_popover_toggle_positioning_and_autoclose(self) -> None:
+        v = self.view
+        pop = v.pen_popover
+        self.assertFalse(pop.isVisible())
+
+        # Com a borracha selecionada, clicar em Caneta apenas seleciona a caneta (não abre popover)
+        v.eraser_btn.click()
+        self.assertEqual(v.canvas.tool, TOOL_ERASER)
+        v.pen_btn.click()
+        self.assertEqual(v.canvas.tool, TOOL_PEN)
+        self.assertFalse(pop.isVisible())
+
+        # Clicar novamente em Caneta (já selecionada) abre o popover logo abaixo do ícone
+        v.pen_btn.click()
+        self._app.processEvents()
+        self.assertTrue(pop.isVisible())
+        self.assertGreaterEqual(pop.y(), v._toolbar.y() + v._toolbar.height())
+
+        # Renderização nos temas claro e escuro + presença do QSS sem acentos vermelhos
+        for name in (theme.LIGHT, theme.DARK):
+            p = theme.palette(name)
+            v.apply_theme(p)
+            self.assertFalse(pop.grab().isNull())
+            qss = theme.stylesheet(p)
+            self.assertIn("QFrame#PenPopover", qss)
+            self.assertIn("QSlider#PenSlider", qss)
+            pop_qss = qss[qss.index("QFrame#PenPopover"):qss.index("/* ---------- Barras de rolagem")]
+            self.assertNotIn(p.danger, pop_qss)
+
+        # Clicar novamente em Caneta fecha o popover
+        v.pen_btn.click()
+        self.assertFalse(pop.isVisible())
+
+        # Começar a desenhar no canvas (TabletPress) fecha o popover automaticamente
+        v.pen_btn.click()
+        self.assertTrue(pop.isVisible())
+        v.canvas.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 200, 320, 0.6))
+        v.canvas.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 200, 320, 0.0))
+        self.assertFalse(pop.isVisible())
+
+        # Clicar fora do popover (viewport do canvas com mouse) também fecha automaticamente
+        v.canvas._last_tablet_ts = 0.0
+        v.pen_btn.click()
+        self.assertTrue(pop.isVisible())
+        QTest.mousePress(v.canvas.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(700, 500))
+        QTest.mouseRelease(v.canvas.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(700, 500))
+        self._app.processEvents()
+        self.assertFalse(pop.isVisible())
+
+        # Trocar para borracha fecha o popover
+        v.pen_btn.click()
+        self.assertTrue(pop.isVisible())
+        v.eraser_btn.click()
+        self.assertFalse(pop.isVisible())
+
+    def test_pen_popover_live_preview_sliders_and_persistence(self) -> None:
+        v = self.view
+        pop = v.pen_popover
+        v.pen_btn.click()
+        self.assertTrue(pop.isVisible())
+
+        pts_before = pop.preview.preview_points()
+        pop.width_slider.setValue(56)          # 5.6 px
+        pop.sensitivity_slider.setValue(0)     # 0% (monoline)
+        pop.curve_slider.setValue(35)          # +35 (firme)
+        pop.smoothing_slider.setValue(80)      # 80%
+        self._app.processEvents()
+
+        self.assertEqual(pop.width_value_label.text(), "5.6 px")
+        self.assertEqual(pop.sensitivity_value_label.text(), "0%")
+        self.assertEqual(pop.curve_value_label.text(), "+35")
+        self.assertEqual(pop.smoothing_value_label.text(), "80%")
+
+        expected = PenSettings(espessura=5.6, sensibilidade_pressao=0, curva_gamma=35, suavizacao=80)
+        self.assertEqual(v.canvas.pen_settings, expected)
+        self.assertAlmostEqual(v.canvas.pen_width, 5.6, places=2)
+        self.assertFalse(v.canvas.is_highlighter)
+        self.assertFalse(pop.preview.grab().isNull())
+
+        pts_after = pop.preview.preview_points()
+        self.assertNotEqual(pts_before, pts_after)
+        self.assertTrue(all(abs(p - 1.0) < 1e-6 for _x, _y, p in pts_after))
+
+        # JSON salvo nas configurações locais contém as 4 chaves esperadas
+        raw_saved = self.settings.value(PEN_SETTINGS_KEY, "", str)
+        self.assertEqual(
+            json.loads(raw_saved),
+            {
+                "espessura": 5.6,
+                "sensibilidade_pressao": 0,
+                "curva_gamma": 35,
+                "suavizacao": 80,
+            },
+        )
+
+        # Nova instância de DrawingView restaura automaticamente as preferências da caneta
+        v2 = DrawingView(use_opengl=False, settings=self.settings)
+        try:
+            self.assertEqual(v2.canvas.pen_settings, expected)
+            self.assertAlmostEqual(v2.canvas.pen_width, 5.6, places=2)
+            self.assertEqual(v2.pen_popover.pen_settings(), expected)
+            self.assertEqual(v2.pen_popover.width_slider.value(), 56)
+            self.assertEqual(v2.pen_popover.sensitivity_slider.value(), 0)
+            self.assertEqual(v2.pen_popover.curve_slider.value(), 35)
+            self.assertEqual(v2.pen_popover.smoothing_slider.value(), 80)
+
+            # Botão "Padrão" restaura e persiste os valores padrão
+            v2.pen_popover.reset_btn.click()
+            self.assertEqual(v2.canvas.pen_settings, PenSettings())
+            self.assertEqual(
+                PenSettings.from_json(self.settings.value(PEN_SETTINGS_KEY, "", str)),
+                PenSettings(),
+            )
+        finally:
+            v2.close()
+            v2.deleteLater()
+            self._app.processEvents()
 
 
 if __name__ == "__main__":
