@@ -37,6 +37,8 @@ from PySide6.QtWidgets import (
 
 from . import __app_name__, icons, storage, theme
 from .calendar_view import CalendarView
+from .drawing_model import DrawingFormatError
+from .drawing_view import DrawingView
 from .editor import EditorView
 from .right_sidebar import RightSidebar
 from .sidebar import Sidebar
@@ -105,6 +107,7 @@ class MainWindow(QMainWindow):
         self.sidebar.set_pinned(self.pinned)
         self.sidebar.noteActivated.connect(self.open_note)
         self.sidebar.newNoteRequested.connect(self.new_note)
+        self.sidebar.newDrawingRequested.connect(self.new_drawing)
         self.sidebar.newFolderRequested.connect(self.new_subfolder)
         self.sidebar.renameRequested.connect(self.rename_note)
         self.sidebar.renameFinished.connect(self._after_rename_editing)
@@ -261,9 +264,15 @@ class MainWindow(QMainWindow):
 
         self.calendar_view = CalendarView(settings=self.settings, task_store=self.task_store)
 
+        self.drawing_view = DrawingView()
+        self.drawing_view.metaChanged.connect(self._on_drawing_meta)
+        self.drawing_view.aboutToSave.connect(self._on_drawing_about_to_save)
+        self.drawing_view.saveFailed.connect(self._on_drawing_save_failed)
+
         self.central_stack = QStackedWidget()
         self.central_stack.addWidget(self.editor)
         self.central_stack.addWidget(self.calendar_view)
+        self.central_stack.addWidget(self.drawing_view)
 
         self.right_sidebar = RightSidebar(settings=self.settings, task_store=self.task_store)
         self.right_sidebar.openDateInCalendarRequested.connect(self.open_calendar_date)
@@ -299,6 +308,7 @@ class MainWindow(QMainWindow):
 
         sc(QKeySequence.StandardKey.New, self.new_note)
         sc("Ctrl+Shift+N", self.new_subfolder)
+        sc("Ctrl+Shift+D", self.new_drawing)
         sc(QKeySequence.StandardKey.Open, self.choose_folder)
         sc(QKeySequence.StandardKey.Save, self.save_now)
         sc(QKeySequence.StandardKey.Find, self.open_find_bar)
@@ -380,10 +390,32 @@ class MainWindow(QMainWindow):
         self.notes_tab_btn.blockSignals(False)
         self.calendar_tab_btn.blockSignals(False)
 
-        self.central_stack.setCurrentWidget(self.editor if is_notes else self.calendar_view)
+        self.central_stack.setCurrentWidget(self._notes_surface() if is_notes else self.calendar_view)
         self.editor_topbar_tools.setVisible(is_notes)
         self.topbar_spacer.setVisible(not is_notes)
+        self._update_surface_controls()
         self._update_toggle_icon()
+
+    def _current_is_drawing(self) -> bool:
+        return self.current is not None and storage.is_drawing(self.current)
+
+    def _notes_surface(self) -> QWidget:
+        """Widget da aba Notas: canvas de desenho para .taedraw, editor Markdown para o resto."""
+        return self.drawing_view if self._current_is_drawing() else self.editor
+
+    def _update_surface_controls(self) -> None:
+        """Ferramentas do editor (sumário, código, exportar, busca) não se aplicam a desenhos."""
+        is_draw = self._current_is_drawing()
+        self.toc_btn.setVisible(not is_draw)
+        self.source_btn.setVisible(not is_draw)
+        self.export_btn.setVisible(not is_draw)
+        if is_draw:
+            self.find_bar.hide()
+
+    def _show_notes_surface(self) -> None:
+        self._update_surface_controls()
+        if self._active_tab == TAB_NOTES:
+            self.central_stack.setCurrentWidget(self._notes_surface())
 
     def toggle_calendar_tab(self) -> None:
         target = TAB_NOTES if self._active_tab == TAB_CALENDAR else TAB_CALENDAR
@@ -392,6 +424,25 @@ class MainWindow(QMainWindow):
     def open_calendar_date(self, iso_date: str) -> None:
         self.calendar_view.select_date(iso_date)
         self.set_active_tab(TAB_CALENDAR)
+
+    # ------------------------------------------------------------------ #
+    # Desenhos (.taedraw): status e auto-save                            #
+    # ------------------------------------------------------------------ #
+
+    def _on_drawing_meta(self, strokes: int, dirty: bool) -> None:
+        if not self._current_is_drawing():
+            return
+        unit = "traço" if strokes == 1 else "traços"
+        state_str = "Editando…" if dirty else "Salvo"
+        self.stats_label.setText(f"{strokes} {unit} · {state_str}")
+        self.stats_label.setToolTip("")
+
+    def _on_drawing_about_to_save(self) -> None:
+        self._ignore_file_events_until = time.monotonic() + 0.65
+
+    def _on_drawing_save_failed(self, message: str) -> None:
+        name = self.current.name if self.current else "desenho"
+        self.statusBar().showMessage(f"Erro ao salvar “{name}”: {message}", 8000)
 
     # ------------------------------------------------------------------ #
     # Busca rápida (Ctrl+P) e Busca na nota (Ctrl+F)                     #
@@ -404,6 +455,8 @@ class MainWindow(QMainWindow):
     def open_find_bar(self) -> None:
         if self._active_tab != TAB_NOTES:
             self.set_active_tab(TAB_NOTES)
+        if self._current_is_drawing():
+            return
         self.find_bar.show()
         self.find_input.setFocus()
         self.find_input.selectAll()
@@ -438,6 +491,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
 
     def _on_meta_updated(self, meta: dict) -> None:
+        if self._current_is_drawing():
+            return
         self._editor_dirty = bool(meta.get("dirty", False))
         self._source_mode = bool(meta.get("sourceMode", False))
         self._headings = list(meta.get("headings") or [])
@@ -463,7 +518,7 @@ class MainWindow(QMainWindow):
         )
 
     def toggle_source_mode(self) -> None:
-        if not self.current:
+        if not self.current or self._current_is_drawing():
             self.source_btn.setChecked(False)
             return
         if self._active_tab != TAB_NOTES:
@@ -471,7 +526,7 @@ class MainWindow(QMainWindow):
         self.editor.toggle_source_mode()
 
     def show_toc_menu(self) -> None:
-        if not self.current:
+        if not self.current or self._current_is_drawing():
             return
         if self._active_tab != TAB_NOTES:
             self.set_active_tab(TAB_NOTES)
@@ -495,7 +550,7 @@ class MainWindow(QMainWindow):
 
     def show_export_menu(self) -> None:
         menu = QMenu(self)
-        has_note = self.current is not None
+        has_note = self.current is not None and not self._current_is_drawing()
         p = theme.palette(self.theme_name)
 
         pdf_act = menu.addAction(icons.icon("download", p.muted), "Exportar nota como PDF…")
@@ -519,7 +574,7 @@ class MainWindow(QMainWindow):
         menu.exec(pos)
 
     def export_pdf(self) -> None:
-        if not self.current:
+        if not self.current or self._current_is_drawing():
             return
         default_target = str(self.current.with_suffix(".pdf"))
         target_str, _ = QFileDialog.getSaveFileName(
@@ -548,7 +603,7 @@ class MainWindow(QMainWindow):
         self._flush_then(_do_export)
 
     def export_html(self) -> None:
-        if not self.current:
+        if not self.current or self._current_is_drawing():
             return
         default_target = str(self.current.with_suffix(".html"))
         target_str, _ = QFileDialog.getSaveFileName(
@@ -632,7 +687,7 @@ class MainWindow(QMainWindow):
         # Busca por nome (stem) case-insensitive em toda a pasta de notas
         target_stem = raw_path.stem.casefold()
         for note in storage.list_notes(self.folder, recursive=True):
-            if note.stem.casefold() == target_stem:
+            if note.suffix.lower() == storage.NOTE_SUFFIX and note.stem.casefold() == target_stem:
                 return note
 
         return None
@@ -715,6 +770,9 @@ class MainWindow(QMainWindow):
     def _check_external_file_change(self) -> None:
         if time.monotonic() < self._ignore_file_events_until:
             return
+        if self._current_is_drawing():
+            self._check_external_drawing_change()
+            return
         if not self.current or not self.current.is_file():
             return
         try:
@@ -740,6 +798,21 @@ class MainWindow(QMainWindow):
         if ans == QMessageBox.StandardButton.Yes:
             self._last_disk_text = disk_text
             self.editor.load_document(self.current, disk_text, focus=False)
+
+    def _check_external_drawing_change(self) -> None:
+        path = self.current
+        if path is None or not path.is_file() or self.drawing_view.is_dirty:
+            return
+        try:
+            disk_text = storage.read_note(path)
+        except OSError:
+            return
+        if disk_text == self.drawing_view.last_text:
+            return
+        try:
+            self.drawing_view.load_file(path)
+        except (OSError, DrawingFormatError):
+            pass
 
     def set_folder(self, folder: Path) -> None:
         try:
@@ -794,7 +867,16 @@ class MainWindow(QMainWindow):
                 self._write(Path(result["id"]), result["markdown"])
             continuation()
 
+        self.drawing_view.flush()
         self.editor.flush(done)
+
+    def _focus_active_surface(self) -> None:
+        if self._active_tab != TAB_NOTES:
+            return
+        if self._current_is_drawing():
+            self.drawing_view.canvas.setFocus()
+        elif self.current:
+            self.editor.focus_editor()
 
     def open_note(self, path: Path, focus: bool = False) -> None:
         if path.is_dir():
@@ -803,7 +885,7 @@ class MainWindow(QMainWindow):
             self.set_active_tab(TAB_NOTES)
         if path == self.current:
             if focus:
-                self.editor.focus_editor()
+                self._focus_active_surface()
             return
         self._open_request += 1
         request = self._open_request
@@ -820,7 +902,27 @@ class MainWindow(QMainWindow):
             return " / ".join(rel.parts)
         return path.stem
 
+    def _load_drawing(self, path: Path) -> None:
+        try:
+            self.drawing_view.load_file(path)
+        except (OSError, DrawingFormatError) as exc:
+            QMessageBox.warning(self, __app_name__, f"Não foi possível abrir o desenho:\n{exc}")
+            self._refresh_list()
+            return
+        self.current = path
+        self._last_disk_text = ""
+        self._editor_dirty = False
+        self._sync_watcher()
+        self.sidebar.select(path)
+        self.title_label.setText(self._format_title(path))
+        self.settings.setValue("lastNote", str(path))
+        self._show_notes_surface()
+        self._on_drawing_meta(self.drawing_view.canvas.stroke_count, False)
+
     def _load(self, path: Path, focus: bool = False) -> None:
+        if storage.is_drawing(path):
+            self._load_drawing(path)
+            return
         try:
             text = storage.read_note(path)
         except OSError as exc:
@@ -828,6 +930,7 @@ class MainWindow(QMainWindow):
             self._refresh_list()
             return
         self.current = path
+        self.drawing_view.clear_document()
         self._last_disk_text = text
         self._editor_dirty = False
         self._sync_watcher()
@@ -835,6 +938,7 @@ class MainWindow(QMainWindow):
         self.title_label.setText(self._format_title(path))
         self.editor.load_document(path, text, focus)
         self.settings.setValue("lastNote", str(path))
+        self._show_notes_surface()
 
     def _show_empty(self, message: str | None = None) -> None:
         self.current = None
@@ -844,7 +948,9 @@ class MainWindow(QMainWindow):
         self.title_label.setText("")
         self.stats_label.setText("")
         self.sidebar.select(None)
+        self.drawing_view.clear_document()
         self.editor.show_empty(message)
+        self._show_notes_surface()
 
     def _on_save_requested(self, doc_id: str, markdown: str) -> None:
         self._write(Path(doc_id), markdown)
@@ -871,7 +977,12 @@ class MainWindow(QMainWindow):
         self._flush_then(lambda: None)
 
     def _on_editor_ready(self) -> None:
-        if self._editor_loaded_once and self.current and self.current.exists():
+        if (
+            self._editor_loaded_once
+            and self.current
+            and self.current.exists()
+            and not self._current_is_drawing()
+        ):
             text = storage.read_note(self.current)
             self._last_disk_text = text
             self.editor.load_document(self.current, text)
@@ -907,6 +1018,33 @@ class MainWindow(QMainWindow):
                 path = storage.create_note(directory)
             except OSError as exc:
                 QMessageBox.warning(self, __app_name__, f"Não foi possível criar a nota:\n{exc}")
+                return
+            self._open_request += 1
+            self.set_active_tab(TAB_NOTES)
+            self.sidebar.set_notes(
+                storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
+                path,
+            )
+            self._load(path)
+            self._ensure_sidebar_visible()
+            self.sidebar.start_rename(path)
+
+        self._flush_then(create)
+
+    def new_drawing(self, target_dir: Path | None = None) -> None:
+        if not self.folder:
+            return
+        directory = (
+            target_dir
+            if isinstance(target_dir, Path) and target_dir.is_dir()
+            else self.sidebar.target_directory()
+        )
+
+        def create() -> None:
+            try:
+                path = storage.create_drawing(directory)
+            except OSError as exc:
+                QMessageBox.warning(self, __app_name__, f"Não foi possível criar o desenho:\n{exc}")
                 return
             self._open_request += 1
             self.set_active_tab(TAB_NOTES)
@@ -986,18 +1124,20 @@ class MainWindow(QMainWindow):
             self.sidebar.set_pinned(self.pinned)
 
         if self.current == old_path:
-            self.current = new_path
+            self._retarget_current(new_path)
+        elif was_dir and self.current and self.current.is_relative_to(old_path):
+            self._retarget_current(new_path / self.current.relative_to(old_path))
+
+    def _retarget_current(self, new_path: Path) -> None:
+        """Atualiza o item aberto (nota ou desenho) após renomear/mover para `new_path`."""
+        self.current = new_path
+        if storage.is_drawing(new_path):
+            self.drawing_view.set_path(new_path)
+        else:
             self.editor.set_doc_id(new_path)
             self.editor.set_base_dir(new_path.parent)
-            self.title_label.setText(self._format_title(new_path))
-            self.settings.setValue("lastNote", str(new_path))
-        elif was_dir and self.current and self.current.is_relative_to(old_path):
-            rel = self.current.relative_to(old_path)
-            self.current = new_path / rel
-            self.editor.set_doc_id(self.current)
-            self.editor.set_base_dir(self.current.parent)
-            self.title_label.setText(self._format_title(self.current))
-            self.settings.setValue("lastNote", str(self.current))
+        self.title_label.setText(self._format_title(new_path))
+        self.settings.setValue("lastNote", str(new_path))
 
     def rename_note(self, path: Path, new_name: str) -> None:
         def do_rename() -> None:
@@ -1046,18 +1186,20 @@ class MainWindow(QMainWindow):
         self._flush_then(do_move)
 
     def _after_rename_editing(self) -> None:
-        if self.current:
-            self.editor.focus_editor()
+        self._focus_active_surface()
 
     def delete_note(self, path: Path) -> None:
         is_dir = path.is_dir()
         label = path.name if is_dir else path.stem
-        kind = "pasta" if is_dir else "nota"
+        is_draw = not is_dir and storage.is_drawing(path)
+        kind = "pasta" if is_dir else ("desenho" if is_draw else "nota")
+        article = "O" if is_draw else "A"
+        moved = "movido" if is_draw else "movida"
         box = QMessageBox(self)
         box.setWindowTitle(f"Excluir {kind}")
         box.setIcon(QMessageBox.Icon.NoIcon)
         box.setText(f"Excluir “{label}”?")
-        box.setInformativeText(f"A {kind} será movida para a lixeira.")
+        box.setInformativeText(f"{article} {kind} será {moved} para a lixeira.")
         delete_btn = box.addButton("Excluir", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(delete_btn)
@@ -1140,7 +1282,7 @@ class MainWindow(QMainWindow):
             self.sidebar.hide()
             self.splitter.setSizes([0, max(total - right_w, 1), right_w])
             self.setUpdatesEnabled(True)
-            self.editor.focus_editor()
+            self._focus_active_surface()
         else:
             w = max(self._sidebar_width, self.sidebar.minimumWidth(), DEFAULT_SIDEBAR_WIDTH)
             self.setUpdatesEnabled(False)
@@ -1177,7 +1319,7 @@ class MainWindow(QMainWindow):
             self.right_sidebar.hide()
             self.splitter.setSizes([left_w, max(total - left_w, 1), 0])
             self.setUpdatesEnabled(True)
-            self.editor.focus_editor()
+            self._focus_active_surface()
         else:
             w = max(
                 self._right_sidebar_width,
@@ -1233,10 +1375,17 @@ class MainWindow(QMainWindow):
         self.sidebar.apply_theme(p, self.theme_name == theme.DARK)
         self.right_sidebar.apply_theme(p)
         self.calendar_view.apply_theme(p)
+        self.drawing_view.apply_theme(p)
         self.editor.set_theme(self.theme_name, p.editor_bg)
         self._update_toggle_icon()
 
     def _zoom(self, delta: float | None) -> None:
+        if self._active_tab == TAB_NOTES and self._current_is_drawing():
+            if delta is None:
+                self.drawing_view.reset_zoom()
+            else:
+                self.drawing_view.zoom_by(1.0 + delta)
+            return
         factor = 1.0 if delta is None else self.editor.zoomFactor() + delta
         factor = round(min(max(factor, 0.6), 2.0), 2)
         self.editor.setZoomFactor(factor)

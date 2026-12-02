@@ -151,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     def startup() -> None:
         if parsed.path:
             target = Path(parsed.path).expanduser().resolve()
-            if target.is_file() and target.suffix.lower() == ".md":
+            if target.is_file() and target.suffix.lower() in (".md", ".taedraw"):
                 window.set_folder(target.parent)
                 window.open_note(target, focus=True)
                 return
