@@ -252,42 +252,62 @@ class PenSettingsPopover(QFrame):
             100,
         )
 
-        # Divisor + toggle de Ajuste automático de formas (Desenhar e Segurar)
+        # Divisor + toggles de gestos inteligentes da caneta
         divider = QFrame(self)
         divider.setObjectName("PenPopoverDivider")
         layout.addWidget(divider)
 
-        snap_row = QHBoxLayout()
-        snap_row.setContentsMargins(0, 2, 0, 0)
-        snap_row.setSpacing(8)
-
-        snap_text_col = QVBoxLayout()
-        snap_text_col.setContentsMargins(0, 0, 0, 0)
-        snap_text_col.setSpacing(1)
-        snap_lbl = QLabel("Ajuste automático de formas", self)
-        snap_lbl.setObjectName("PenPopoverLabel")
-        snap_hint = QLabel("Segurar a ponta ao final do traço", self)
-        snap_hint.setObjectName("PenPopoverHint")
-        snap_text_col.addWidget(snap_lbl)
-        snap_text_col.addWidget(snap_hint)
-
-        self.shape_snap_toggle = ToggleSwitch(self)
-        self.shape_snap_toggle.setToolTip(
-            "Ajuste automático de formas (Segurar): mantenha a ponta parada (~450 ms) para converter o traço em reta, círculo, triângulo ou retângulo"
+        self.shape_snap_toggle = self._add_toggle_row(
+            layout,
+            "Ajuste automático de formas",
+            "Segurar a ponta ao final do traço",
+            "Ajuste automático de formas (Segurar): mantenha a ponta parada (~450 ms) para converter o traço em reta, círculo, triângulo ou retângulo",
         )
-
-        snap_row.addLayout(snap_text_col, 1)
-        snap_row.addWidget(self.shape_snap_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addLayout(snap_row)
+        self.scribble_erase_toggle = self._add_toggle_row(
+            layout,
+            "Riscar para apagar",
+            "Rabiscar em zigue-zague sobre traços",
+            "Riscar para apagar: faça um zigue-zague rápido sobre traços de caneta ou marca-texto para apagá-los sem trocar de ferramenta",
+        )
 
         self.width_slider.valueChanged.connect(self._on_controls_changed)
         self.sensitivity_slider.valueChanged.connect(self._on_controls_changed)
         self.curve_slider.valueChanged.connect(self._on_controls_changed)
         self.smoothing_slider.valueChanged.connect(self._on_controls_changed)
         self.shape_snap_toggle.toggled.connect(self._on_controls_changed)
+        self.scribble_erase_toggle.toggled.connect(self._on_controls_changed)
 
         self.set_pen_settings(self._settings, emit=False)
         self.apply_theme(self._palette)
+
+    def _add_toggle_row(
+        self,
+        parent_layout: QVBoxLayout,
+        title_text: str,
+        hint_text: str,
+        tooltip: str,
+    ) -> ToggleSwitch:
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 2, 0, 0)
+        row.setSpacing(8)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(1)
+        lbl = QLabel(title_text, self)
+        lbl.setObjectName("PenPopoverLabel")
+        hint = QLabel(hint_text, self)
+        hint.setObjectName("PenPopoverHint")
+        text_col.addWidget(lbl)
+        text_col.addWidget(hint)
+
+        toggle = ToggleSwitch(self)
+        toggle.setToolTip(tooltip)
+
+        row.addLayout(text_col, 1)
+        row.addWidget(toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+        parent_layout.addLayout(row)
+        return toggle
 
     def _add_slider_section(
         self,
@@ -355,6 +375,7 @@ class PenSettingsPopover(QFrame):
             self.curve_slider.setValue(clamped.curva_gamma)
             self.smoothing_slider.setValue(clamped.suavizacao)
             self.shape_snap_toggle.setChecked(clamped.ajuste_formas)
+            self.scribble_erase_toggle.setChecked(clamped.riscar_apagar)
             self._update_value_labels()
         finally:
             self._syncing = False
@@ -370,6 +391,7 @@ class PenSettingsPopover(QFrame):
         self.reset_btn.setIcon(icons.icon("rotate_ccw", p.muted, size=12))
         self.preview.apply_theme(p)
         self.shape_snap_toggle.apply_theme(p)
+        self.scribble_erase_toggle.apply_theme(p)
         self.update()
 
     def reset_defaults(self) -> None:
@@ -394,6 +416,7 @@ class PenSettingsPopover(QFrame):
             curva_gamma=self.curve_slider.value(),
             suavizacao=self.smoothing_slider.value(),
             ajuste_formas=self.shape_snap_toggle.isChecked(),
+            riscar_apagar=self.scribble_erase_toggle.isChecked(),
         ).clamped()
         self._settings = updated
         self._update_value_labels()
