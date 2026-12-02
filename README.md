@@ -43,6 +43,10 @@ Aplicativo desktop minimalista em **Python + PySide6** para anotações em Markd
 - **Aba de Calendário com Tarefas por Dia (`Ctrl+1` / `Ctrl+2` / `Ctrl+Shift+C`)**:
   - Alterne entre **Notas** e **Calendário** diretamente pela barra superior.
   - Navegue entre meses, volte para **Hoje**, clique ou dê duplo-clique em qualquer dia para marcar tarefas, conclua, edite inline, reagende para outras datas ou agende tarefas existentes da barra lateral — tudo sincronizado em tempo real com a Lista de Tarefas e adaptado aos temas Claro e Escuro.
+- **Cadernos de Desenho à Mão Livre (`.taedraw`, `Ctrl+Shift+D`)**:
+  - Crie cadernos vetoriais diretamente na barra lateral (**Novo desenho**), integrados à mesma árvore de pastas, busca por nome, fixação e breadcrumb superior.
+  - **Canvas vetorial com suporte à mesa digitalizadora (`QGraphicsView` + `QOpenGLWidget`)**: página infinita vertical com fundo adaptável ao tema claro/escuro (liso, pontilhado ou pautado), captura de pressão da caneta (`QTabletEvent`) com prevenção de eventos duplicados no Wayland/Linux e fallback para mouse.
+  - **Barra flutuante minimalista**: caneta (4 cores sóbrias + 3 espessuras incluindo marca-texto semitransparente), borracha de traço inteiro, desfazer/refazer (`Ctrl+Z` / `Ctrl+Y`), pan (`Espaço` ou botão do meio), zoom (`Ctrl + Scroll`) e auto-save em JSON com debounce.
 
 ### 3. Auto-save, Monitoramento Externo, Temas e Linux
 - **Auto-save atômico + recarregamento externo**:
@@ -97,6 +101,7 @@ python -m unittest discover -s tests -v
 | --- | --- |
 | `/` (no editor) | Abrir menu Slash de blocos e comandos |
 | `Ctrl+N` | Nova nota (na pasta atual ou subpasta selecionada) |
+| `Ctrl+Shift+D` | Novo caderno de desenho à mão livre (`.taedraw`) |
 | `Ctrl+Shift+N` | Nova subpasta |
 | `Ctrl+P` | Buscar notas por título ou conteúdo |
 | `Ctrl+F` | Buscar texto dentro da nota aberta |
@@ -107,13 +112,16 @@ python -m unittest discover -s tests -v
 | `Ctrl+K` | Inserir ou editar link no texto selecionado |
 | `Ctrl+O` | Escolher pasta raiz de notas |
 | `Ctrl+S` | Forçar salvamento imediato |
-| `F2` / Duplo-clique | Renomear nota, subpasta ou tarefa selecionada |
-| `Delete` | Excluir nota, subpasta ou tarefa selecionada |
+| `Ctrl+Z` / `Ctrl+Y` | Desfazer / refazer traços no caderno de desenho |
+| `Espaço + Arrastar` / `Botão do meio` | Mover (pan) o canvas de desenho |
+| `Ctrl + Scroll` | Aplicar zoom suave no canvas de desenho |
+| `F2` / Duplo-clique | Renomear nota, desenho, subpasta ou tarefa selecionada |
+| `Delete` | Excluir nota, desenho, subpasta ou tarefa selecionada |
 | `Ctrl+\` ou `Ctrl+Shift+B` | Mostrar / ocultar barra lateral esquerda |
 | `Ctrl+Shift+\` ou `Ctrl+Alt+B` | Mostrar / ocultar barra lateral direita (Pomodoro e Tarefas) |
 | `Ctrl+Shift+T` | Focar campo de nova tarefa na barra lateral direita |
 | `Ctrl+1` / `Ctrl+2` | Alternar para a aba **Notas** ou **Calendário** |
 | `Ctrl+Shift+C` | Alternar entre as abas **Notas** e **Calendário** |
 | `Ctrl+Shift+L` | Alternar entre Tema Claro e Tema Escuro |
-| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Ajustar zoom do editor |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Ajustar zoom do editor ou canvas |
 | `Ctrl+Clique` em link | Abrir nota interna (`.md`) ou link externo no navegador |
