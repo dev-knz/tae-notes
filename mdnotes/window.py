@@ -26,28 +26,38 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPushButton,
+    QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from . import __app_name__, icons, storage, theme
+from .calendar_view import CalendarView
 from .editor import EditorView
 from .right_sidebar import RightSidebar
 from .sidebar import Sidebar
+from .tasks import TaskStore
 
 DEFAULT_SIDEBAR_WIDTH = 250
 DEFAULT_RIGHT_SIDEBAR_WIDTH = 270
 DEFAULT_FOLDER = Path.home() / "Notas"
+
+TAB_NOTES = "notes"
+TAB_CALENDAR = "calendar"
 
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.settings = QSettings()
+        self.task_store = TaskStore(settings=self.settings)
         self.folder: Path | None = None
         self.current: Path | None = None
+        self._active_tab: str = TAB_NOTES
         self.theme_name = self.settings.value("theme", theme.LIGHT, str)
         self.sort_by = self.settings.value("sortOrder", "name", str)
         self.pinned: set[Path] = self._load_pinned()
@@ -108,12 +118,39 @@ class MainWindow(QMainWindow):
         self.sidebar.exportPdfRequested.connect(self.export_pdf)
         self.sidebar.exportHtmlRequested.connect(self.export_html)
 
-        # Barra superior discreta (botão da lateral + título + status + sumário/código/export + Ctrl+F)
+        # Barra superior discreta (lateral + abas Notas/Calendário + ferramentas do editor + lateral direita)
         self.toggle_btn = QToolButton()
         self.toggle_btn.setIconSize(QSize(17, 17))
         self.toggle_btn.setToolTip("Mostrar/ocultar barra lateral  (Ctrl+\\)")
         self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle_btn.clicked.connect(self.toggle_sidebar)
+
+        # Seletor de abas (Notas | Calendário)
+        self.view_tab_bar = QFrame()
+        self.view_tab_bar.setObjectName("ViewTabBar")
+
+        self.notes_tab_btn = QPushButton("Notas")
+        self.notes_tab_btn.setObjectName("ViewTabBtn")
+        self.notes_tab_btn.setCheckable(True)
+        self.notes_tab_btn.setChecked(True)
+        self.notes_tab_btn.setIconSize(QSize(13, 13))
+        self.notes_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.notes_tab_btn.setToolTip("Aba de Notas  (Ctrl+1)")
+        self.notes_tab_btn.clicked.connect(lambda: self.set_active_tab(TAB_NOTES))
+
+        self.calendar_tab_btn = QPushButton("Calendário")
+        self.calendar_tab_btn.setObjectName("ViewTabBtn")
+        self.calendar_tab_btn.setCheckable(True)
+        self.calendar_tab_btn.setIconSize(QSize(13, 13))
+        self.calendar_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.calendar_tab_btn.setToolTip("Aba de Calendário  (Ctrl+2 ou Ctrl+Shift+C)")
+        self.calendar_tab_btn.clicked.connect(lambda: self.set_active_tab(TAB_CALENDAR))
+
+        tab_bar_layout = QHBoxLayout(self.view_tab_bar)
+        tab_bar_layout.setContentsMargins(2, 2, 2, 2)
+        tab_bar_layout.setSpacing(2)
+        tab_bar_layout.addWidget(self.notes_tab_btn)
+        tab_bar_layout.addWidget(self.calendar_tab_btn)
 
         self.title_label = QLabel("")
         self.title_label.setObjectName("TitleLabel")
@@ -186,18 +223,31 @@ class MainWindow(QMainWindow):
         find_layout.addWidget(self.find_next_btn)
         find_layout.addWidget(self.find_close_btn)
 
+        # Controles exclusivos da aba de Notas na barra superior
+        self.editor_topbar_tools = QWidget()
+        editor_tools_layout = QHBoxLayout(self.editor_topbar_tools)
+        editor_tools_layout.setContentsMargins(4, 0, 0, 0)
+        editor_tools_layout.setSpacing(6)
+        editor_tools_layout.addWidget(self.title_label, 1)
+        editor_tools_layout.addWidget(self.stats_label)
+        editor_tools_layout.addWidget(self.toc_btn)
+        editor_tools_layout.addWidget(self.source_btn)
+        editor_tools_layout.addWidget(self.export_btn)
+        editor_tools_layout.addWidget(self.find_bar)
+
+        self.topbar_spacer = QWidget()
+        self.topbar_spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.topbar_spacer.hide()
+
         topbar = QFrame()
         topbar.setObjectName("TopBar")
         top_layout = QHBoxLayout(topbar)
         top_layout.setContentsMargins(8, 6, 12, 0)
         top_layout.setSpacing(6)
         top_layout.addWidget(self.toggle_btn)
-        top_layout.addWidget(self.title_label, 1)
-        top_layout.addWidget(self.stats_label)
-        top_layout.addWidget(self.toc_btn)
-        top_layout.addWidget(self.source_btn)
-        top_layout.addWidget(self.export_btn)
-        top_layout.addWidget(self.find_bar)
+        top_layout.addWidget(self.view_tab_bar)
+        top_layout.addWidget(self.editor_topbar_tools, 1)
+        top_layout.addWidget(self.topbar_spacer, 1)
         top_layout.addWidget(self.right_toggle_btn)
 
         self.editor = EditorView()
@@ -209,7 +259,14 @@ class MainWindow(QMainWindow):
         self.editor.exportHtmlRequested.connect(self.export_html)
         self.editor.ready.connect(self._on_editor_ready)
 
-        self.right_sidebar = RightSidebar(settings=self.settings)
+        self.calendar_view = CalendarView(settings=self.settings, task_store=self.task_store)
+
+        self.central_stack = QStackedWidget()
+        self.central_stack.addWidget(self.editor)
+        self.central_stack.addWidget(self.calendar_view)
+
+        self.right_sidebar = RightSidebar(settings=self.settings, task_store=self.task_store)
+        self.right_sidebar.openDateInCalendarRequested.connect(self.open_calendar_date)
 
         center = QWidget()
         center.setObjectName("Central")
@@ -217,7 +274,7 @@ class MainWindow(QMainWindow):
         center_layout.setContentsMargins(0, 0, 0, 0)
         center_layout.setSpacing(0)
         center_layout.addWidget(topbar)
-        center_layout.addWidget(self.editor, 1)
+        center_layout.addWidget(self.central_stack, 1)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setHandleWidth(1)
@@ -246,6 +303,9 @@ class MainWindow(QMainWindow):
         sc(QKeySequence.StandardKey.Save, self.save_now)
         sc(QKeySequence.StandardKey.Find, self.open_find_bar)
         sc("Ctrl+P", self.focus_sidebar_search)
+        sc("Ctrl+1", lambda: self.set_active_tab(TAB_NOTES))
+        sc("Ctrl+2", lambda: self.set_active_tab(TAB_CALENDAR))
+        sc("Ctrl+Shift+C", self.toggle_calendar_tab)
         sc(["Ctrl+\\", "Ctrl+Shift+B"], self.toggle_sidebar)
         sc(["Ctrl+Shift+\\", "Ctrl+Alt+B"], self.toggle_right_sidebar)
         sc("Ctrl+Shift+T", self.focus_right_task_input)
@@ -298,6 +358,42 @@ class MainWindow(QMainWindow):
         self.settings.setValue("pinnedNotes", sorted(str(p) for p in self.pinned))
 
     # ------------------------------------------------------------------ #
+    # Alternância entre abas (Notas / Calendário)                        #
+    # ------------------------------------------------------------------ #
+
+    @property
+    def active_tab(self) -> str:
+        return self._active_tab
+
+    def set_active_tab(self, tab: str) -> None:
+        if tab not in (TAB_NOTES, TAB_CALENDAR):
+            return
+        if tab == TAB_CALENDAR and self._active_tab != TAB_CALENDAR:
+            self.save_now()
+        self._active_tab = tab
+        is_notes = tab == TAB_NOTES
+
+        self.notes_tab_btn.blockSignals(True)
+        self.calendar_tab_btn.blockSignals(True)
+        self.notes_tab_btn.setChecked(is_notes)
+        self.calendar_tab_btn.setChecked(not is_notes)
+        self.notes_tab_btn.blockSignals(False)
+        self.calendar_tab_btn.blockSignals(False)
+
+        self.central_stack.setCurrentWidget(self.editor if is_notes else self.calendar_view)
+        self.editor_topbar_tools.setVisible(is_notes)
+        self.topbar_spacer.setVisible(not is_notes)
+        self._update_toggle_icon()
+
+    def toggle_calendar_tab(self) -> None:
+        target = TAB_NOTES if self._active_tab == TAB_CALENDAR else TAB_CALENDAR
+        self.set_active_tab(target)
+
+    def open_calendar_date(self, iso_date: str) -> None:
+        self.calendar_view.select_date(iso_date)
+        self.set_active_tab(TAB_CALENDAR)
+
+    # ------------------------------------------------------------------ #
     # Busca rápida (Ctrl+P) e Busca na nota (Ctrl+F)                     #
     # ------------------------------------------------------------------ #
 
@@ -306,6 +402,8 @@ class MainWindow(QMainWindow):
         self.sidebar.focus_search()
 
     def open_find_bar(self) -> None:
+        if self._active_tab != TAB_NOTES:
+            self.set_active_tab(TAB_NOTES)
         self.find_bar.show()
         self.find_input.setFocus()
         self.find_input.selectAll()
@@ -368,11 +466,15 @@ class MainWindow(QMainWindow):
         if not self.current:
             self.source_btn.setChecked(False)
             return
+        if self._active_tab != TAB_NOTES:
+            self.set_active_tab(TAB_NOTES)
         self.editor.toggle_source_mode()
 
     def show_toc_menu(self) -> None:
         if not self.current:
             return
+        if self._active_tab != TAB_NOTES:
+            self.set_active_tab(TAB_NOTES)
         menu = QMenu(self)
         if not self._headings:
             empty = menu.addAction("Nenhum cabeçalho (#) nesta nota")
@@ -695,7 +797,13 @@ class MainWindow(QMainWindow):
         self.editor.flush(done)
 
     def open_note(self, path: Path, focus: bool = False) -> None:
-        if path == self.current or path.is_dir():
+        if path.is_dir():
+            return
+        if self._active_tab != TAB_NOTES:
+            self.set_active_tab(TAB_NOTES)
+        if path == self.current:
+            if focus:
+                self.editor.focus_editor()
             return
         self._open_request += 1
         request = self._open_request
@@ -801,6 +909,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, __app_name__, f"Não foi possível criar a nota:\n{exc}")
                 return
             self._open_request += 1
+            self.set_active_tab(TAB_NOTES)
             self.sidebar.set_notes(
                 storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
                 path,
@@ -1093,7 +1202,12 @@ class MainWindow(QMainWindow):
 
     def _update_toggle_icon(self) -> None:
         p = theme.palette(self.theme_name)
+        is_notes = self._active_tab == TAB_NOTES
         self.toggle_btn.setIcon(icons.icon("sidebar", p.muted))
+        self.notes_tab_btn.setIcon(icons.icon("file", p.text_strong if is_notes else p.muted))
+        self.calendar_tab_btn.setIcon(
+            icons.icon("calendar", p.muted if is_notes else p.text_strong)
+        )
         self.right_toggle_btn.setIcon(icons.icon("sidebar_right", p.muted))
         self.toc_btn.setIcon(icons.icon("toc", p.muted))
         self.source_btn.setIcon(icons.icon("code", p.muted))
@@ -1118,6 +1232,7 @@ class MainWindow(QMainWindow):
         app.setStyleSheet(theme.stylesheet(p))
         self.sidebar.apply_theme(p, self.theme_name == theme.DARK)
         self.right_sidebar.apply_theme(p)
+        self.calendar_view.apply_theme(p)
         self.editor.set_theme(self.theme_name, p.editor_bg)
         self._update_toggle_icon()
 

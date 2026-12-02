@@ -222,6 +222,7 @@ class Sidebar(QFrame):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_context_menu)
         self.tree.currentItemChanged.connect(self._on_current_changed)
+        self.tree.itemClicked.connect(self._on_item_clicked)
         self.tree.itemExpanded.connect(self._on_item_expanded)
         self.tree.itemCollapsed.connect(self._on_item_collapsed)
         self.tree.installEventFilter(self)
@@ -599,6 +600,10 @@ class Sidebar(QFrame):
         self._update_item_actions()
         if current is not None and not current.data(0, IS_DIR_ROLE):
             self.noteActivated.emit(Path(current.data(0, PATH_ROLE)))
+
+    def _on_item_clicked(self, item: QTreeWidgetItem | None, _column: int) -> None:
+        if item is not None and not item.data(0, IS_DIR_ROLE):
+            self.noteActivated.emit(Path(item.data(0, PATH_ROLE)))
 
     def _queue_rename(self, path: Path, new_name: str) -> None:
         self._pending_rename = (path, new_name)
