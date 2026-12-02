@@ -594,6 +594,12 @@ QLabel#PenPopoverHint {{
     font-size: 10px;
     background: transparent;
 }}
+QFrame#PenPopoverDivider {{
+    background: {p.border};
+    border: none;
+    min-height: 1px;
+    max-height: 1px;
+}}
 QToolButton#PenPopoverResetBtn {{
     background: transparent;
     color: {p.muted};

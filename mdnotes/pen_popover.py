@@ -7,6 +7,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -138,6 +139,48 @@ class StrokePreviewWidget(QWidget):
             painter.drawLine(QPointF(x0, y0), QPointF(x1, y1))
 
 
+class ToggleSwitch(QCheckBox):
+    """Interruptor deslizante minimalista (estilo GoodNotes) adaptado aos temas claro e escuro."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("PenPopoverToggle")
+        self.setFixedSize(34, 18)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._palette = get_palette(LIGHT)
+
+    def apply_theme(self, p: Palette) -> None:
+        self._palette = p
+        self.update()
+
+    def hitButton(self, pos) -> bool:
+        return self.rect().contains(pos)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p = self._palette
+        checked = self.isChecked()
+
+        track = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        radius = track.height() / 2.0
+        if checked:
+            painter.setPen(QPen(QColor(p.accent), 1.0))
+            painter.setBrush(QColor(p.accent))
+        else:
+            painter.setPen(QPen(QColor(p.border), 1.0))
+            painter.setBrush(QColor(p.hover))
+        painter.drawRoundedRect(track, radius, radius)
+
+        knob_d = self.height() - 4.0
+        knob_x = (self.width() - knob_d - 2.0) if checked else 2.0
+        knob_rect = QRectF(knob_x, 2.0, knob_d, knob_d)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.input_bg if checked else p.text_strong))
+        painter.drawEllipse(knob_rect)
+
+
 class PenSettingsPopover(QFrame):
     """Menu flutuante de configurações da caneta ancorado abaixo do ícone da ferramenta."""
 
@@ -209,10 +252,39 @@ class PenSettingsPopover(QFrame):
             100,
         )
 
-        self.width_slider.valueChanged.connect(self._on_slider_changed)
-        self.sensitivity_slider.valueChanged.connect(self._on_slider_changed)
-        self.curve_slider.valueChanged.connect(self._on_slider_changed)
-        self.smoothing_slider.valueChanged.connect(self._on_slider_changed)
+        # Divisor + toggle de Ajuste automático de formas (Desenhar e Segurar)
+        divider = QFrame(self)
+        divider.setObjectName("PenPopoverDivider")
+        layout.addWidget(divider)
+
+        snap_row = QHBoxLayout()
+        snap_row.setContentsMargins(0, 2, 0, 0)
+        snap_row.setSpacing(8)
+
+        snap_text_col = QVBoxLayout()
+        snap_text_col.setContentsMargins(0, 0, 0, 0)
+        snap_text_col.setSpacing(1)
+        snap_lbl = QLabel("Ajuste automático de formas", self)
+        snap_lbl.setObjectName("PenPopoverLabel")
+        snap_hint = QLabel("Segurar a ponta ao final do traço", self)
+        snap_hint.setObjectName("PenPopoverHint")
+        snap_text_col.addWidget(snap_lbl)
+        snap_text_col.addWidget(snap_hint)
+
+        self.shape_snap_toggle = ToggleSwitch(self)
+        self.shape_snap_toggle.setToolTip(
+            "Ajuste automático de formas (Segurar): mantenha a ponta parada (~450 ms) para converter o traço em reta, círculo, triângulo ou retângulo"
+        )
+
+        snap_row.addLayout(snap_text_col, 1)
+        snap_row.addWidget(self.shape_snap_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(snap_row)
+
+        self.width_slider.valueChanged.connect(self._on_controls_changed)
+        self.sensitivity_slider.valueChanged.connect(self._on_controls_changed)
+        self.curve_slider.valueChanged.connect(self._on_controls_changed)
+        self.smoothing_slider.valueChanged.connect(self._on_controls_changed)
+        self.shape_snap_toggle.toggled.connect(self._on_controls_changed)
 
         self.set_pen_settings(self._settings, emit=False)
         self.apply_theme(self._palette)
@@ -282,6 +354,7 @@ class PenSettingsPopover(QFrame):
             self.sensitivity_slider.setValue(clamped.sensibilidade_pressao)
             self.curve_slider.setValue(clamped.curva_gamma)
             self.smoothing_slider.setValue(clamped.suavizacao)
+            self.shape_snap_toggle.setChecked(clamped.ajuste_formas)
             self._update_value_labels()
         finally:
             self._syncing = False
@@ -296,6 +369,7 @@ class PenSettingsPopover(QFrame):
         self._palette = p
         self.reset_btn.setIcon(icons.icon("rotate_ccw", p.muted, size=12))
         self.preview.apply_theme(p)
+        self.shape_snap_toggle.apply_theme(p)
         self.update()
 
     def reset_defaults(self) -> None:
@@ -311,7 +385,7 @@ class PenSettingsPopover(QFrame):
             self.curve_value_label.setText(str(s.curva_gamma))
         self.smoothing_value_label.setText(f"{s.suavizacao}%")
 
-    def _on_slider_changed(self, _value: int) -> None:
+    def _on_controls_changed(self, _value: int | bool = 0) -> None:
         if self._syncing:
             return
         updated = PenSettings(
@@ -319,6 +393,7 @@ class PenSettingsPopover(QFrame):
             sensibilidade_pressao=self.sensitivity_slider.value(),
             curva_gamma=self.curve_slider.value(),
             suavizacao=self.smoothing_slider.value(),
+            ajuste_formas=self.shape_snap_toggle.isChecked(),
         ).clamped()
         self._settings = updated
         self._update_value_labels()
