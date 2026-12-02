@@ -9,10 +9,14 @@ import uuid
 from dataclasses import dataclass, field
 
 FORMAT_NAME = "taedraw"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 
-# Largura lógica da página (a página é infinita na vertical).
+# Dimensões lógicas padrão da página (proporção A4: 1000 x 1414).
 PAGE_WIDTH = 1000.0
+DEFAULT_BLANK_PAGE_HEIGHT = 1414.0
+PAGE_TYPE_BLANK = "blank"
+PAGE_TYPE_PDF = "pdf"
+PAGE_TYPES: tuple[str, ...] = (PAGE_TYPE_BLANK, PAGE_TYPE_PDF)
 
 # Cores sóbrias; "ink" (preto/branco) se adapta ao tema. Valores: (claro, escuro).
 COLOR_TOKENS: dict[str, tuple[str, str]] = {
@@ -158,52 +162,205 @@ class DrawingImage:
             raise DrawingFormatError(f"Imagem inválida: {exc}") from exc
 
 
+def new_page_id() -> str:
+    return f"p_{uuid.uuid4().hex[:10]}"
+
+
+def _page_required_height(
+    strokes: list[Stroke],
+    images: list[DrawingImage],
+    base_height: float = DEFAULT_BLANK_PAGE_HEIGHT,
+) -> float:
+    max_y = 0.0
+    for st in strokes:
+        for _x, y, _p in st.points:
+            if y > max_y:
+                max_y = y
+    for img in images:
+        bottom = img.y + img.height
+        if bottom > max_y:
+            max_y = bottom
+    return max(base_height, round(max_y + 120.0, 2)) if max_y > base_height - 40.0 else base_height
+
+
+@dataclass
+class DrawingPage:
+    """Página individual de um caderno `.taedraw` (folha em branco/pautada ou página de PDF)."""
+
+    page_id: str
+    type: str = PAGE_TYPE_BLANK             # "blank" ou "pdf"
+    pdf_path: str | None = None             # caminho relativo ou absoluto para o PDF base
+    pdf_page_index: int | None = None       # índice 0-based da página no PDF
+    width: float = PAGE_WIDTH
+    height: float = DEFAULT_BLANK_PAGE_HEIGHT
+    background: str | None = None           # opcional por página; None herda o fundo do caderno
+    strokes: list[Stroke] = field(default_factory=list)
+    images: list[DrawingImage] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        page_type = self.type if self.type in PAGE_TYPES else PAGE_TYPE_BLANK
+        out: dict = {
+            "page_id": self.page_id,
+            "type": page_type,
+            "width": round(float(self.width), 2),
+            "height": round(float(self.height), 2),
+            "strokes": [s.to_dict() for s in self.strokes],
+        }
+        if page_type == PAGE_TYPE_PDF:
+            out["pdf_path"] = str(self.pdf_path or "")
+            out["pdf_page_index"] = int(self.pdf_page_index or 0)
+        if self.background in BACKGROUNDS:
+            out["background"] = self.background
+        if self.images:
+            out["images"] = [img.to_dict() for img in self.images]
+        return out
+
+    @classmethod
+    def from_dict(cls, data: object) -> "DrawingPage":
+        if not isinstance(data, dict):
+            raise DrawingFormatError("Página inválida.")
+        try:
+            page_id = str(data.get("page_id") or new_page_id()).strip() or new_page_id()
+            page_type = str(data.get("type", PAGE_TYPE_BLANK))
+            if page_type not in PAGE_TYPES:
+                raise ValueError(f"tipo de página desconhecido: {page_type}")
+
+            pdf_path: str | None = None
+            pdf_page_index: int | None = None
+            if page_type == PAGE_TYPE_PDF:
+                raw_pdf = str(data.get("pdf_path", "")).strip()
+                if not raw_pdf:
+                    raise ValueError("pdf_path obrigatório para página PDF")
+                pdf_path = raw_pdf
+                pdf_page_index = int(data["pdf_page_index"])
+                if pdf_page_index < 0:
+                    raise ValueError("pdf_page_index negativo")
+
+            width = float(data.get("width", PAGE_WIDTH))
+            height = float(data.get("height", DEFAULT_BLANK_PAGE_HEIGHT))
+            if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height <= 0:
+                raise ValueError("dimensões de página inválidas")
+
+            raw_bg = data.get("background")
+            bg = str(raw_bg) if isinstance(raw_bg, str) and raw_bg in BACKGROUNDS else None
+
+            raw_strokes = data.get("strokes", data.get("tracos", []))
+            if not isinstance(raw_strokes, list):
+                raise ValueError("lista de traços da página inválida")
+            raw_images = data.get("images", data.get("imagens", []))
+            if not isinstance(raw_images, list):
+                raise ValueError("lista de imagens da página inválida")
+
+            return cls(
+                page_id=page_id,
+                type=page_type,
+                pdf_path=pdf_path,
+                pdf_page_index=pdf_page_index,
+                width=width,
+                height=height,
+                background=bg,
+                strokes=[Stroke.from_dict(item) for item in raw_strokes],
+                images=[DrawingImage.from_dict(item) for item in raw_images],
+            )
+        except DrawingFormatError:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DrawingFormatError(f"Página inválida: {exc}") from exc
+
+
 @dataclass
 class Drawing:
     strokes: list[Stroke] = field(default_factory=list)
     background: str = DEFAULT_BACKGROUND
     images: list[DrawingImage] = field(default_factory=list)
+    pages: list[DrawingPage] = field(default_factory=list)
 
 
 def dumps_document(
-    strokes: list[Stroke],
+    strokes: list[Stroke] | None = None,
     background: str = DEFAULT_BACKGROUND,
     images: list[DrawingImage] | None = None,
+    pages: list[DrawingPage] | None = None,
 ) -> str:
+    bg = background if background in BACKGROUNDS else DEFAULT_BACKGROUND
+    if pages is not None and len(pages) > 0:
+        page_list = list(pages)
+    else:
+        st_list = list(strokes or [])
+        im_list = list(images or [])
+        page_list = [
+            DrawingPage(
+                page_id="page-1",
+                type=PAGE_TYPE_BLANK,
+                width=PAGE_WIDTH,
+                height=_page_required_height(st_list, im_list),
+                strokes=st_list,
+                images=im_list,
+            )
+        ]
+
     doc: dict = {
         "formato": FORMAT_NAME,
         "versao": FORMAT_VERSION,
-        "fundo": background if background in BACKGROUNDS else DEFAULT_BACKGROUND,
-        "tracos": [s.to_dict() for s in strokes],
+        "fundo": bg,
+        "pages": [p.to_dict() for p in page_list],
     }
-    if images:
-        doc["imagens"] = [img.to_dict() for img in images]
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
 
 
 def loads_document(text: str) -> Drawing:
-    """Interpreta o conteúdo de um .taedraw. Texto vazio equivale a um desenho em branco."""
+    """Interpreta o conteúdo de um .taedraw (v2 multipágina ou v1 legado com migração automática)."""
     if not text.strip():
-        return Drawing()
+        return Drawing(pages=[DrawingPage(page_id="page-1", type=PAGE_TYPE_BLANK)])
     try:
         doc = json.loads(text)
     except ValueError as exc:
         raise DrawingFormatError(f"JSON inválido: {exc}") from exc
     if not isinstance(doc, dict) or doc.get("formato") != FORMAT_NAME:
         raise DrawingFormatError("O arquivo não é um desenho do Tae Notes.")
+
+    background = doc.get("fundo", DEFAULT_BACKGROUND)
+    if background not in BACKGROUNDS:
+        background = DEFAULT_BACKGROUND
+
+    if "pages" in doc:
+        raw_pages = doc["pages"]
+        if not isinstance(raw_pages, list):
+            raise DrawingFormatError("Lista de páginas inválida.")
+        pages = [DrawingPage.from_dict(p) for p in raw_pages]
+        if not pages:
+            pages = [DrawingPage(page_id="page-1", type=PAGE_TYPE_BLANK)]
+        all_strokes = [s for p in pages for s in p.strokes]
+        all_images = [img for p in pages for img in p.images]
+        return Drawing(
+            strokes=all_strokes,
+            background=background,
+            images=all_images,
+            pages=pages,
+        )
+
+    # Migração automática do formato legado v1 (página única com "tracos" e "imagens")
     raw = doc.get("tracos", [])
     if not isinstance(raw, list):
         raise DrawingFormatError("Lista de traços inválida.")
     raw_images = doc.get("imagens", [])
     if not isinstance(raw_images, list):
         raise DrawingFormatError("Lista de imagens inválida.")
-    background = doc.get("fundo", DEFAULT_BACKGROUND)
-    if background not in BACKGROUNDS:
-        background = DEFAULT_BACKGROUND
+    strokes = [Stroke.from_dict(item) for item in raw]
+    images = [DrawingImage.from_dict(item) for item in raw_images]
+    migrated = DrawingPage(
+        page_id="page-1",
+        type=PAGE_TYPE_BLANK,
+        width=PAGE_WIDTH,
+        height=_page_required_height(strokes, images),
+        strokes=strokes,
+        images=images,
+    )
     return Drawing(
-        strokes=[Stroke.from_dict(item) for item in raw],
+        strokes=strokes,
         background=background,
-        images=[DrawingImage.from_dict(item) for item in raw_images],
+        images=images,
+        pages=[migrated],
     )
 
 

@@ -1,0 +1,378 @@
+"""Integração PyMuPDF: renderização lazy de alta nitidez com cache LRU e exportação de PDF anotado."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from collections import OrderedDict
+from pathlib import Path
+
+from PySide6.QtGui import QColor, QImage, QPixmap
+
+from .drawing_model import (
+    DEFAULT_BACKGROUND,
+    DEFAULT_BLANK_PAGE_HEIGHT,
+    HIGHLIGHTER_ALPHA,
+    PAGE_TYPE_BLANK,
+    PAGE_TYPE_PDF,
+    PAGE_WIDTH,
+    DrawingPage,
+    new_page_id,
+    resolve_color,
+    segment_width_for_pressure,
+)
+
+try:
+    import pymupdf as fitz  # PyMuPDF >= 1.24 (sem FutureWarning)
+except ImportError:  # pragma: no cover - fallback para instalações antigas
+    try:
+        import fitz  # type: ignore[no-redef]
+    except ImportError:
+        fitz = None  # type: ignore[assignment]
+
+PDF_RENDER_SCALE = 2.0        # fitz.Matrix(2.0, 2.0) -> alta nitidez (~144–200 DPI)
+PDF_PIXMAP_CACHE_MAX = 24     # máx. páginas rasterizadas simultâneas em RAM (LRU)
+PDF_A4_WIDTH_PT = 595.28      # largura padrão A4 em pontos PDF (72 pt/in)
+EXPORT_PATTERN_SPACING = 42.0
+
+
+class PdfEngineError(Exception):
+    """Erro amigável ao ler, renderizar ou exportar PDFs."""
+
+
+def _require_fitz():
+    if fitz is None:
+        raise PdfEngineError(
+            "PyMuPDF não está instalado. Instale o pacote `pymupdf` para abrir e exportar PDFs."
+        )
+    return fitz
+
+
+def resolve_pdf_path(raw_path: str | None, base_dir: Path | None = None) -> Path | None:
+    """Resolve `pdf_path` (relativo ao diretório do `.taedraw` ou absoluto)."""
+    if not raw_path:
+        return None
+    candidate = Path(raw_path)
+    if not candidate.is_absolute() and base_dir is not None:
+        candidate = base_dir / candidate
+    return candidate
+
+
+def _hex_to_rgb_unit(hex_color: str) -> tuple[float, float, float]:
+    c = QColor(hex_color)
+    return (c.redF(), c.greenF(), c.blueF())
+
+
+class PdfDocumentCache:
+    """Mantém documentos PyMuPDF abertos e cache LRU de QPixmaps por página para rolagem fluida."""
+
+    def __init__(self, max_pixmaps: int = PDF_PIXMAP_CACHE_MAX) -> None:
+        self._max_pixmaps = max(4, int(max_pixmaps))
+        self._docs: dict[Path, object] = {}
+        self._pixmaps: OrderedDict[tuple[Path, int, float, bool], QPixmap] = OrderedDict()
+
+    def _open_doc(self, pdf_path: Path):
+        mod = _require_fitz()
+        key = pdf_path.resolve()
+        doc = self._docs.get(key)
+        if doc is not None:
+            return doc
+        if not key.is_file():
+            return None
+        try:
+            doc = mod.open(str(key))
+        except Exception:  # noqa: BLE001 - arquivo corrompido ou inacessível
+            return None
+        self._docs[key] = doc
+        return doc
+
+    def page_count(self, pdf_path: Path) -> int:
+        doc = self._open_doc(pdf_path)
+        return len(doc) if doc is not None else 0
+
+    def render_page(
+        self,
+        pdf_path: Path,
+        page_index: int,
+        scale: float = PDF_RENDER_SCALE,
+        invert_colors: bool = False,
+    ) -> QPixmap:
+        """Renderiza uma página de PDF sob demanda com alta nitidez e cache LRU."""
+        if page_index < 0:
+            return QPixmap()
+        resolved = pdf_path.resolve()
+        qscale = round(max(0.5, min(4.0, float(scale))), 2)
+        cache_key = (resolved, int(page_index), qscale, bool(invert_colors))
+        cached = self._pixmaps.get(cache_key)
+        if cached is not None:
+            self._pixmaps.move_to_end(cache_key)
+            return cached
+
+        doc = self._open_doc(resolved)
+        if doc is None or page_index >= len(doc):
+            return QPixmap()
+
+        mod = _require_fitz()
+        try:
+            page = doc.load_page(page_index)
+            mat = mod.Matrix(qscale, qscale)
+            pix = page.get_pixmap(matrix=mat, alpha=False)
+            # Copia o buffer imediatamente para o QImage ser dono dos bytes após `pix` sair de escopo
+            qimg = QImage(
+                pix.samples,
+                pix.width,
+                pix.height,
+                pix.stride,
+                QImage.Format.Format_RGB888,
+            ).copy()
+            if invert_colors:
+                qimg.invertPixels(QImage.InvertMode.InvertRgb)
+            pm = QPixmap.fromImage(qimg)
+        except Exception:  # noqa: BLE001
+            return QPixmap()
+
+        self._pixmaps[cache_key] = pm
+        self._pixmaps.move_to_end(cache_key)
+        while len(self._pixmaps) > self._max_pixmaps:
+            self._pixmaps.popitem(last=False)
+        return pm
+
+    def clear_pixmaps(self) -> None:
+        self._pixmaps.clear()
+
+    def close_all(self) -> None:
+        self._pixmaps.clear()
+        for doc in self._docs.values():
+            try:
+                doc.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._docs.clear()
+
+
+def create_pdf_notebook_pages(pdf_path: Path, base_dir: Path | None = None) -> list[DrawingPage]:
+    """Cria a lista ordenada de `DrawingPage` correspondente a todas as páginas de `pdf_path`."""
+    mod = _require_fitz()
+    resolved = pdf_path.resolve()
+    if not resolved.is_file():
+        raise PdfEngineError(f"Arquivo PDF não encontrado: {pdf_path}")
+
+    stored_path = str(resolved)
+    if base_dir is not None:
+        try:
+            stored_path = resolved.relative_to(base_dir.resolve()).as_posix()
+        except ValueError:
+            stored_path = str(resolved)
+
+    try:
+        doc = mod.open(str(resolved))
+    except Exception as exc:  # noqa: BLE001
+        raise PdfEngineError(f"Não foi possível abrir o PDF: {exc}") from exc
+
+    pages: list[DrawingPage] = []
+    try:
+        for idx in range(len(doc)):
+            rect = doc.load_page(idx).rect
+            pw = max(float(rect.width), 1.0)
+            ph = max(float(rect.height), 1.0)
+            height = round(PAGE_WIDTH * (ph / pw), 2)
+            pages.append(
+                DrawingPage(
+                    page_id=new_page_id(),
+                    type=PAGE_TYPE_PDF,
+                    pdf_path=stored_path,
+                    pdf_page_index=idx,
+                    width=PAGE_WIDTH,
+                    height=height,
+                )
+            )
+    finally:
+        doc.close()
+
+    if not pages:
+        pages.append(
+            DrawingPage(
+                page_id=new_page_id(),
+                type=PAGE_TYPE_BLANK,
+                width=PAGE_WIDTH,
+                height=DEFAULT_BLANK_PAGE_HEIGHT,
+            )
+        )
+    return pages
+
+
+def _draw_blank_pattern_pdf(pdf_page, page: DrawingPage, bg: str, sx: float, sy: float) -> None:
+    """Desenha pauta ou grade pontilhada sutil em páginas em branco inseridas no PDF exportado."""
+    if bg not in ("lines", "dots"):
+        return
+    grid_rgb = _hex_to_rgb_unit("#d6d5d0")
+    step_x = EXPORT_PATTERN_SPACING * sx
+    step_y = EXPORT_PATTERN_SPACING * sy
+    pw = float(pdf_page.rect.width)
+    ph = float(pdf_page.rect.height)
+    shape = pdf_page.new_shape()
+    if bg == "lines":
+        y = step_y
+        while y < ph - 2.0:
+            shape.draw_line((0.0, y), (pw, y))
+            y += step_y
+        shape.finish(color=grid_rgb, width=0.45)
+    else:
+        y = step_y
+        while y < ph - 2.0:
+            x = step_x
+            while x < pw - 2.0:
+                shape.draw_circle((x, y), 0.75)
+                x += step_x
+            y += step_y
+        shape.finish(color=grid_rgb, fill=grid_rgb, width=0.0)
+    shape.commit()
+
+
+def _draw_strokes_on_pdf_page(pdf_page, page: DrawingPage, sx: float, sy: float) -> None:
+    """Renderiza os traços vetoriais da página (marca-texto atrás, caneta na frente) no PDF."""
+    scale_w = 0.5 * (sx + sy)
+    highlighters = [s for s in page.strokes if s.highlighter and s.points]
+    pens = [s for s in page.strokes if not s.highlighter and s.points]
+
+    for stroke in highlighters:
+        rgb = _hex_to_rgb_unit(resolve_color(stroke.color, dark=False))
+        pts = [(x * sx, y * sy) for x, y, _p in stroke.points]
+        w = max(0.5, stroke.width * scale_w)
+        shape = pdf_page.new_shape()
+        if len(pts) == 1:
+            shape.draw_circle(pts[0], w / 2.0)
+            shape.finish(color=rgb, fill=rgb, fill_opacity=HIGHLIGHTER_ALPHA, stroke_opacity=0.0)
+        else:
+            shape.draw_polyline(pts)
+            shape.finish(
+                color=rgb,
+                width=w,
+                lineCap=0,
+                lineJoin=1,
+                stroke_opacity=HIGHLIGHTER_ALPHA,
+            )
+        shape.commit()
+
+    for stroke in pens:
+        rgb = _hex_to_rgb_unit(resolve_color(stroke.color, dark=False))
+        pts = stroke.points
+        if len(pts) == 1:
+            x, y, p = pts[0]
+            r = max(0.3, segment_width_for_pressure(stroke.width, p, False) * scale_w / 2.0)
+            shape = pdf_page.new_shape()
+            shape.draw_circle((x * sx, y * sy), r)
+            shape.finish(color=rgb, fill=rgb, width=0.0)
+            shape.commit()
+            continue
+
+        # Agrupa segmentos consecutivos de largura semelhante para manter o PDF leve e vetorial
+        shape = pdf_page.new_shape()
+        run_pts: list[tuple[float, float]] = [(pts[0][0] * sx, pts[0][1] * sy)]
+        run_w: float | None = None
+        for (x0, y0, p0), (x1, y1, p1) in zip(pts, pts[1:]):
+            seg_w = round(max(0.25, segment_width_for_pressure(stroke.width, 0.5 * (p0 + p1), False) * scale_w), 2)
+            p1_pt = (x1 * sx, y1 * sy)
+            if run_w is None:
+                run_w = seg_w
+                run_pts.append(p1_pt)
+            elif abs(seg_w - run_w) <= 0.12:
+                run_pts.append(p1_pt)
+            else:
+                shape.draw_polyline(run_pts)
+                shape.finish(color=rgb, width=run_w, lineCap=1, lineJoin=1)
+                run_pts = [(x0 * sx, y0 * sy), p1_pt]
+                run_w = seg_w
+        if run_w is not None and len(run_pts) >= 2:
+            shape.draw_polyline(run_pts)
+            shape.finish(color=rgb, width=run_w, lineCap=1, lineJoin=1)
+        shape.commit()
+
+
+def export_annotated_pdf(
+    pages: list[DrawingPage],
+    out_path: Path,
+    base_dir: Path | None = None,
+    default_background: str = DEFAULT_BACKGROUND,
+) -> Path:
+    """Exporta um caderno multipágina (PDF base + páginas em branco + imagens + traços) para um novo PDF."""
+    mod = _require_fitz()
+    if not pages:
+        raise PdfEngineError("O caderno não possui páginas para exportar.")
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    out_doc = mod.open()
+    opened_sources: dict[Path, object] = {}
+    try:
+        for page in pages:
+            pdf_page = None
+            if page.type == PAGE_TYPE_PDF and page.pdf_path and page.pdf_page_index is not None:
+                src_path = resolve_pdf_path(page.pdf_path, base_dir)
+                if src_path is not None and src_path.is_file():
+                    resolved_src = src_path.resolve()
+                    src_doc = opened_sources.get(resolved_src)
+                    if src_doc is None:
+                        src_doc = mod.open(str(resolved_src))
+                        opened_sources[resolved_src] = src_doc
+                    if 0 <= page.pdf_page_index < len(src_doc):
+                        out_doc.insert_pdf(
+                            src_doc,
+                            from_page=page.pdf_page_index,
+                            to_page=page.pdf_page_index,
+                        )
+                        pdf_page = out_doc[-1]
+
+            if pdf_page is None:
+                ratio = max(page.height, 1.0) / max(page.width, 1.0)
+                pdf_page = out_doc.new_page(width=PDF_A4_WIDTH_PT, height=PDF_A4_WIDTH_PT * ratio)
+                sx = float(pdf_page.rect.width) / max(page.width, 1.0)
+                sy = float(pdf_page.rect.height) / max(page.height, 1.0)
+                page_bg = page.background if page.background is not None else default_background
+                _draw_blank_pattern_pdf(pdf_page, page, page_bg, sx, sy)
+            else:
+                sx = float(pdf_page.rect.width) / max(page.width, 1.0)
+                sy = float(pdf_page.rect.height) / max(page.height, 1.0)
+
+            # Imagens coladas ficam abaixo dos traços (mesma ordenação do canvas)
+            for img in page.images:
+                img_path = Path(img.src)
+                if not img_path.is_absolute() and base_dir is not None:
+                    img_path = base_dir / img_path
+                if img_path.is_file():
+                    rect = mod.Rect(
+                        img.x * sx,
+                        img.y * sy,
+                        (img.x + img.width) * sx,
+                        (img.y + img.height) * sy,
+                    )
+                    try:
+                        pdf_page.insert_image(rect, filename=str(img_path))
+                    except Exception:  # noqa: BLE001 - ignora imagem corrompida individual
+                        pass
+
+            if page.strokes:
+                _draw_strokes_on_pdf_page(pdf_page, page, sx, sy)
+
+        # Gravação atômica via arquivo temporário na mesma pasta
+        fd, tmp_name = tempfile.mkstemp(prefix=".", suffix=".pdf.tmp", dir=out_path.parent)
+        os.close(fd)
+        try:
+            out_doc.save(tmp_name, deflate=True, garbage=3)
+            os.replace(tmp_name, out_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    finally:
+        out_doc.close()
+        for src_doc in opened_sources.values():
+            try:
+                src_doc.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    return out_path
