@@ -1,0 +1,979 @@
+"""Aba de Calendário minimalista integrada à paleta do Tae Notes com marcação de tarefas por dia."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QDate, QEvent, QPoint, QPointF, QRectF, QSettings, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QMouseEvent, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QDateEdit,
+    QDialog,
+    QDialogButtonBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QPushButton,
+    QSizePolicy,
+    QSplitter,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import icons
+from .right_sidebar import TASK_ID_ROLE, TaskRowWidget
+from .tasks import (
+    WEEKDAY_SHORT_PT,
+    TaskStore,
+    format_day_heading,
+    format_month_year,
+    normalize_iso_date,
+    parse_iso_date,
+    qdate_weekday_sunday_zero,
+)
+from .theme import DARK, Palette
+
+# Cores sutis de destaque harmônicas com o restante do aplicativo (Pomodoro / Notion)
+_TODAY_ACCENT_LIGHT = "#c45544"
+_TODAY_ACCENT_DARK = "#e07a6a"
+_PENDING_DOT_LIGHT = "#4a749c"
+_PENDING_DOT_DARK = "#709cc7"
+_DONE_DOT_LIGHT = "#3f846b"
+_DONE_DOT_DARK = "#63ab8f"
+
+
+def _accent_colors(palette: Palette | None) -> tuple[str, str, str]:
+    is_dark = palette is not None and palette.name == DARK
+    if is_dark:
+        return _TODAY_ACCENT_DARK, _PENDING_DOT_DARK, _DONE_DOT_DARK
+    return _TODAY_ACCENT_LIGHT, _PENDING_DOT_LIGHT, _DONE_DOT_LIGHT
+
+
+class _DatePickerDialog(QDialog):
+    """Diálogo compacto para escolher uma nova data para uma tarefa."""
+
+    def __init__(self, initial: QDate, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Alterar data da tarefa")
+        self.setModal(True)
+        self.setFixedWidth(280)
+
+        label = QLabel("Escolha o dia no calendário:")
+        self.date_edit = QDateEdit(initial, self)
+        self.date_edit.setCalendarPopup(True)
+        self.date_edit.setDisplayFormat("dd/MM/yyyy")
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            self,
+        )
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if ok_btn is not None:
+            ok_btn.setText("Salvar")
+        if cancel_btn is not None:
+            cancel_btn.setText("Cancelar")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+        layout.addWidget(label)
+        layout.addWidget(self.date_edit)
+        layout.addWidget(buttons)
+
+    def selected_date(self) -> QDate:
+        return self.date_edit.date()
+
+
+class _CalendarDayCell(QWidget):
+    """Célula de dia do calendário mensal com renderização limpa de tarefas agendadas."""
+
+    dateSelected = Signal(QDate)
+    dateActivated = Signal(QDate)
+    contextMenuRequested = Signal(QDate, QPoint)
+
+    def __init__(self, row: int, col: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._row = row
+        self._col = col
+        self._date: QDate = QDate.currentDate()
+        self._in_month: bool = True
+        self._is_today: bool = False
+        self._is_selected: bool = False
+        self._hovered: bool = False
+        self._tasks: list[dict] = []
+        self._palette: Palette | None = None
+
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(46, 52)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._on_context_menu)
+
+    @property
+    def date(self) -> QDate:
+        return QDate(self._date)
+
+    def set_data(
+        self,
+        *,
+        date: QDate,
+        in_month: bool,
+        is_today: bool,
+        is_selected: bool,
+        tasks: list[dict],
+        palette: Palette | None,
+    ) -> None:
+        self._date = QDate(date)
+        self._in_month = in_month
+        self._is_today = is_today
+        self._is_selected = is_selected
+        self._tasks = list(tasks)
+        self._palette = palette
+        self._update_tooltip()
+        self.update()
+
+    def set_palette(self, palette: Palette | None) -> None:
+        self._palette = palette
+        self.update()
+
+    def _update_tooltip(self) -> None:
+        lines = [format_day_heading(self._date)]
+        if self._tasks:
+            for t in self._tasks[:8]:
+                mark = "☑" if t["done"] else "☐"
+                lines.append(f"{mark} {t['text']}")
+            if len(self._tasks) > 8:
+                lines.append(f"+{len(self._tasks) - 8} mais…")
+        else:
+            lines.append("Duplo-clique para marcar uma tarefa")
+        self.setToolTip("\n".join(lines))
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.dateSelected.emit(QDate(self._date))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.dateActivated.emit(QDate(self._date))
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def _on_context_menu(self, pos: QPoint) -> None:
+        self.dateSelected.emit(QDate(self._date))
+        self.contextMenuRequested.emit(QDate(self._date), self.mapToGlobal(pos))
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        p = self._palette
+        bg_in = QColor(p.input_bg if p else "#ffffff")
+        bg_out = QColor(p.sidebar_bg if p else "#f6f6f4")
+        hover_c = QColor(p.hover if p else "#ecebe8")
+        selected_c = QColor(p.selected if p else "#e5e4e0")
+        border_c = QColor(p.border if p else "#e8e7e3")
+        accent_c = QColor(p.accent if p else "#9aa7b4")
+        text_c = QColor(p.text if p else "#37352f")
+        text_strong_c = QColor(p.text_strong if p else "#2a2925")
+        muted_c = QColor(p.muted if p else "#8f8e8a")
+        today_hex, pending_hex, done_hex = _accent_colors(p)
+        today_c = QColor(today_hex)
+        pending_c = QColor(pending_hex)
+        done_c = QColor(done_hex)
+
+        w = float(self.width())
+        h = float(self.height())
+        full_rect = QRectF(0, 0, w, h)
+
+        # Arredonda apenas os cantos inferiores externos do cartão da grade
+        if self._row == 5 and self._col in (0, 6):
+            r = 11.0
+            clip = QPainterPath()
+            if self._col == 0:
+                clip.moveTo(0, 0)
+                clip.lineTo(w, 0)
+                clip.lineTo(w, h)
+                clip.lineTo(r, h)
+                clip.quadTo(0, h, 0, h - r)
+                clip.closeSubpath()
+            else:
+                clip.moveTo(0, 0)
+                clip.lineTo(w, 0)
+                clip.lineTo(w, h - r)
+                clip.quadTo(w, h, w - r, h)
+                clip.lineTo(0, h)
+                clip.closeSubpath()
+            painter.setClipPath(clip)
+
+        # Fundo da célula
+        if self._is_selected:
+            fill = selected_c
+        elif self._hovered:
+            fill = hover_c
+        elif self._in_month:
+            fill = bg_in
+        else:
+            fill = bg_out
+        painter.fillRect(full_rect, fill)
+
+        # Linhas divisórias da grade (1px fino, sem duplicação)
+        grid_pen = QPen(border_c, 1.0)
+        painter.setPen(grid_pen)
+        if self._col < 6:
+            painter.drawLine(QPointF(w - 0.5, 0), QPointF(w - 0.5, h))
+        if self._row < 5:
+            painter.drawLine(QPointF(0, h - 0.5), QPointF(w, h - 0.5))
+
+        # Destaque sutil na célula selecionada
+        if self._is_selected:
+            sel_pen = QPen(accent_c, 1.5)
+            painter.setPen(sel_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(1.5, 1.5, w - 3.0, h - 3.0), 5.0, 5.0)
+
+        # Número do dia (topo esquerdo)
+        day_str = str(self._date.day())
+        day_font = QFont(self.font())
+        day_font.setPointSizeF(9.0)
+        day_font.setWeight(
+            QFont.Weight.DemiBold if (self._is_today or self._is_selected) else QFont.Weight.Medium
+        )
+        painter.setFont(day_font)
+
+        badge_size = 21.0
+        badge_rect = QRectF(6.0, 5.0, badge_size, badge_size)
+        if self._is_today:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(today_c)
+            painter.drawEllipse(badge_rect)
+            painter.setPen(QColor("#ffffff"))
+            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, day_str)
+        else:
+            if not self._in_month:
+                day_color = QColor(muted_c)
+                day_color.setAlpha(140)
+            elif self._is_selected:
+                day_color = text_strong_c
+            else:
+                day_color = text_c
+            painter.setPen(day_color)
+            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, day_str)
+
+        # Contador compacto de tarefas (topo direito)
+        total = len(self._tasks)
+        if total > 0:
+            done_count = sum(1 for t in self._tasks if t["done"])
+            all_done = done_count == total
+            count_font = QFont(self.font())
+            count_font.setPointSizeF(7.8)
+            count_font.setWeight(QFont.Weight.Medium)
+            painter.setFont(count_font)
+            count_color = done_c if all_done else muted_c
+            painter.setPen(count_color)
+            count_rect = QRectF(badge_rect.right() + 2.0, 5.0, w - badge_rect.right() - 9.0, badge_size)
+            painter.drawText(
+                count_rect,
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                f"{done_count}/{total}",
+            )
+
+        # Tarefas agendadas dentro da célula
+        if total > 0:
+            ordered = [t for t in self._tasks if not t["done"]] + [
+                t for t in self._tasks if t["done"]
+            ]
+            top_y = 30.0
+            row_h = 18.0
+            gap = 3.0
+            avail_h = h - top_y - 5.0
+            max_slots = int((avail_h + gap) // (row_h + gap))
+
+            if max_slots <= 0:
+                # Modo compacto: apenas pontinhos indicadores
+                dots = min(total, 5)
+                dot_r = 2.6
+                spacing = 8.0
+                dx = 9.0
+                dy = max(top_y + 4.0, h - 9.0)
+                painter.setPen(Qt.PenStyle.NoPen)
+                for i in range(dots):
+                    painter.setBrush(done_c if ordered[i]["done"] else pending_c)
+                    painter.drawEllipse(QPointF(dx + i * spacing, dy), dot_r, dot_r)
+            else:
+                overflow = total > max_slots
+                visible_count = (max_slots - 1) if overflow else total
+                pill_font = QFont(self.font())
+                pill_font.setPointSizeF(8.2)
+                pill_font_done = QFont(pill_font)
+                pill_font_done.setStrikeOut(True)
+
+                y = top_y
+                pill_x = 4.0
+                pill_w = max(12.0, w - 8.0)
+
+                for task in ordered[:visible_count]:
+                    is_done = bool(task["done"])
+                    pill_rect = QRectF(pill_x, y, pill_w, row_h)
+
+                    if is_done:
+                        pill_bg = QColor(bg_out if self._is_selected else hover_c)
+                        pill_bg.setAlpha(135)
+                    else:
+                        pill_bg = QColor(bg_in if self._is_selected else hover_c)
+                        pill_bg.setAlpha(220)
+
+                    painter.setPen(QPen(border_c, 0.8))
+                    painter.setBrush(pill_bg)
+                    painter.drawRoundedRect(pill_rect, 4.0, 4.0)
+
+                    # Ponto de status à esquerda
+                    dot_color = QColor(done_c if is_done else pending_c)
+                    if is_done:
+                        dot_color.setAlpha(175)
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(dot_color)
+                    painter.drawEllipse(QPointF(pill_x + 6.0, y + row_h / 2.0), 2.2, 2.2)
+
+                    # Texto truncado da tarefa
+                    text_rect = QRectF(pill_x + 11.0, y, max(4.0, pill_w - 14.0), row_h)
+                    use_font = pill_font_done if is_done else pill_font
+                    painter.setFont(use_font)
+                    fm = QFontMetrics(use_font)
+                    elided = fm.elidedText(
+                        task["text"],
+                        Qt.TextElideMode.ElideRight,
+                        int(text_rect.width()),
+                    )
+                    painter.setPen(muted_c if is_done else text_c)
+                    painter.drawText(
+                        text_rect,
+                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                        elided,
+                    )
+                    y += row_h + gap
+
+                if overflow:
+                    rem = total - visible_count
+                    more_font = QFont(self.font())
+                    more_font.setPointSizeF(7.8)
+                    more_font.setWeight(QFont.Weight.Medium)
+                    painter.setFont(more_font)
+                    painter.setPen(muted_c)
+                    more_rect = QRectF(pill_x + 3.0, y, pill_w - 4.0, row_h)
+                    painter.drawText(
+                        more_rect,
+                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                        f"+{rem} mais",
+                    )
+
+        painter.end()
+
+
+class CalendarView(QWidget):
+    """Visualização mensal do calendário com painel de tarefas do dia selecionado."""
+
+    dateSelected = Signal(str)  # data ISO 'YYYY-MM-DD'
+
+    def __init__(
+        self,
+        settings: QSettings | None = None,
+        task_store: TaskStore | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("CalendarView")
+        self._settings = settings if settings is not None else QSettings()
+        self._task_store = (
+            task_store
+            if task_store is not None
+            else TaskStore(settings=self._settings)
+        )
+        self._palette: Palette | None = None
+
+        today = QDate.currentDate()
+        self._selected_date: QDate = QDate(today)
+        self._display_year: int = today.year()
+        self._display_month: int = today.month()
+        self._pending_select_id: str | None = None
+
+        self._cells: list[_CalendarDayCell] = []
+        self._build_ui()
+        self._task_store.subscribe(self._on_tasks_changed)
+        self._refresh_all()
+
+    # ------------------------------------------------------------------ #
+    # Construção da interface                                            #
+    # ------------------------------------------------------------------ #
+
+    def _build_ui(self) -> None:
+        # ---- Coluna Principal: Cabeçalho + Grade Mensal ----
+        main_pane = QWidget(self)
+        main_pane.setObjectName("CalendarMainPane")
+        main_pane.setMinimumWidth(340)
+
+        self.month_label = QLabel("")
+        self.month_label.setObjectName("CalendarMonthTitle")
+
+        self.month_stats_badge = QLabel("")
+        self.month_stats_badge.setObjectName("PanelBadge")
+
+        self.today_btn = QPushButton("Hoje")
+        self.today_btn.setObjectName("CalendarNavBtn")
+        self.today_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.today_btn.setToolTip("Ir para a data de hoje")
+        self.today_btn.clicked.connect(self.go_to_today)
+
+        self.prev_month_btn = QToolButton()
+        self.prev_month_btn.setObjectName("CalendarIconBtn")
+        self.prev_month_btn.setFixedSize(28, 28)
+        self.prev_month_btn.setIconSize(QSize(15, 15))
+        self.prev_month_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.prev_month_btn.setToolTip("Mês anterior")
+        self.prev_month_btn.clicked.connect(self.prev_month)
+
+        self.next_month_btn = QToolButton()
+        self.next_month_btn.setObjectName("CalendarIconBtn")
+        self.next_month_btn.setFixedSize(28, 28)
+        self.next_month_btn.setIconSize(QSize(15, 15))
+        self.next_month_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.next_month_btn.setToolTip("Próximo mês")
+        self.next_month_btn.clicked.connect(self.next_month)
+
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(2, 0, 2, 10)
+        header_row.setSpacing(8)
+        header_row.addWidget(self.month_label)
+        header_row.addWidget(self.month_stats_badge)
+        header_row.addStretch(1)
+        header_row.addWidget(self.today_btn)
+        header_row.addWidget(self.prev_month_btn)
+        header_row.addWidget(self.next_month_btn)
+
+        # Cartão da grade mensal
+        self.grid_card = QFrame()
+        self.grid_card.setObjectName("CalendarGridCard")
+        grid_card_layout = QVBoxLayout(self.grid_card)
+        grid_card_layout.setContentsMargins(1, 1, 1, 1)
+        grid_card_layout.setSpacing(0)
+
+        weekday_bar = QFrame()
+        weekday_bar.setObjectName("CalendarWeekdayBar")
+        weekday_layout = QHBoxLayout(weekday_bar)
+        weekday_layout.setContentsMargins(0, 8, 0, 8)
+        weekday_layout.setSpacing(0)
+        for day_name in WEEKDAY_SHORT_PT:
+            lbl = QLabel(day_name.upper())
+            lbl.setObjectName("CalendarWeekday")
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            weekday_layout.addWidget(lbl, 1)
+
+        days_container = QWidget()
+        days_grid = QGridLayout(days_container)
+        days_grid.setContentsMargins(0, 0, 0, 0)
+        days_grid.setSpacing(0)
+        for row in range(6):
+            days_grid.setRowStretch(row, 1)
+            for col in range(7):
+                if row == 0:
+                    days_grid.setColumnStretch(col, 1)
+                cell = _CalendarDayCell(row, col, days_container)
+                cell.dateSelected.connect(self._on_cell_selected)
+                cell.dateActivated.connect(self._on_cell_activated)
+                cell.contextMenuRequested.connect(self._show_cell_context_menu)
+                days_grid.addWidget(cell, row, col)
+                self._cells.append(cell)
+
+        grid_card_layout.addWidget(weekday_bar)
+        grid_card_layout.addWidget(days_container, 1)
+
+        main_layout = QVBoxLayout(main_pane)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+        main_layout.addLayout(header_row)
+        main_layout.addWidget(self.grid_card, 1)
+
+        # ---- Painel Lateral do Dia Selecionado ----
+        self.day_panel = QFrame(self)
+        self.day_panel.setObjectName("CalendarDayPanel")
+        self.day_panel.setMinimumWidth(235)
+
+        self.day_title_label = QLabel("")
+        self.day_title_label.setObjectName("CalendarDayTitle")
+        self.day_title_label.setWordWrap(True)
+
+        self.day_subtitle_label = QLabel("")
+        self.day_subtitle_label.setObjectName("CalendarDaySubtitle")
+
+        self.day_badge = QLabel("0/0")
+        self.day_badge.setObjectName("PanelBadge")
+        self.day_badge.setToolTip("Tarefas concluídas / total neste dia")
+
+        self.clear_day_done_btn = QToolButton()
+        self.clear_day_done_btn.setIconSize(QSize(14, 14))
+        self.clear_day_done_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_day_done_btn.setToolTip("Limpar tarefas concluídas deste dia")
+        self.clear_day_done_btn.clicked.connect(self.clear_completed_for_selected_date)
+
+        day_title_col = QVBoxLayout()
+        day_title_col.setContentsMargins(0, 0, 0, 0)
+        day_title_col.setSpacing(2)
+        day_title_col.addWidget(self.day_title_label)
+        day_title_col.addWidget(self.day_subtitle_label)
+
+        day_header = QHBoxLayout()
+        day_header.setContentsMargins(14, 12, 10, 10)
+        day_header.setSpacing(6)
+        day_header.addLayout(day_title_col, 1)
+        day_header.addWidget(self.day_badge, 0, Qt.AlignmentFlag.AlignTop)
+        day_header.addWidget(self.clear_day_done_btn, 0, Qt.AlignmentFlag.AlignTop)
+
+        divider = QFrame()
+        divider.setObjectName("SidebarDivider")
+
+        self.day_task_input = QLineEdit()
+        self.day_task_input.setObjectName("TaskInput")
+        self.day_task_input.setPlaceholderText("Marcar tarefa…  (Enter)")
+        self.day_task_input.returnPressed.connect(self._on_add_day_task_submitted)
+
+        self.day_add_btn = QToolButton()
+        self.day_add_btn.setIconSize(QSize(15, 15))
+        self.day_add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.day_add_btn.setToolTip("Marcar tarefa neste dia")
+        self.day_add_btn.clicked.connect(self._on_add_day_task_submitted)
+
+        input_row = QHBoxLayout()
+        input_row.setContentsMargins(10, 10, 10, 6)
+        input_row.setSpacing(4)
+        input_row.addWidget(self.day_task_input, 1)
+        input_row.addWidget(self.day_add_btn)
+
+        self.empty_day_label = QLabel("Nenhuma tarefa marcada para este dia")
+        self.empty_day_label.setObjectName("EmptyListLabel")
+        self.empty_day_label.setWordWrap(True)
+        self.empty_day_label.hide()
+
+        self.day_task_list = QListWidget()
+        self.day_task_list.setObjectName("TaskList")
+        self.day_task_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.day_task_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.day_task_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.day_task_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.day_task_list.customContextMenuRequested.connect(self._show_day_task_context_menu)
+        self.day_task_list.installEventFilter(self)
+
+        self.schedule_existing_btn = QPushButton("Agendar tarefa existente…")
+        self.schedule_existing_btn.setObjectName("SidebarAction")
+        self.schedule_existing_btn.setIconSize(QSize(14, 14))
+        self.schedule_existing_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.schedule_existing_btn.setToolTip(
+            "Vincular uma tarefa sem data da barra lateral a este dia"
+        )
+        self.schedule_existing_btn.clicked.connect(self._show_schedule_existing_menu)
+
+        day_footer = QHBoxLayout()
+        day_footer.setContentsMargins(8, 4, 8, 8)
+        day_footer.addWidget(self.schedule_existing_btn)
+
+        day_layout = QVBoxLayout(self.day_panel)
+        day_layout.setContentsMargins(0, 0, 0, 0)
+        day_layout.setSpacing(0)
+        day_layout.addLayout(day_header)
+        day_layout.addWidget(divider)
+        day_layout.addLayout(input_row)
+        day_layout.addWidget(self.empty_day_label)
+        day_layout.addWidget(self.day_task_list, 1)
+        day_layout.addLayout(day_footer)
+
+        # ---- Divisor horizontal entre Grade e Painel do Dia ----
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter.setHandleWidth(12)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(main_pane)
+        self.splitter.addWidget(self.day_panel)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setSizes([580, 245])
+
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(16, 12, 16, 16)
+        root_layout.setSpacing(0)
+        root_layout.addWidget(self.splitter, 1)
+
+    # ------------------------------------------------------------------ #
+    # Navegação e seleção de datas                                       #
+    # ------------------------------------------------------------------ #
+
+    @property
+    def selected_date(self) -> QDate:
+        return QDate(self._selected_date)
+
+    @property
+    def selected_iso_date(self) -> str:
+        return self._selected_date.toString("yyyy-MM-dd")
+
+    @property
+    def displayed_year(self) -> int:
+        return self._display_year
+
+    @property
+    def displayed_month(self) -> int:
+        return self._display_month
+
+    def select_date(self, date: QDate | str) -> None:
+        qdate = date if isinstance(date, QDate) else parse_iso_date(date)
+        if qdate is None or not qdate.isValid():
+            return
+        self._selected_date = QDate(qdate)
+        self._display_year = qdate.year()
+        self._display_month = qdate.month()
+        self._refresh_all()
+        self.dateSelected.emit(self.selected_iso_date)
+
+    def go_to_today(self) -> None:
+        self.select_date(QDate.currentDate())
+
+    def prev_month(self) -> None:
+        first = QDate(self._display_year, self._display_month, 1).addMonths(-1)
+        self._display_year = first.year()
+        self._display_month = first.month()
+        self._refresh_grid()
+
+    def next_month(self) -> None:
+        first = QDate(self._display_year, self._display_month, 1).addMonths(1)
+        self._display_year = first.year()
+        self._display_month = first.month()
+        self._refresh_grid()
+
+    def focus_task_input(self) -> None:
+        self.day_task_input.setFocus()
+        self.day_task_input.selectAll()
+
+    def _on_cell_selected(self, date: QDate) -> None:
+        self.select_date(date)
+
+    def _on_cell_activated(self, date: QDate) -> None:
+        self.select_date(date)
+        self.focus_task_input()
+
+    # ------------------------------------------------------------------ #
+    # Operações de tarefas no calendário                                 #
+    # ------------------------------------------------------------------ #
+
+    def tasks_for_date(self, date: QDate | str) -> list[dict]:
+        return self._task_store.tasks_for_date(date)
+
+    def add_task_for_selected_date(self, text: str, done: bool = False) -> dict | None:
+        task = self._task_store.add_task(text, done=done, date=self._selected_date)
+        if task is not None:
+            self._select_day_task_item(task["id"])
+        return task
+
+    def add_task_for_date(self, date: QDate | str, text: str, done: bool = False) -> dict | None:
+        iso = normalize_iso_date(date)
+        if not iso:
+            return None
+        return self._task_store.add_task(text, done=done, date=iso)
+
+    def toggle_task(self, task_id: str) -> None:
+        self._pending_select_id = task_id
+        self._task_store.toggle_task(task_id)
+
+    def rename_task(self, task_id: str, new_text: str) -> None:
+        self._pending_select_id = task_id
+        self._task_store.rename_task(task_id, new_text)
+
+    def reschedule_task(self, task_id: str, new_date: QDate | str | None) -> None:
+        self._task_store.set_task_date(task_id, new_date)
+
+    def delete_task(self, task_id: str) -> None:
+        self._task_store.delete_task(task_id)
+
+    def clear_completed_for_selected_date(self) -> int:
+        return self._task_store.clear_completed_tasks(date=self._selected_date)
+
+    def _on_add_day_task_submitted(self) -> None:
+        text = self.day_task_input.text().strip()
+        if not text:
+            return
+        self.day_task_input.clear()
+        self.add_task_for_selected_date(text)
+
+    def _on_tasks_changed(self) -> None:
+        select_id, self._pending_select_id = self._pending_select_id, None
+        self._refresh_all(select_task_id=select_id)
+
+    # ------------------------------------------------------------------ #
+    # Atualização visual                                                 #
+    # ------------------------------------------------------------------ #
+
+    def _refresh_all(self, select_task_id: str | None = None) -> None:
+        self._refresh_grid()
+        self._refresh_day_panel(select_task_id=select_task_id)
+
+    def _refresh_grid(self) -> None:
+        self.month_label.setText(format_month_year(self._display_year, self._display_month))
+
+        first_of_month = QDate(self._display_year, self._display_month, 1)
+        leading_days = qdate_weekday_sunday_zero(first_of_month)
+        grid_start = first_of_month.addDays(-leading_days)
+
+        today = QDate.currentDate()
+        grouped = self._task_store.tasks_by_date()
+
+        month_total = 0
+        month_done = 0
+        month_prefix = f"{self._display_year:04d}-{self._display_month:02d}-"
+        for iso, items in grouped.items():
+            if iso.startswith(month_prefix):
+                month_total += len(items)
+                month_done += sum(1 for t in items if t["done"])
+
+        if month_total == 0:
+            self.month_stats_badge.setText("Sem tarefas no mês")
+        else:
+            unit = "tarefa" if month_total == 1 else "tarefas"
+            self.month_stats_badge.setText(f"{month_done}/{month_total} {unit}")
+
+        for idx, cell in enumerate(self._cells):
+            cell_date = grid_start.addDays(idx)
+            iso = cell_date.toString("yyyy-MM-dd")
+            in_month = (
+                cell_date.year() == self._display_year
+                and cell_date.month() == self._display_month
+            )
+            cell.set_data(
+                date=cell_date,
+                in_month=in_month,
+                is_today=(cell_date == today),
+                is_selected=(cell_date == self._selected_date),
+                tasks=grouped.get(iso, []),
+                palette=self._palette,
+            )
+
+    def _select_day_task_item(self, task_id: str) -> None:
+        for i in range(self.day_task_list.count()):
+            item = self.day_task_list.item(i)
+            if item.data(TASK_ID_ROLE) == task_id:
+                self.day_task_list.setCurrentItem(item)
+                return
+
+    def _refresh_day_panel(self, select_task_id: str | None = None) -> None:
+        today = QDate.currentDate()
+        self.day_title_label.setText(format_day_heading(self._selected_date))
+        delta = today.daysTo(self._selected_date)
+        if delta == 0:
+            subtitle = f"Hoje · {self._selected_date.year()}"
+        elif delta == 1:
+            subtitle = f"Amanhã · {self._selected_date.year()}"
+        elif delta == -1:
+            subtitle = f"Ontem · {self._selected_date.year()}"
+        else:
+            subtitle = str(self._selected_date.year())
+        self.day_subtitle_label.setText(subtitle)
+
+        current_id = select_task_id
+        if current_id is None and self.day_task_list.currentItem() is not None:
+            current_id = self.day_task_list.currentItem().data(TASK_ID_ROLE)
+
+        scroll = self.day_task_list.verticalScrollBar().value()
+        self.day_task_list.clear()
+
+        day_tasks = self._task_store.tasks_for_date(self._selected_date)
+        ordered = [t for t in day_tasks if not t["done"]] + [
+            t for t in day_tasks if t["done"]
+        ]
+
+        for task in ordered:
+            item = QListWidgetItem(self.day_task_list)
+            item.setData(TASK_ID_ROLE, task["id"])
+            row = TaskRowWidget(
+                task_id=task["id"],
+                text=task["text"],
+                done=task["done"],
+                palette=self._palette,
+                parent=self.day_task_list,
+            )
+            row.toggled.connect(self.toggle_task)
+            row.renamed.connect(self.rename_task)
+            row.deleted.connect(self.delete_task)
+            item.setSizeHint(QSize(0, max(30, row.sizeHint().height())))
+            self.day_task_list.addItem(item)
+            self.day_task_list.setItemWidget(item, row)
+            if current_id and task["id"] == current_id:
+                self.day_task_list.setCurrentItem(item)
+
+        self.day_task_list.verticalScrollBar().setValue(scroll)
+
+        total = len(day_tasks)
+        done_count = sum(1 for t in day_tasks if t["done"])
+        self.day_badge.setText(f"{done_count}/{total}")
+        self.clear_day_done_btn.setEnabled(done_count > 0)
+        self.empty_day_label.setVisible(total == 0)
+
+        undated_pending = [t for t in self._task_store.undated_tasks() if not t["done"]]
+        self.schedule_existing_btn.setVisible(bool(undated_pending))
+
+    # ------------------------------------------------------------------ #
+    # Menus de contexto e teclado                                        #
+    # ------------------------------------------------------------------ #
+
+    def _show_cell_context_menu(self, date: QDate, global_pos: QPoint) -> None:
+        menu = QMenu(self)
+        add_act = menu.addAction(self._icon("plus"), "Marcar tarefa neste dia")
+        add_act.triggered.connect(lambda: (self.select_date(date), self.focus_task_input()))
+
+        if date != QDate.currentDate():
+            today_act = menu.addAction(self._icon("calendar"), "Ir para hoje")
+            today_act.triggered.connect(self.go_to_today)
+
+        day_tasks = self._task_store.tasks_for_date(date)
+        if any(t["done"] for t in day_tasks):
+            menu.addSeparator()
+            clear_act = menu.addAction(self._icon("trash"), "Limpar concluídas deste dia")
+            clear_act.triggered.connect(
+                lambda _=False, d=QDate(date): self._task_store.clear_completed_tasks(date=d)
+            )
+
+        menu.exec(global_pos)
+
+    def _show_schedule_existing_menu(self) -> None:
+        undated = [t for t in self._task_store.undated_tasks() if not t["done"]]
+        if not undated:
+            return
+        menu = QMenu(self)
+        for task in undated:
+            label = task["text"]
+            if len(label) > 42:
+                label = label[:41] + "…"
+            act = menu.addAction(self._icon("calendar_plus"), label)
+            act.triggered.connect(
+                lambda _=False, tid=task["id"]: self.reschedule_task(tid, self._selected_date)
+            )
+        pos = self.schedule_existing_btn.mapToGlobal(self.schedule_existing_btn.rect().topLeft())
+        menu.exec(pos)
+
+    def _prompt_reschedule_task(self, task_id: str) -> None:
+        dlg = _DatePickerDialog(self._selected_date, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            new_date = dlg.selected_date()
+            self.reschedule_task(task_id, new_date)
+            self.select_date(new_date)
+
+    def _show_day_task_context_menu(self, pos: QPoint) -> None:
+        item = self.day_task_list.itemAt(pos)
+        menu = QMenu(self)
+        day_tasks = self._task_store.tasks_for_date(self._selected_date)
+
+        if item is not None:
+            task_id = item.data(TASK_ID_ROLE)
+            task = next((t for t in day_tasks if t["id"] == task_id), None)
+            row = self.day_task_list.itemWidget(item)
+            if task is not None:
+                toggle_label = "Reabrir tarefa" if task["done"] else "Marcar como concluída"
+                toggle_act = menu.addAction(
+                    self._icon("check_square" if not task["done"] else "square"),
+                    toggle_label,
+                )
+                toggle_act.triggered.connect(lambda: self.toggle_task(task_id))
+
+                if isinstance(row, TaskRowWidget):
+                    edit_act = menu.addAction(self._icon("pencil"), "Editar tarefa")
+                    edit_act.setShortcut("F2")
+                    edit_act.triggered.connect(row.start_edit)
+
+                menu.addSeparator()
+                today = QDate.currentDate()
+                if self._selected_date != today:
+                    to_today = menu.addAction(self._icon("calendar"), "Mover para hoje")
+                    to_today.triggered.connect(lambda: self.reschedule_task(task_id, today))
+
+                next_day = self._selected_date.addDays(1)
+                to_next = menu.addAction(self._icon("chevron_right"), "Adiar para o dia seguinte")
+                to_next.triggered.connect(lambda: self.reschedule_task(task_id, next_day))
+
+                pick_date = menu.addAction(self._icon("calendar_plus"), "Alterar data…")
+                pick_date.triggered.connect(lambda: self._prompt_reschedule_task(task_id))
+
+                unschedule = menu.addAction(
+                    self._icon("close"), "Remover data (manter em Tarefas)"
+                )
+                unschedule.triggered.connect(lambda: self.reschedule_task(task_id, None))
+
+                menu.addSeparator()
+                del_act = menu.addAction(self._icon("trash"), "Excluir tarefa")
+                del_act.setShortcut("Del")
+                del_act.triggered.connect(lambda: self.delete_task(task_id))
+
+        if any(t["done"] for t in day_tasks):
+            if not menu.isEmpty():
+                menu.addSeparator()
+            clear_act = menu.addAction(self._icon("trash"), "Limpar concluídas deste dia")
+            clear_act.triggered.connect(self.clear_completed_for_selected_date)
+
+        if not menu.isEmpty():
+            menu.exec(self.day_task_list.viewport().mapToGlobal(pos))
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.day_task_list and event.type() == QEvent.Type.KeyPress:
+            item = self.day_task_list.currentItem()
+            if item is not None:
+                task_id = item.data(TASK_ID_ROLE)
+                key = event.key()
+                if key == Qt.Key.Key_Space:
+                    self.toggle_task(task_id)
+                    return True
+                if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+                    self.delete_task(task_id)
+                    return True
+                if key == Qt.Key.Key_F2:
+                    row = self.day_task_list.itemWidget(item)
+                    if isinstance(row, TaskRowWidget):
+                        row.start_edit()
+                    return True
+        return super().eventFilter(obj, event)
+
+    # ------------------------------------------------------------------ #
+    # Tema                                                               #
+    # ------------------------------------------------------------------ #
+
+    def _icon(self, name: str):
+        color = self._palette.muted if self._palette else "#8f8e8a"
+        return icons.icon(name, color)
+
+    def apply_theme(self, p: Palette) -> None:
+        self._palette = p
+        self.prev_month_btn.setIcon(icons.icon("chevron_left", p.muted))
+        self.next_month_btn.setIcon(icons.icon("chevron_right", p.muted))
+        self.clear_day_done_btn.setIcon(icons.icon("trash", p.muted))
+        self.day_add_btn.setIcon(icons.icon("plus", p.muted))
+        self.schedule_existing_btn.setIcon(icons.icon("calendar_plus", p.muted))
+        for cell in self._cells:
+            cell.set_palette(p)
+        for i in range(self.day_task_list.count()):
+            item = self.day_task_list.item(i)
+            row = self.day_task_list.itemWidget(item)
+            if isinstance(row, TaskRowWidget):
+                row.apply_theme(p)
