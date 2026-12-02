@@ -597,3 +597,109 @@ def recognize_shape(points: list[Point3]) -> RecognizedShape | None:
     # Escolhe a forma com menor erro normalizado em relação ao traço desenhado
     candidates.sort(key=lambda item: item[0])
     return candidates[0][1]
+
+
+# --------------------------------------------------------------------------- #
+# Detector de gesto "Riscar para Apagar" (Scribble-to-Erase)                  #
+# --------------------------------------------------------------------------- #
+
+SCRIBBLE_MAX_DURATION_S = 3.0
+SCRIBBLE_MIN_REVERSALS = 3
+SCRIBBLE_MIN_TURN_DEG = 120.0
+
+
+def _segments_intersect(a: Point2, b: Point2, c: Point2, d: Point2) -> bool:
+    """Retorna True se os segmentos fechados AB e CD se cruzam propriamente."""
+    def _orient(p: Point2, q: Point2, r: Point2) -> float:
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    o1 = _orient(a, b, c)
+    o2 = _orient(a, b, d)
+    o3 = _orient(c, d, a)
+    o4 = _orient(c, d, b)
+    return (o1 * o2 < 0.0) and (o3 * o4 < 0.0)
+
+
+def is_scribble_erase(points: list[Point3], duration_s: float | None = None) -> bool:
+    """Identifica se o traço é um rabisco rápido de zigue-zague (Scribble-to-Erase).
+
+    Critérios:
+    - Gesto curto (<= 3 s quando informado) e compacto (alta razão comprimento / diagonal);
+    - Pelo menos 3 inversões bruscas de direção (> 120°) entre pernas relevantes;
+    - Alta densidade de cruzamentos próprios OU vai-e-vem concentrado sobre a mesma faixa.
+    """
+    if len(points) < 6:
+        return False
+    if duration_s is not None and duration_s > SCRIBBLE_MAX_DURATION_S:
+        return False
+
+    pts2: list[Point2] = [(x, y) for x, y, _p in points]
+    xs = [p[0] for p in pts2]
+    ys = [p[1] for p in pts2]
+    w = max(xs) - min(xs)
+    h = max(ys) - min(ys)
+    diag = math.hypot(w, h)
+    if diag < 18.0 or max(w, h) < 16.0:
+        return False
+
+    total_len = _path_length(pts2)
+    if total_len < 55.0:
+        return False
+    density = total_len / diag
+    if density < 2.2:
+        return False
+
+    verts = rdp_simplify(pts2, epsilon=max(3.0, 0.04 * diag))
+    if len(verts) < 5:
+        return False
+
+    min_leg = max(6.0, 0.10 * diag)
+    segs: list[tuple[Point2, Point2, float, float, float]] = []
+    for a, b in zip(verts, verts[1:]):
+        dx = b[0] - a[0]
+        dy = b[1] - a[1]
+        length = math.hypot(dx, dy)
+        if length >= min_leg:
+            segs.append((a, b, dx, dy, length))
+
+    if len(segs) < 4:
+        return False
+
+    reversals = 0
+    sharp_reversals = 0
+    for (_, _, dx1, dy1, l1), (_, _, dx2, dy2, l2) in zip(segs, segs[1:]):
+        cos_a = max(-1.0, min(1.0, (dx1 * dx2 + dy1 * dy2) / (l1 * l2)))
+        turn_deg = math.degrees(math.acos(cos_a))
+        if turn_deg > SCRIBBLE_MIN_TURN_DEG:
+            reversals += 1
+            if turn_deg > 135.0:
+                sharp_reversals += 1
+
+    if reversals < SCRIBBLE_MIN_REVERSALS:
+        return False
+
+    # Conta cruzamentos próprios entre segmentos não adjacentes
+    crossings = 0
+    n_segs = len(segs)
+    for i in range(n_segs):
+        a, b = segs[i][0], segs[i][1]
+        for j in range(i + 2, n_segs):
+            if _segments_intersect(a, b, segs[j][0], segs[j][1]):
+                crossings += 1
+
+    if crossings >= 2:
+        return True
+
+    # Vai-e-vem compacto sem cruzamento explícito (ex.: zigue-zague limpo sobre uma palavra)
+    sx = sum(length * math.cos(2.0 * math.atan2(dy, dx)) for _, _, dx, dy, length in segs)
+    sy = sum(length * math.sin(2.0 * math.atan2(dy, dx)) for _, _, dx, dy, length in segs)
+    axis = 0.5 * math.atan2(sy, sx)
+    ca, sa = math.cos(axis), math.sin(axis)
+    proj_pts = [p[0] * ca + p[1] * sa for p in verts]
+    u_span = max(proj_pts) - min(proj_pts)
+    if u_span <= 1e-6:
+        return False
+    avg_cover = sum(abs((b[0] - a[0]) * ca + (b[1] - a[1]) * sa) for a, b, _, _, _ in segs) / (n_segs * u_span)
+
+    return sharp_reversals >= SCRIBBLE_MIN_REVERSALS and density >= 2.5 and avg_cover >= 0.50
+

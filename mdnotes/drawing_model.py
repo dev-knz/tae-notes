@@ -37,6 +37,7 @@ DEFAULT_PRESSURE_SENSITIVITY = 75   # 0% a 100%
 DEFAULT_PRESSURE_CURVE = 0          # -50 (macia) a +50 (firme)
 DEFAULT_SMOOTHING = 25              # 0% a 100%
 DEFAULT_SHAPE_SNAP = True           # Ajuste automático de formas (Desenhar e Segurar)
+DEFAULT_SCRIBBLE_ERASE = True       # Riscar em zigue-zague para apagar (Scribble-to-Erase)
 MIN_PRESSURE_WIDTH_RATIO = 0.15
 
 BACKGROUNDS: tuple[str, ...] = ("plain", "dots", "lines")
@@ -149,13 +150,14 @@ def loads_document(text: str) -> Drawing:
 
 @dataclass(frozen=True)
 class PenSettings:
-    """Preferências da ferramenta Caneta: espessura, resposta à pressão, estabilização e ajuste de formas."""
+    """Preferências da ferramenta Caneta: espessura, pressão, estabilização, formas e rabisco para apagar."""
 
     espessura: float = DEFAULT_PEN_WIDTH
     sensibilidade_pressao: int = DEFAULT_PRESSURE_SENSITIVITY
     curva_gamma: int = DEFAULT_PRESSURE_CURVE
     suavizacao: int = DEFAULT_SMOOTHING
     ajuste_formas: bool = DEFAULT_SHAPE_SNAP
+    riscar_apagar: bool = DEFAULT_SCRIBBLE_ERASE
 
     def clamped(self) -> "PenSettings":
         width = float(self.espessura)
@@ -178,6 +180,7 @@ class PenSettings:
             curva_gamma=curve_int,
             suavizacao=smooth_int,
             ajuste_formas=bool(self.ajuste_formas),
+            riscar_apagar=bool(self.riscar_apagar),
         )
 
     def to_dict(self) -> dict[str, float | int | bool]:
@@ -188,6 +191,7 @@ class PenSettings:
             "curva_gamma": c.curva_gamma,
             "suavizacao": c.suavizacao,
             "ajuste_formas": c.ajuste_formas,
+            "riscar_apagar": c.riscar_apagar,
         }
 
     def to_json(self) -> str:
@@ -209,6 +213,8 @@ class PenSettings:
 
         raw_snap = data.get("ajuste_formas", defaults.ajuste_formas)
         snap = raw_snap if isinstance(raw_snap, bool) else defaults.ajuste_formas
+        raw_scribble = data.get("riscar_apagar", defaults.riscar_apagar)
+        scribble = raw_scribble if isinstance(raw_scribble, bool) else defaults.riscar_apagar
 
         return cls(
             espessura=_num("espessura", defaults.espessura),
@@ -216,6 +222,7 @@ class PenSettings:
             curva_gamma=int(round(_num("curva_gamma", defaults.curva_gamma))),
             suavizacao=int(round(_num("suavizacao", defaults.suavizacao))),
             ajuste_formas=snap,
+            riscar_apagar=scribble,
         ).clamped()
 
     @classmethod
