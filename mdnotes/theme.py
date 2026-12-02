@@ -517,6 +517,40 @@ QLabel#CalendarDaySubtitle {{
     background: transparent;
 }}
 
+/* ---------- Caderno de desenho (.taedraw) ---------- */
+QWidget#DrawingView {{
+    background: {p.editor_bg};
+}}
+QGraphicsView#DrawCanvas {{
+    border: none;
+    background: transparent;
+}}
+QFrame#DrawToolbar {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 11px;
+}}
+QFrame#DrawToolbarSep {{
+    background: {p.border};
+    border: none;
+}}
+QToolButton#DrawToolBtn {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 5px;
+}}
+QToolButton#DrawToolBtn:hover {{
+    background: {p.hover};
+}}
+QToolButton#DrawToolBtn:checked {{
+    background: {p.selected};
+    border: 1px solid {p.border};
+}}
+QToolButton#DrawToolBtn:disabled {{
+    background: transparent;
+}}
+
 /* ---------- Barras de rolagem finas ---------- */
 QScrollBar:vertical {{
     background: transparent;

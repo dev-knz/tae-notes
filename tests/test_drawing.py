@@ -15,7 +15,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
-from mdnotes.drawing_canvas import TOOL_ERASER, DrawingCanvas, StrokeItem
+from mdnotes.drawing_canvas import TOOL_ERASER, TOOL_PEN, DrawingCanvas, StrokeItem
+from mdnotes.drawing_view import DrawingView
 from mdnotes.sidebar import PATH_ROLE, Sidebar
 from mdnotes.drawing_model import (
     DrawingFormatError,
@@ -245,6 +246,139 @@ class DrawingCanvasTests(unittest.TestCase):
                 self.assertFalse(c.grab().isNull())
         self.assertEqual(c._paper, "#1e1e1e")
         self.assertTrue(all(isinstance(i, StrokeItem) for i in c._items.values()))
+
+
+class DrawingViewTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.view = DrawingView(use_opengl=False, autosave_ms=20)
+        self.view.resize(900, 700)
+        self.view.apply_theme(theme.palette(theme.LIGHT))
+        self.view.show()
+        self.view.canvas.reset_view()
+        self._app.processEvents()
+
+    def tearDown(self) -> None:
+        import gc
+
+        self.view.close()
+        self.view.deleteLater()
+        self._app.processEvents()
+        gc.collect()
+        self._tmp.cleanup()
+
+    def _draw(self, y: float) -> None:
+        c = self.view.canvas
+        c._last_tablet_ts = 0.0
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 100, y, 0.3))
+        for i in range(1, 8):
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 100 + i * 15, y + i * 4, 0.3 + i * 0.08))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 205, y + 28, 0.0))
+
+    def test_tools_colors_and_widths(self) -> None:
+        v = self.view
+        v.color_btns["blue"].click()
+        v.width_btns["highlighter"].click()
+        self.assertEqual(v.canvas.color, "blue")
+        self.assertTrue(v.canvas.is_highlighter)
+        v.eraser_btn.click()
+        self.assertEqual(v.canvas.tool, TOOL_ERASER)
+        v.color_btns["green"].click()  # escolher cor volta para a caneta
+        self.assertEqual(v.canvas.tool, TOOL_PEN)
+        self.assertTrue(v.pen_btn.isChecked())
+        v.width_btns["thin"].click()
+        self.assertFalse(v.canvas.is_highlighter)
+        self.assertEqual(len(v.color_btns), 4)
+        self.assertEqual(len(v.width_btns), 3)
+
+    def test_undo_redo_for_added_and_erased_strokes(self) -> None:
+        v = self.view
+        self._draw(100)
+        self._draw(300)
+        self.assertEqual(v.canvas.stroke_count, 2)
+        v.undo()
+        self.assertEqual(v.canvas.stroke_count, 1)
+        v.redo()
+        self.assertEqual(v.canvas.stroke_count, 2)
+
+        v.set_tool(TOOL_ERASER)
+        c = v.canvas
+        c._last_tablet_ts = 0.0
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 160, 100 + 4 * 4, 0.5))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 160, 116, 0.0))
+        self.assertEqual(c.stroke_count, 1)
+        v.undo()  # desfaz a borracha
+        self.assertEqual(c.stroke_count, 2)
+        v.redo()
+        self.assertEqual(c.stroke_count, 1)
+        self.assertTrue(v.redo_btn.isEnabled() is False)
+
+    def test_autosave_roundtrip_and_status(self) -> None:
+        path = storage.create_drawing(self.root, "Caderno")
+        v = self.view
+        states: list[tuple[int, bool]] = []
+        v.metaChanged.connect(lambda n, d: states.append((n, d)))
+        v.load_file(path)
+        self.assertEqual(states[-1], (0, False))
+        self.assertFalse(v.is_dirty)
+
+        v.color_btns["orange"].click()
+        v.width_btns["highlighter"].click()
+        self._draw(120)
+        self.assertTrue(v.is_dirty)
+        self.assertEqual(states[-1], (1, True))
+
+        QTest.qWait(150)  # debounce de 20 ms
+        self.assertFalse(v.is_dirty)
+        self.assertEqual(states[-1], (1, False))
+        saved = loads_document(storage.read_note(path))
+        self.assertEqual(len(saved.strokes), 1)
+        s0 = saved.strokes[0]
+        self.assertEqual((s0.color, s0.width, s0.highlighter), ("orange", 16.0, True))
+        self.assertGreaterEqual(len(s0.points), 6)
+
+        # Alterar o fundo também persiste
+        v.cycle_background()
+        self.assertTrue(v.is_dirty)
+        self.assertTrue(v.flush())
+        self.assertEqual(loads_document(storage.read_note(path)).background, v.canvas.background)
+
+        # Reabrir reconstrói os traços e mantém "Salvo"
+        v2 = DrawingView(use_opengl=False)
+        v2.load_file(path)
+        try:
+            self.assertEqual(v2.canvas.stroke_count, 1)
+            self.assertFalse(v2.is_dirty)
+            self.assertEqual(v2.canvas.background, v.canvas.background)
+            item = next(iter(v2.canvas._items.values()))
+            self.assertIsInstance(item, StrokeItem)
+            self.assertEqual(item.stroke.points, s0.points)
+        finally:
+            v2.close()
+            v2.deleteLater()
+            self._app.processEvents()
+
+    def test_corrupt_file_is_rejected_and_not_overwritten(self) -> None:
+        path = self.root / "ruim.taedraw"
+        path.write_text("{isso nao e json", encoding="utf-8")
+        with self.assertRaises(DrawingFormatError):
+            self.view.load_file(path)
+        self.assertEqual(path.read_text(encoding="utf-8"), "{isso nao e json")
+
+    def test_toolbar_floats_over_canvas_in_both_themes(self) -> None:
+        v = self.view
+        for name in (theme.LIGHT, theme.DARK):
+            v.apply_theme(theme.palette(name))
+            self.assertFalse(v.grab().isNull())
+        tb = v._toolbar
+        self.assertTrue(tb.isVisible())
+        self.assertLess(abs((tb.x() + tb.width() // 2) - v.width() // 2), 3)
+        self.assertIn("QFrame#DrawToolbar", theme.stylesheet(theme.palette(theme.DARK)))
 
 
 if __name__ == "__main__":
