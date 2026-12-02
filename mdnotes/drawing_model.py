@@ -36,6 +36,7 @@ DEFAULT_PEN_WIDTH = WIDTH_MEDIUM
 DEFAULT_PRESSURE_SENSITIVITY = 75   # 0% a 100%
 DEFAULT_PRESSURE_CURVE = 0          # -50 (macia) a +50 (firme)
 DEFAULT_SMOOTHING = 25              # 0% a 100%
+DEFAULT_SHAPE_SNAP = True           # Ajuste automático de formas (Desenhar e Segurar)
 MIN_PRESSURE_WIDTH_RATIO = 0.15
 
 BACKGROUNDS: tuple[str, ...] = ("plain", "dots", "lines")
@@ -148,12 +149,13 @@ def loads_document(text: str) -> Drawing:
 
 @dataclass(frozen=True)
 class PenSettings:
-    """Preferências da ferramenta Caneta: espessura, resposta à pressão e estabilização."""
+    """Preferências da ferramenta Caneta: espessura, resposta à pressão, estabilização e ajuste de formas."""
 
     espessura: float = DEFAULT_PEN_WIDTH
     sensibilidade_pressao: int = DEFAULT_PRESSURE_SENSITIVITY
     curva_gamma: int = DEFAULT_PRESSURE_CURVE
     suavizacao: int = DEFAULT_SMOOTHING
+    ajuste_formas: bool = DEFAULT_SHAPE_SNAP
 
     def clamped(self) -> "PenSettings":
         width = float(self.espessura)
@@ -175,15 +177,17 @@ class PenSettings:
             sensibilidade_pressao=sens_int,
             curva_gamma=curve_int,
             suavizacao=smooth_int,
+            ajuste_formas=bool(self.ajuste_formas),
         )
 
-    def to_dict(self) -> dict[str, float | int]:
+    def to_dict(self) -> dict[str, float | int | bool]:
         c = self.clamped()
         return {
             "espessura": c.espessura,
             "sensibilidade_pressao": c.sensibilidade_pressao,
             "curva_gamma": c.curva_gamma,
             "suavizacao": c.suavizacao,
+            "ajuste_formas": c.ajuste_formas,
         }
 
     def to_json(self) -> str:
@@ -203,11 +207,15 @@ class PenSettings:
                 return fallback
             return f if math.isfinite(f) else fallback
 
+        raw_snap = data.get("ajuste_formas", defaults.ajuste_formas)
+        snap = raw_snap if isinstance(raw_snap, bool) else defaults.ajuste_formas
+
         return cls(
             espessura=_num("espessura", defaults.espessura),
             sensibilidade_pressao=int(round(_num("sensibilidade_pressao", defaults.sensibilidade_pressao))),
             curva_gamma=int(round(_num("curva_gamma", defaults.curva_gamma))),
             suavizacao=int(round(_num("suavizacao", defaults.suavizacao))),
+            ajuste_formas=snap,
         ).clamped()
 
     @classmethod

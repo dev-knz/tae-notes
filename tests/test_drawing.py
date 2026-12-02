@@ -98,9 +98,12 @@ class DrawingModelAndStorageTests(unittest.TestCase):
         self.assertNotIn(d, storage.search_notes(self.root, "formato"))
 
     def test_pen_settings_clamping_and_json_roundtrip(self) -> None:
-        pen = PenSettings(espessura=5.4, sensibilidade_pressao=40, curva_gamma=-25, suavizacao=65)
+        pen = PenSettings(espessura=5.4, sensibilidade_pressao=40, curva_gamma=-25, suavizacao=65, ajuste_formas=False)
         raw = json.loads(pen.to_json())
-        self.assertEqual(set(raw), {"espessura", "sensibilidade_pressao", "curva_gamma", "suavizacao"})
+        self.assertEqual(
+            set(raw),
+            {"espessura", "sensibilidade_pressao", "curva_gamma", "suavizacao", "ajuste_formas"},
+        )
         self.assertEqual(PenSettings.from_json(pen.to_json()), pen)
 
         # Limites fora da faixa e JSON corrompido são normalizados com segurança
@@ -610,7 +613,7 @@ class DrawingViewTests(unittest.TestCase):
         self.assertNotEqual(pts_before, pts_after)
         self.assertTrue(all(abs(p - 1.0) < 1e-6 for _x, _y, p in pts_after))
 
-        # JSON salvo nas configurações locais contém as 4 chaves esperadas
+        # JSON salvo nas configurações locais contém as chaves esperadas
         raw_saved = self.settings.value(PEN_SETTINGS_KEY, "", str)
         self.assertEqual(
             json.loads(raw_saved),
@@ -619,6 +622,7 @@ class DrawingViewTests(unittest.TestCase):
                 "sensibilidade_pressao": 0,
                 "curva_gamma": 35,
                 "suavizacao": 80,
+                "ajuste_formas": True,
             },
         )
 
