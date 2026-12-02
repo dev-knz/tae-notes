@@ -46,7 +46,7 @@ from .drawing_model import (
     segment_width_for_pressure,
     smooth_stroke_points,
 )
-from .shape_recognition import RecognizedShape, recognize_shape
+from .shape_recognition import RecognizedShape, is_scribble_erase, recognize_shape
 from .theme import DARK, Palette
 
 TOOL_PEN = "pen"
@@ -56,6 +56,7 @@ MIN_SCALE = 0.25
 MAX_SCALE = 6.0
 MIN_POINT_DISTANCE = 0.35        # em unidades de cena: descarta pontos redundantes
 ERASER_RADIUS_PX = 7.0           # raio da borracha em pixels de tela
+SCRIBBLE_ERASE_MARGIN_PX = 10.0  # margem de tolerância da área de apagamento do rabisco
 TABLET_MOUSE_GUARD_S = 0.15      # ignora mouse "fantasma" logo após eventos de caneta
 DRAW_HOLD_DELAY_MS = 450         # tempo segurando parado para disparar Shape Snap
 DRAW_HOLD_TOLERANCE_PX = 3.0     # limiar de tremor em pixels de tela durante a espera
@@ -305,6 +306,7 @@ class DrawingCanvas(QGraphicsView):
         self._temp_eraser = False
         self._current: StrokeItem | None = None
         self._ema_pos: tuple[float, float] | None = None
+        self._stroke_started_ts = 0.0
         self._erasing = False
         self._erased: list[Stroke] = []
         self._last_erase_pos: QPointF | None = None
@@ -406,6 +408,7 @@ class DrawingCanvas(QGraphicsView):
                 curva_gamma=self._pen_settings.curva_gamma,
                 suavizacao=self._pen_settings.suavizacao,
                 ajuste_formas=self._pen_settings.ajuste_formas,
+                riscar_apagar=self._pen_settings.riscar_apagar,
             ).clamped()
 
     @property
@@ -549,6 +552,62 @@ class DrawingCanvas(QGraphicsView):
     def is_shape_snapped(self) -> bool:
         return self._snapped_shape is not None
 
+    def _scribble_hits(self, item: StrokeItem) -> list[StrokeItem]:
+        """Retorna os traços existentes (caneta ou marca-texto) cuja geometria intersecta o rabisco."""
+        margin = max(8.0, SCRIBBLE_ERASE_MARGIN_PX / max(self.scale_factor, 1e-6))
+        stroker = QPainterPathStroker()
+        stroker.setWidth(margin * 2.0)
+        stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+        stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        area = stroker.createStroke(item._poly)
+        hits = self._scene.items(
+            area, Qt.ItemSelectionMode.IntersectsItemShape, Qt.SortOrder.DescendingOrder, QTransform()
+        )
+        return [
+            hit for hit in hits
+            if isinstance(hit, StrokeItem) and hit is not item and hit.stroke.id in self._items
+        ]
+
+    def _try_scribble_erase(self, item: StrokeItem, switch_to_erasing: bool) -> bool:
+        """Detecta Scribble-to-Erase, descarta o rabisco e apaga todos os traços intersectados."""
+        if (
+            not self._pen_settings.riscar_apagar
+            or item.stroke.highlighter
+            or self._snapped_shape is not None
+            or not self._items
+        ):
+            return False
+        duration = max(0.0, time.monotonic() - self._stroke_started_ts)
+        if not is_scribble_erase(item.stroke.points, duration_s=duration):
+            return False
+        hits = self._scribble_hits(item)
+        if not hits:
+            return False
+
+        self._hold_timer.stop()
+        if self._pulse_item is item:
+            self._stop_snap_pulse()
+        self._scene.removeItem(item)
+        self._current = None
+        self._ema_pos = None
+        self._hold_anchor_vp = None
+
+        removed: list[Stroke] = []
+        for hit in hits:
+            stroke = self.remove_stroke(hit.stroke.id)
+            if stroke is not None:
+                removed.append(stroke)
+        if not removed:
+            return False
+
+        if switch_to_erasing:
+            self._erasing = True
+            self._erased = removed
+            self._last_erase_pos = self._last_scene_pos
+        else:
+            self.strokesErased.emit(removed)
+        return True
+
     def begin_stroke(
         self,
         scene_pos: QPointF,
@@ -558,6 +617,7 @@ class DrawingCanvas(QGraphicsView):
         self._hold_timer.stop()
         self._snapped_shape = None
         self._snap_grab_pos = None
+        self._stroke_started_ts = time.monotonic()
         stroke = Stroke(new_stroke_id(), self._color, self._width, self._highlighter, [])
         item = StrokeItem(stroke, self._dark)
         self._scene.addItem(item)
@@ -620,6 +680,11 @@ class DrawingCanvas(QGraphicsView):
         if (x - lx) ** 2 + (y - ly) ** 2 < MIN_POINT_DISTANCE ** 2:
             return
         item.add_point(x, y, self._effective_pressure(pressure))
+
+        # Detecção em tempo real de Riscar para Apagar (Scribble-to-Erase)
+        if len(item.stroke.points) >= 6 and self._try_scribble_erase(item, switch_to_erasing=True):
+            return
+
         if y + SCENE_EXTRA_BELOW / 2 > self._content_bottom:
             self._content_bottom = max(self._content_bottom, y)
             self._update_scene_rect()
@@ -637,6 +702,8 @@ class DrawingCanvas(QGraphicsView):
         item, self._current = self._current, None
         self._ema_pos = None
         if item is None:
+            return None
+        if not was_snapped and self._try_scribble_erase(item, switch_to_erasing=False):
             return None
         if not was_snapped and len(item.stroke.points) >= 3:
             if self._pen_settings.suavizacao > 0:
@@ -739,6 +806,16 @@ class DrawingCanvas(QGraphicsView):
     # Eventos: caneta (prioridade) e mouse (fallback)                    #
     # ------------------------------------------------------------------ #
 
+    @staticmethod
+    def _is_tablet_eraser(event: QTabletEvent) -> bool:
+        """Retorna True se a ponta borracha ou o botão lateral da caneta estiver acionado."""
+        side_buttons = Qt.MouseButton.RightButton | Qt.MouseButton.MiddleButton
+        return (
+            event.pointerType() == QPointingDevice.PointerType.Eraser
+            or bool(event.buttons() & side_buttons)
+            or event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton)
+        )
+
     def tabletEvent(self, event: QTabletEvent) -> None:
         # Aceitar impede que o Qt sintetize eventos de mouse (duplicação em Wayland/Linux).
         event.accept()
@@ -748,10 +825,32 @@ class DrawingCanvas(QGraphicsView):
         if etype == QTabletEvent.Type.TabletPress:
             self.is_tablet_active = True
             self.setFocus()
-            self._temp_eraser = event.pointerType() == QPointingDevice.PointerType.Eraser
+            self._temp_eraser = self._is_tablet_eraser(event)
             self._begin_interaction(pos, event.pressure())
         elif etype == QTabletEvent.Type.TabletMove:
             if self.is_tablet_active:
+                want_eraser = self._is_tablet_eraser(event)
+                if want_eraser and not self._temp_eraser and self._tool != TOOL_ERASER:
+                    if self._current is not None:
+                        if len(self._current.stroke.points) <= 2:
+                            self._hold_timer.stop()
+                            self._scene.removeItem(self._current)
+                            self._current = None
+                            self._ema_pos = None
+                        else:
+                            self.end_stroke()
+                    self._temp_eraser = True
+                    self._erasing = True
+                    self._erased = []
+                    self._last_erase_pos = None
+                elif not want_eraser and self._temp_eraser and self._tool != TOOL_ERASER:
+                    self._temp_eraser = False
+                    if self._erasing:
+                        self._erasing = False
+                        self._last_erase_pos = None
+                        erased, self._erased = self._erased, []
+                        if erased:
+                            self.strokesErased.emit(erased)
                 self._continue_interaction(pos, event.pressure())
         elif etype == QTabletEvent.Type.TabletRelease:
             if self.is_tablet_active:
