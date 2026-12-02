@@ -694,10 +694,11 @@ class DrawingCanvas(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setAcceptDrops(True)
         self.setOptimizationFlag(QGraphicsView.OptimizationFlag.DontAdjustForAntialiasing, True)
+        self._manual_zoom = False
 
         self.uses_opengl = False
         if use_opengl:
@@ -1998,11 +1999,17 @@ class DrawingCanvas(QGraphicsView):
         base = self.fit_scale()
         return max(1, round((self.scale_factor / max(base, 1e-6)) * 100))
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if not self._manual_zoom and self._pages:
+            self.reset_view(scroll_to_top=False)
+
     def zoom_by(self, factor: float, anchor_pos: QPointF | None = None) -> None:
         current = self.scale_factor
         target = min(max(current * factor, MIN_SCALE), MAX_SCALE)
         if abs(target - current) < 1e-9:
             return
+        self._manual_zoom = True
         if anchor_pos is None:
             anchor = QPointF(self.viewport().width() / 2.0, self.viewport().height() / 2.0)
         else:
@@ -2022,6 +2029,7 @@ class DrawingCanvas(QGraphicsView):
 
     def reset_view(self, scroll_to_top: bool = True) -> None:
         """Ajusta a página à largura visível, centraliza na horizontal e (opcionalmente) volta ao topo."""
+        self._manual_zoom = False
         scale = self.fit_scale()
         if scroll_to_top:
             self.resetTransform()

@@ -125,6 +125,7 @@ class Sidebar(QFrame):
         super().__init__(parent)
         self.setObjectName("Sidebar")
         self.setMinimumWidth(200)
+        self.setMaximumWidth(380)
         self._palette: Palette | None = None
         self._root_folder: Path | None = None
         self._sort_by: str = "name"
