@@ -38,19 +38,26 @@ from . import storage
 from .drawing_model import (
     BACKGROUNDS,
     DEFAULT_BACKGROUND,
+    DEFAULT_BLANK_PAGE_HEIGHT,
     DEFAULT_COLOR,
     HIGHLIGHTER_ALPHA,
+    PAGE_TYPE_BLANK,
+    PAGE_TYPE_PDF,
     PAGE_WIDTH,
+    Drawing,
     DrawingImage,
+    DrawingPage,
     PenSettings,
     Stroke,
     apply_pressure_curve,
     ema_step,
+    new_page_id,
     new_stroke_id,
     resolve_color,
     segment_width_for_pressure,
     smooth_stroke_points,
 )
+from .pdf_engine import PDF_RENDER_SCALE, PdfDocumentCache, resolve_pdf_path
 from .shape_recognition import RecognizedShape, is_scribble_erase, recognize_shape
 from .theme import DARK, Palette
 
@@ -68,9 +75,11 @@ DRAW_HOLD_DELAY_MS = 450         # tempo segurando parado para disparar Shape Sn
 DRAW_HOLD_TOLERANCE_PX = 3.0     # limiar de tremor em pixels de tela durante a espera
 SNAP_PULSE_DURATION_MS = 260     # duração do pulso visual sutil ao converter a forma
 PATTERN_SPACING = 42.0
+PAGE_GAP = 36.0                  # espaçamento vertical entre páginas consecutivas
 SCENE_MARGIN_X = 80.0
-SCENE_MIN_HEIGHT = 2400.0
-SCENE_EXTRA_BELOW = 1600.0
+SCENE_MIN_HEIGHT = 1600.0
+SCENE_EXTRA_BELOW = 400.0
+Z_PAGE = 0.0                     # container da página (filhos ficam acima ordenados por zValue)
 Z_IMAGE = -10.0                  # imagens sempre atrás de marca-textos e tinta
 Z_HIGHLIGHTER = 1.0              # marca-texto sempre abaixo da tinta normal
 Z_PEN = 10.0                     # traços de caneta sempre acima do marca-texto
@@ -85,9 +94,16 @@ _WIDTH_QUANT_STEPS = 4.0         # quantização de largura em 0,25 px para agru
 class StrokeItem(QGraphicsPathItem):
     """Traço vetorial com largura variável conforme a pressão (ou semitransparente, no marca-texto)."""
 
-    def __init__(self, stroke: Stroke, dark: bool) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        stroke: Stroke,
+        dark: bool,
+        parent: QGraphicsItem | None = None,
+        page_id: str = "",
+    ) -> None:
+        super().__init__(parent)
         self.stroke = stroke
+        self.page_id = page_id
         self._dark = dark
         self._qcolor = QColor(resolve_color(stroke.color, dark))
         self._hl_pen = self._make_highlighter_pen()
@@ -414,9 +430,16 @@ class StrokeItem(QGraphicsPathItem):
 class CanvasImageItem(QGraphicsItem):
     """Imagem colada/inserida no canvas, sempre posicionada atrás da tinta e do marca-texto."""
 
-    def __init__(self, image: DrawingImage, pixmap: QPixmap) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        image: DrawingImage,
+        pixmap: QPixmap,
+        parent: QGraphicsItem | None = None,
+        page_id: str = "",
+    ) -> None:
+        super().__init__(parent)
         self.image = image
+        self.page_id = page_id
         self._pixmap = pixmap
         self._selected = False
         self._accent = "#9aa7b4"
@@ -506,8 +529,147 @@ class CanvasImageItem(QGraphicsItem):
                 painter.drawRoundedRect(QRectF(pt.x() - half, pt.y() - half, hs, hs), hs * 0.25, hs * 0.25)
 
 
+class PageItem(QGraphicsItem):
+    """Container visual de uma página individual (folha em branco/pautada ou página de PDF com renderização lazy)."""
+
+    def __init__(
+        self,
+        page: DrawingPage,
+        pdf_cache: PdfDocumentCache,
+        base_dir: Path | None,
+        default_bg: str,
+        dark: bool,
+        paper: str,
+        grid: str,
+        muted: str,
+        invert_pdf: bool,
+    ) -> None:
+        super().__init__()
+        self.page = page
+        self._pdf_cache = pdf_cache
+        self._base_dir = base_dir
+        self._default_bg = default_bg
+        self._dark = dark
+        self._paper = paper
+        self._grid = grid
+        self._muted = muted
+        self._invert_pdf = invert_pdf
+        self.setZValue(Z_PAGE)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption, True)
+
+    @property
+    def page_id(self) -> str:
+        return self.page.page_id
+
+    @property
+    def is_pdf(self) -> bool:
+        return self.page.type == PAGE_TYPE_PDF
+
+    def is_dark_surface(self) -> bool:
+        """Retorna True quando a superfície da página é escura (para contraste automático da tinta)."""
+        if self.is_pdf:
+            return self._dark and self._invert_pdf
+        return self._dark
+
+    def effective_background(self) -> str:
+        return self.page.background if self.page.background in BACKGROUNDS else self._default_bg
+
+    def set_base_dir(self, base_dir: Path | None) -> None:
+        self._base_dir = base_dir
+        if self.is_pdf:
+            self.update()
+
+    def set_default_background(self, background: str) -> None:
+        if background != self._default_bg:
+            self._default_bg = background
+            if not self.is_pdf:
+                self.update()
+
+    def set_theme_colors(self, dark: bool, paper: str, grid: str, muted: str) -> None:
+        self._dark = dark
+        self._paper = paper
+        self._grid = grid
+        self._muted = muted
+        self.update()
+
+    def set_invert_pdf(self, invert: bool) -> None:
+        if invert != self._invert_pdf:
+            self._invert_pdf = invert
+            if self.is_pdf:
+                self.update()
+
+    def set_height(self, height: float) -> None:
+        h = max(200.0, float(height))
+        if abs(h - self.page.height) > 0.5:
+            self.prepareGeometryChange()
+            self.page.height = h
+            self.update()
+
+    def boundingRect(self) -> QRectF:
+        return QRectF(0.0, 0.0, self.page.width, self.page.height)
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        rect = QRectF(0.0, 0.0, self.page.width, self.page.height)
+        exposed = option.exposedRect.intersected(rect)
+        if exposed.isEmpty():
+            return
+
+        if self.is_pdf:
+            bg_color = QColor("#1e1e1e" if (self._dark and self._invert_pdf) else "#ffffff")
+            painter.fillRect(exposed, bg_color)
+            resolved = resolve_pdf_path(self.page.pdf_path, self._base_dir)
+            pm = QPixmap()
+            if resolved is not None and self.page.pdf_page_index is not None:
+                pm = self._pdf_cache.render_page(
+                    resolved,
+                    self.page.pdf_page_index,
+                    scale=PDF_RENDER_SCALE,
+                    invert_colors=(self._dark and self._invert_pdf),
+                )
+            if not pm.isNull():
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                painter.drawPixmap(rect, pm, QRectF(pm.rect()))
+            else:
+                painter.setPen(QColor(self._muted))
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "PDF não encontrado")
+        else:
+            painter.fillRect(exposed, QColor(self._paper))
+            bg = self.effective_background()
+            grid = QColor(self._grid)
+            step = PATTERN_SPACING
+            if bg == "dots":
+                first_x = max(step, int(exposed.left() // step) * step)
+                first_y = max(step, int(exposed.top() // step) * step)
+                points = QPolygonF()
+                x = first_x
+                while x <= exposed.right():
+                    if 0.0 < x < self.page.width:
+                        y = first_y
+                        while y <= exposed.bottom():
+                            if 0.0 < y < self.page.height:
+                                points.append(QPointF(x, y))
+                            y += step
+                    x += step
+                if not points.isEmpty():
+                    painter.setPen(QPen(grid, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                    painter.drawPoints(points)
+            elif bg == "lines":
+                painter.setPen(QPen(grid, 0))
+                y = max(step, int(exposed.top() // step) * step)
+                while y <= exposed.bottom():
+                    if y < self.page.height:
+                        painter.drawLine(QPointF(exposed.left(), y), QPointF(exposed.right(), y))
+                    y += step
+
+        border_pen = QPen(QColor(self._grid), 0)
+        painter.setPen(border_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(rect)
+
+
 class DrawingCanvas(QGraphicsView):
-    """Página infinita na vertical, com caneta sensível à pressão, borracha de traço, imagens, pan e zoom."""
+    """Caderno vetorial multipágina (folhas em branco/pautadas + PDF), com caneta sensível à pressão, imagens, pan e zoom."""
 
     strokeAdded = Signal(object)                   # Stroke recém-desenhado
     strokesErased = Signal(object)                 # list[Stroke] apagados em um gesto de borracha
@@ -516,6 +678,7 @@ class DrawingCanvas(QGraphicsView):
     imageTransformed = Signal(str, object, object) # (id, old_rect, new_rect)
     imageFilesDropped = Signal(object, object)     # (list[Path], QPointF scene_pos)
     zoomChanged = Signal(float)                    # fator de escala atual
+    currentPageChanged = Signal(int, int)          # (página_atual_1based, total_de_páginas)
     interactionStarted = Signal()                  # emitido ao iniciar desenho/apagamento/pan no canvas
     shapeSnapped = Signal(str)                     # emitido ao converter traço em forma geométrica (Draw-and-Hold)
 
@@ -552,6 +715,7 @@ class DrawingCanvas(QGraphicsView):
         self._highlighter = False
         self._background = DEFAULT_BACKGROUND
         self._base_dir: Path | None = None
+        self._invert_pdf_colors = False
 
         # Tema
         self._dark = False
@@ -562,11 +726,19 @@ class DrawingCanvas(QGraphicsView):
         self._input_bg = "#ffffff"
         self._muted = "#8f8e8a"
 
-        # Conteúdo
+        # Conteúdo multipágina
+        self._pdf_cache = PdfDocumentCache()
+        self._pages: list[PageItem] = []
+        self._pages_by_id: dict[str, PageItem] = {}
         self._items: dict[str, StrokeItem] = {}
+        self._stroke_page: dict[str, str] = {}
         self._image_items: dict[str, CanvasImageItem] = {}
+        self._image_page: dict[str, str] = {}
+        self._last_erased_pages: dict[str, str] = {}
+        self._last_removed_image_page: str | None = None
         self._selected_image_id: str | None = None
         self._content_bottom = 0.0
+        self._current_page_index = 0
 
         # Estado de interação
         self.is_tablet_active = False
@@ -574,13 +746,15 @@ class DrawingCanvas(QGraphicsView):
         self._mouse_drawing = False
         self._temp_eraser = False
         self._current: StrokeItem | None = None
+        self._active_page: PageItem | None = None
         self._ema_pos: tuple[float, float] | None = None
         self._stroke_started_ts = 0.0
         self._erasing = False
         self._erased: list[Stroke] = []
+        self._erased_pages_accum: dict[str, str] = {}
         self._last_erase_pos: QPointF | None = None
         self._img_drag_mode: str | None = None
-        self._img_drag_start_scene = QPointF()
+        self._img_drag_start_local = QPointF()
         self._img_drag_orig_rect: tuple[float, float, float, float] | None = None
         self._panning = False
         self._pan_last = QPointF()
@@ -593,7 +767,7 @@ class DrawingCanvas(QGraphicsView):
         self._hold_timer.setInterval(DRAW_HOLD_DELAY_MS)
         self._hold_timer.timeout.connect(self._on_hold_timeout)
         self._hold_anchor_vp: QPointF | None = None
-        self._last_scene_pos: QPointF | None = None
+        self._last_local_pos: QPointF | None = None
         self._snapped_shape: RecognizedShape | None = None
         self._snap_grab_pos: tuple[float, float] | None = None
 
@@ -603,7 +777,8 @@ class DrawingCanvas(QGraphicsView):
         self._pulse_item: StrokeItem | None = None
         self._pulse_started_ts = 0.0
 
-        self._update_scene_rect()
+        self.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
+        self._ensure_default_page()
         self._apply_cursor()
 
     # ------------------------------------------------------------------ #
@@ -633,18 +808,243 @@ class DrawingCanvas(QGraphicsView):
         return inverted.map(pos) if ok else pos
 
     @staticmethod
-    def _clamp_to_page(p: QPointF) -> QPointF:
-        return QPointF(min(max(p.x(), 0.0), PAGE_WIDTH), max(p.y(), 0.0))
+    def _clamp_to_page(p: QPointF, width: float = PAGE_WIDTH, height: float | None = None) -> QPointF:
+        y = max(p.y(), 0.0)
+        if height is not None:
+            y = min(y, height)
+        return QPointF(min(max(p.x(), 0.0), width), y)
 
     def _update_scene_rect(self) -> None:
+        max_w = max((pi.page.width for pi in self._pages), default=PAGE_WIDTH)
         height = max(SCENE_MIN_HEIGHT, self._content_bottom + SCENE_EXTRA_BELOW)
-        rect = QRectF(-SCENE_MARGIN_X, -100.0, PAGE_WIDTH + 2 * SCENE_MARGIN_X, height + 100.0)
+        rect = QRectF(-SCENE_MARGIN_X, -80.0, max_w + 2 * SCENE_MARGIN_X, height + 80.0)
         if rect != self._scene.sceneRect():
             self._scene.setSceneRect(rect)
 
+    def _make_page_item(self, page: DrawingPage) -> PageItem:
+        return PageItem(
+            page=page,
+            pdf_cache=self._pdf_cache,
+            base_dir=self._base_dir,
+            default_bg=self._background,
+            dark=self._dark,
+            paper=self._paper,
+            grid=self._grid,
+            muted=self._muted,
+            invert_pdf=self._invert_pdf_colors,
+        )
+
+    def _ensure_default_page(self) -> PageItem:
+        if self._pages:
+            return self._pages[0]
+        page = DrawingPage(
+            page_id="page-1",
+            type=PAGE_TYPE_BLANK,
+            width=PAGE_WIDTH,
+            height=DEFAULT_BLANK_PAGE_HEIGHT,
+        )
+        return self._append_page_item(page)
+
+    def _append_page_item(self, page: DrawingPage) -> PageItem:
+        pi = self._make_page_item(page)
+        self._scene.addItem(pi)
+        self._pages.append(pi)
+        self._pages_by_id[page.page_id] = pi
+        self._relayout_pages()
+        return pi
+
+    def _relayout_pages(self) -> None:
+        y = 0.0
+        for pi in self._pages:
+            pi.setPos(0.0, y)
+            y += pi.page.height + PAGE_GAP
+        self._content_bottom = max(0.0, y - PAGE_GAP) if self._pages else 0.0
+        self._update_scene_rect()
+        self._emit_current_page(force=True)
+
+    def _page_item_for(self, page_id: str | None) -> PageItem:
+        if page_id and page_id in self._pages_by_id:
+            return self._pages_by_id[page_id]
+        return self._ensure_default_page()
+
+    def page_for_scene_pos(self, scene_pos: QPointF) -> PageItem:
+        """Retorna o PageItem correspondente à coordenada Y de cena (ou o mais próximo em gaps)."""
+        if not self._pages:
+            return self._ensure_default_page()
+        y = scene_pos.y()
+        best = self._pages[0]
+        best_dist = float("inf")
+        for pi in self._pages:
+            top = pi.pos().y()
+            bottom = top + pi.page.height
+            if top <= y <= bottom:
+                return pi
+            dist = (top - y) if y < top else (y - bottom)
+            if dist < best_dist:
+                best_dist = dist
+                best = pi
+        return best
+
+    def _compute_current_page_index(self) -> int:
+        if not self._pages:
+            return 0
+        vp = self.viewport()
+        center_scene = self._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+        pi = self.page_for_scene_pos(center_scene)
+        try:
+            return self._pages.index(pi)
+        except ValueError:
+            return 0
+
+    def _emit_current_page(self, force: bool = False) -> None:
+        total = max(1, len(self._pages))
+        idx = min(max(0, self._compute_current_page_index()), total - 1)
+        if force or idx != self._current_page_index:
+            self._current_page_index = idx
+            self.currentPageChanged.emit(idx + 1, total)
+
+    def _on_scroll_changed(self, _value: int = 0) -> None:
+        self._emit_current_page(force=False)
+
     # ------------------------------------------------------------------ #
-    # API pública: ferramentas, tema e conteúdo                          #
+    # API pública: páginas, ferramentas, tema e conteúdo                 #
     # ------------------------------------------------------------------ #
+
+    @property
+    def page_count(self) -> int:
+        return len(self._pages)
+
+    @property
+    def current_page_index(self) -> int:
+        return min(max(0, self._compute_current_page_index()), max(0, len(self._pages) - 1))
+
+    @property
+    def has_pdf_pages(self) -> bool:
+        return any(pi.is_pdf for pi in self._pages)
+
+    @property
+    def invert_pdf_colors(self) -> bool:
+        return self._invert_pdf_colors
+
+    def set_invert_pdf_colors(self, invert: bool) -> None:
+        flag = bool(invert)
+        if flag == self._invert_pdf_colors:
+            return
+        self._invert_pdf_colors = flag
+        for pi in self._pages:
+            pi.set_invert_pdf(flag)
+        self._sync_stroke_surfaces()
+        self.viewport().update()
+
+    def _sync_stroke_surfaces(self) -> None:
+        for sid, item in self._items.items():
+            pid = self._stroke_page.get(sid)
+            pi = self._pages_by_id.get(pid) if pid else None
+            surface_dark = pi.is_dark_surface() if pi is not None else self._dark
+            item.set_dark(surface_dark)
+
+    def insert_page(self, index: int, page: DrawingPage) -> PageItem:
+        """Insere uma página na posição `index` (com seus traços/imagens locais) e realinha as demais."""
+        idx = max(0, min(int(index), len(self._pages)))
+        # Armazena uma cópia leve dos metadados da página no PageItem (filhos são a fonte da verdade)
+        meta = DrawingPage(
+            page_id=page.page_id,
+            type=page.type,
+            pdf_path=page.pdf_path,
+            pdf_page_index=page.pdf_page_index,
+            width=page.width,
+            height=page.height,
+            background=page.background,
+        )
+        pi = self._make_page_item(meta)
+        self._scene.addItem(pi)
+        self._pages.insert(idx, pi)
+        self._pages_by_id[meta.page_id] = pi
+        for img in page.images:
+            self.add_image(img, page_id=meta.page_id)
+        for st in page.strokes:
+            self.add_stroke(st, page_id=meta.page_id)
+        self._relayout_pages()
+        return pi
+
+    def remove_page(self, page_id: str) -> tuple[int, DrawingPage] | None:
+        """Remove uma página (preservando ao menos 1 página no caderno) e retorna `(índice, snapshot)`."""
+        if len(self._pages) <= 1:
+            return None
+        pi = self._pages_by_id.get(page_id)
+        if pi is None:
+            return None
+        idx = self._pages.index(pi)
+        snapshot = self._snapshot_page(pi)
+
+        # Remove traços e imagens pertencentes à página dos dicionários
+        for st in snapshot.strokes:
+            item = self._items.pop(st.id, None)
+            self._stroke_page.pop(st.id, None)
+            if item is not None and self._pulse_item is item:
+                self._stop_snap_pulse()
+        for img in snapshot.images:
+            self._image_items.pop(img.id, None)
+            self._image_page.pop(img.id, None)
+            if self._selected_image_id == img.id:
+                self._selected_image_id = None
+
+        self._pages.pop(idx)
+        self._pages_by_id.pop(page_id, None)
+        self._scene.removeItem(pi)
+        self._relayout_pages()
+        return idx, snapshot
+
+    def scroll_to_page(self, index: int) -> None:
+        if not self._pages:
+            return
+        idx = max(0, min(int(index), len(self._pages) - 1))
+        pi = self._pages[idx]
+        target_y = pi.pos().y() + min(pi.page.height / 2.0, self.viewport().height() / max(2.0 * self.scale_factor, 1e-6))
+        self.centerOn(pi.page.width / 2.0, target_y)
+        self._emit_current_page(force=True)
+
+    def _snapshot_page(self, pi: PageItem) -> DrawingPage:
+        pid = pi.page_id
+        page_strokes = [item.stroke for sid, item in self._items.items() if self._stroke_page.get(sid) == pid]
+        page_images = [item.image for iid, item in self._image_items.items() if self._image_page.get(iid) == pid]
+        return DrawingPage(
+            page_id=pid,
+            type=pi.page.type,
+            pdf_path=pi.page.pdf_path,
+            pdf_page_index=pi.page.pdf_page_index,
+            width=pi.page.width,
+            height=pi.page.height,
+            background=pi.page.background,
+            strokes=page_strokes,
+            images=page_images,
+        )
+
+    def export_pages(self) -> list[DrawingPage]:
+        """Retorna todas as páginas ordenadas com seus respectivos traços e imagens em coordenadas locais."""
+        if not self._pages:
+            self._ensure_default_page()
+        return [self._snapshot_page(pi) for pi in self._pages]
+
+    def page_id_at(self, index: int) -> str:
+        if not self._pages:
+            self._ensure_default_page()
+        idx = max(0, min(int(index), len(self._pages) - 1))
+        return self._pages[idx].page_id
+
+    def stroke_page_id(self, stroke_id: str) -> str:
+        return self._stroke_page.get(stroke_id) or self.page_id_at(0)
+
+    def image_page_id(self, image_id: str) -> str:
+        return self._image_page.get(image_id) or self.page_id_at(0)
+
+    @property
+    def last_erased_pages(self) -> dict[str, str]:
+        return dict(self._last_erased_pages)
+
+    @property
+    def last_removed_image_page(self) -> str | None:
+        return self._last_removed_image_page
 
     @property
     def tool(self) -> str:
@@ -658,7 +1058,10 @@ class DrawingCanvas(QGraphicsView):
             self._apply_cursor()
 
     def set_base_dir(self, base_dir: Path | None) -> None:
-        self._base_dir = base_dir
+        if base_dir != self._base_dir:
+            self._base_dir = base_dir
+            for pi in self._pages:
+                pi.set_base_dir(base_dir)
 
     @property
     def color(self) -> str:
@@ -705,6 +1108,8 @@ class DrawingCanvas(QGraphicsView):
     def set_background(self, background: str) -> None:
         if background in BACKGROUNDS and background != self._background:
             self._background = background
+            for pi in self._pages:
+                pi.set_default_background(background)
             self.resetCachedContent()
             self.viewport().update()
 
@@ -717,26 +1122,34 @@ class DrawingCanvas(QGraphicsView):
         self._accent = p.accent
         self._input_bg = p.input_bg
         self._muted = p.muted
-        for item in self._items.values():
-            item.set_dark(dark)
+        for pi in self._pages:
+            pi.set_theme_colors(dark, self._paper, self._grid, self._muted)
+        self._sync_stroke_surfaces()
         for img_item in self._image_items.values():
             img_item.set_theme_colors(p.accent, self._grid, p.input_bg, p.muted)
         self.resetCachedContent()
         self.viewport().update()
 
-    def add_stroke(self, stroke: Stroke) -> StrokeItem:
-        """Insere um traço já pronto na cena (carregamento, desfazer/refazer). Não emite sinais."""
-        item = StrokeItem(stroke, self._dark)
+    def _maybe_grow_single_blank_page(self, pi: PageItem, local_bottom: float) -> None:
+        """Em caderno de página única em branco, expande a altura suavemente ao escrever para baixo."""
+        if len(self._pages) == 1 and not pi.is_pdf and local_bottom + 120.0 > pi.page.height:
+            pi.set_height(max(pi.page.height + 600.0, local_bottom + 240.0))
+            self._relayout_pages()
+
+    def add_stroke(self, stroke: Stroke, page_id: str | None = None) -> StrokeItem:
+        """Insere um traço já pronto na página especificada (carregamento, desfazer/refazer). Não emite sinais."""
+        pi = self._page_item_for(page_id)
+        item = StrokeItem(stroke, pi.is_dark_surface(), parent=pi, page_id=pi.page_id)
         item.finalize()
-        self._scene.addItem(item)
         self._items[stroke.id] = item
+        self._stroke_page[stroke.id] = pi.page_id
         if stroke.points:
-            self._content_bottom = max(self._content_bottom, item.boundingRect().bottom())
-            self._update_scene_rect()
+            self._maybe_grow_single_blank_page(pi, item.boundingRect().bottom())
         return item
 
     def remove_stroke(self, stroke_id: str) -> Stroke | None:
         item = self._items.pop(stroke_id, None)
+        self._stroke_page.pop(stroke_id, None)
         if item is None:
             return None
         if self._pulse_item is item:
@@ -766,29 +1179,37 @@ class DrawingCanvas(QGraphicsView):
         image: DrawingImage,
         pixmap: QPixmap | None = None,
         select: bool = False,
+        page_id: str | None = None,
     ) -> CanvasImageItem:
-        """Insere uma imagem já pronta na cena (carregamento, desfazer/refazer). Não emite sinais."""
+        """Insere uma imagem já pronta na página especificada (carregamento, desfazer/refazer). Não emite sinais."""
+        pi = self._page_item_for(page_id)
         pm = pixmap if pixmap is not None else self._load_pixmap(image.src)
-        item = CanvasImageItem(image, pm)
+        item = CanvasImageItem(image, pm, parent=pi, page_id=pi.page_id)
         item.set_theme_colors(self._accent, self._grid, self._input_bg, self._muted)
-        self._scene.addItem(item)
         self._image_items[image.id] = item
-        self._content_bottom = max(self._content_bottom, item.rect().bottom())
-        self._update_scene_rect()
+        self._image_page[image.id] = pi.page_id
+        self._maybe_grow_single_blank_page(pi, item.rect().bottom())
         if select:
             self.select_image(image.id)
         return item
 
-    def insert_image(self, image: DrawingImage, pixmap: QPixmap | None = None) -> CanvasImageItem:
+    def insert_image(
+        self,
+        image: DrawingImage,
+        pixmap: QPixmap | None = None,
+        page_id: str | None = None,
+    ) -> CanvasImageItem:
         """Insere e seleciona uma nova imagem no canvas, emitindo `imageAdded`."""
-        item = self.add_image(image, pixmap=pixmap, select=True)
+        item = self.add_image(image, pixmap=pixmap, select=True, page_id=page_id)
         self.imageAdded.emit(image)
         return item
 
     def remove_image(self, image_id: str) -> DrawingImage | None:
         item = self._image_items.pop(image_id, None)
+        prev_page = self._image_page.pop(image_id, None)
         if item is None:
             return None
+        self._last_removed_image_page = prev_page
         if self._selected_image_id == image_id:
             self._selected_image_id = None
         self._scene.removeItem(item)
@@ -800,8 +1221,10 @@ class DrawingCanvas(QGraphicsView):
             return
         x, y, w, h = rect
         item.set_rect(QRectF(x, y, w, h))
-        self._content_bottom = max(self._content_bottom, item.rect().bottom())
-        self._update_scene_rect()
+        pid = self._image_page.get(image_id)
+        pi = self._pages_by_id.get(pid) if pid else None
+        if pi is not None:
+            self._maybe_grow_single_blank_page(pi, item.rect().bottom())
 
     def images(self) -> list[DrawingImage]:
         return [item.image for item in self._image_items.values()]
@@ -836,25 +1259,78 @@ class DrawingCanvas(QGraphicsView):
     def visible_center_scene(self) -> QPointF:
         vp = self.viewport()
         center = self._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
-        return self._clamp_to_page(center)
+        return QPointF(min(max(center.x(), 0.0), PAGE_WIDTH), max(center.y(), 0.0))
 
-    def clear_strokes(self) -> None:
+    def scene_pos_to_page_local(self, scene_pos: QPointF) -> tuple[str, QPointF, float, float]:
+        """Converte uma coordenada de cena para `(page_id, pos_local, page_w, page_h)`."""
+        pi = self.page_for_scene_pos(scene_pos)
+        local = self._clamp_to_page(pi.mapFromScene(scene_pos), pi.page.width, pi.page.height)
+        return pi.page_id, local, pi.page.width, pi.page.height
+
+    def clear_strokes(self, reset_pages: bool = True) -> None:
         self._hold_timer.stop()
         self._stop_snap_pulse()
         self._current = None
+        self._active_page = None
         self._ema_pos = None
         self._hold_anchor_vp = None
-        self._last_scene_pos = None
+        self._last_local_pos = None
         self._snapped_shape = None
         self._snap_grab_pos = None
         self._selected_image_id = None
         self._img_drag_mode = None
         self._img_drag_orig_rect = None
         self._scene.clear()
+        self._pages.clear()
+        self._pages_by_id.clear()
         self._items.clear()
+        self._stroke_page.clear()
         self._image_items.clear()
+        self._image_page.clear()
+        self._last_erased_pages.clear()
+        self._last_removed_image_page = None
         self._content_bottom = 0.0
-        self._update_scene_rect()
+        self._pdf_cache.close_all()
+        if reset_pages:
+            self._ensure_default_page()
+        else:
+            self._update_scene_rect()
+
+    def load_document(self, doc: Drawing) -> None:
+        """Carrega um caderno `Drawing` multipágina (páginas em branco e/ou PDF)."""
+        self.clear_strokes(reset_pages=False)
+        self._background = doc.background if doc.background in BACKGROUNDS else DEFAULT_BACKGROUND
+        pages = doc.pages if doc.pages else [
+            DrawingPage(
+                page_id="page-1",
+                type=PAGE_TYPE_BLANK,
+                width=PAGE_WIDTH,
+                height=DEFAULT_BLANK_PAGE_HEIGHT,
+                strokes=list(doc.strokes),
+                images=list(doc.images),
+            )
+        ]
+        for page in pages:
+            meta = DrawingPage(
+                page_id=page.page_id,
+                type=page.type,
+                pdf_path=page.pdf_path,
+                pdf_page_index=page.pdf_page_index,
+                width=page.width,
+                height=page.height,
+                background=page.background,
+            )
+            pi = self._make_page_item(meta)
+            self._scene.addItem(pi)
+            self._pages.append(pi)
+            self._pages_by_id[meta.page_id] = pi
+            for img in page.images:
+                self.add_image(img, page_id=meta.page_id)
+            for st in page.strokes:
+                self.add_stroke(st, page_id=meta.page_id)
+        self._relayout_pages()
+        self.resetCachedContent()
+        self.viewport().update()
 
     def load(
         self,
@@ -862,13 +1338,23 @@ class DrawingCanvas(QGraphicsView):
         background: str,
         images: list[DrawingImage] | None = None,
     ) -> None:
-        self.clear_strokes()
-        self._background = background if background in BACKGROUNDS else DEFAULT_BACKGROUND
-        for img in images or []:
-            self.add_image(img)
-        for stroke in strokes:
-            self.add_stroke(stroke)
-        self.viewport().update()
+        bg = background if background in BACKGROUNDS else DEFAULT_BACKGROUND
+        doc = Drawing(
+            strokes=list(strokes),
+            background=bg,
+            images=list(images or []),
+            pages=[
+                DrawingPage(
+                    page_id="page-1",
+                    type=PAGE_TYPE_BLANK,
+                    width=PAGE_WIDTH,
+                    height=DEFAULT_BLANK_PAGE_HEIGHT,
+                    strokes=list(strokes),
+                    images=list(images or []),
+                )
+            ],
+        )
+        self.load_document(doc)
 
     # ------------------------------------------------------------------ #
     # Desenho, Draw-and-Hold e borracha                                  #
@@ -922,14 +1408,14 @@ class DrawingCanvas(QGraphicsView):
         if shape is None:
             return
         self._snapped_shape = shape
-        if self._last_scene_pos is not None:
-            self._snap_grab_pos = (self._last_scene_pos.x(), self._last_scene_pos.y())
+        if self._last_local_pos is not None:
+            self._snap_grab_pos = (self._last_local_pos.x(), self._last_local_pos.y())
         else:
             last_pt = item.stroke.points[-1]
             self._snap_grab_pos = (last_pt[0], last_pt[1])
         item.rebuild_from_points(shape.to_points())
-        self._content_bottom = max(self._content_bottom, item.boundingRect().bottom())
-        self._update_scene_rect()
+        if self._active_page is not None:
+            self._maybe_grow_single_blank_page(self._active_page, item.boundingRect().bottom())
         self._start_snap_pulse(item)
         self.viewport().setCursor(Qt.CursorShape.SizeAllCursor)
         self.shapeSnapped.emit(shape.kind)
@@ -945,7 +1431,7 @@ class DrawingCanvas(QGraphicsView):
         stroker.setWidth(margin * 2.0)
         stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
         stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        area = stroker.createStroke(item._poly)
+        area = item.mapToScene(stroker.createStroke(item._poly))
         hits = self._scene.items(
             area, Qt.ItemSelectionMode.IntersectsItemShape, Qt.SortOrder.DescendingOrder, QTransform()
         )
@@ -975,19 +1461,29 @@ class DrawingCanvas(QGraphicsView):
             self._stop_snap_pulse()
         self._scene.removeItem(item)
         self._current = None
+        self._active_page = None
         self._ema_pos = None
         self._hold_anchor_vp = None
 
         removed: list[Stroke] = []
+        erased_pages: dict[str, str] = {}
         for hit in hits:
+            pid = self._stroke_page.get(hit.stroke.id) or hit.page_id or self.page_id_at(0)
             stroke = self.remove_stroke(hit.stroke.id)
             if stroke is not None:
                 removed.append(stroke)
+                erased_pages[stroke.id] = pid
         if not removed:
             return False
 
+        self._last_erased_pages = erased_pages
         self.strokesErased.emit(removed)
         return True
+
+    def _scene_to_active_local(self, scene_pos: QPointF, page_item: PageItem) -> QPointF:
+        local = page_item.mapFromScene(scene_pos)
+        max_h = None if (len(self._pages) == 1 and not page_item.is_pdf) else page_item.page.height
+        return self._clamp_to_page(local, page_item.page.width, max_h)
 
     def begin_stroke(
         self,
@@ -999,12 +1495,14 @@ class DrawingCanvas(QGraphicsView):
         self._snapped_shape = None
         self._snap_grab_pos = None
         self._stroke_started_ts = time.monotonic()
+        pi = self.page_for_scene_pos(scene_pos)
+        self._active_page = pi
+        local_pos = self._scene_to_active_local(scene_pos, pi)
         stroke = Stroke(new_stroke_id(), self._color, self._width, self._highlighter, [])
-        item = StrokeItem(stroke, self._dark)
-        self._scene.addItem(item)
-        x, y = scene_pos.x(), scene_pos.y()
+        item = StrokeItem(stroke, pi.is_dark_surface(), parent=pi, page_id=pi.page_id)
+        x, y = local_pos.x(), local_pos.y()
         self._ema_pos = (x, y)
-        self._last_scene_pos = QPointF(x, y)
+        self._last_local_pos = QPointF(x, y)
         self._hold_anchor_vp = QPointF(viewport_pos) if viewport_pos is not None else QPointF(x, y)
         item.add_point(x, y, self._effective_pressure(pressure))
         self._current = item
@@ -1018,22 +1516,21 @@ class DrawingCanvas(QGraphicsView):
         viewport_pos: QPointF | None = None,
     ) -> None:
         item = self._current
-        if item is None:
+        pi = self._active_page
+        if item is None or pi is None:
             return
+        local_pos = self._scene_to_active_local(scene_pos, pi)
 
         # Modo Shape Snap ativo: arraste redimensiona/rotaciona ou move a extremidade da reta
         if self._snapped_shape is not None:
-            updated = self._snapped_shape.with_drag((scene_pos.x(), scene_pos.y()), self._snap_grab_pos)
+            updated = self._snapped_shape.with_drag((local_pos.x(), local_pos.y()), self._snap_grab_pos)
             item.rebuild_from_points(updated.to_points())
-            self._last_scene_pos = QPointF(scene_pos)
-            bottom = item.boundingRect().bottom()
-            if bottom + SCENE_EXTRA_BELOW / 2 > self._content_bottom:
-                self._content_bottom = max(self._content_bottom, bottom)
-                self._update_scene_rect()
+            self._last_local_pos = QPointF(local_pos)
+            self._maybe_grow_single_blank_page(pi, item.boundingRect().bottom())
             return
 
-        raw_x, raw_y = scene_pos.x(), scene_pos.y()
-        self._last_scene_pos = QPointF(raw_x, raw_y)
+        raw_x, raw_y = local_pos.x(), local_pos.y()
+        self._last_local_pos = QPointF(raw_x, raw_y)
 
         # Reinicia o QTimer de 450ms se a ponta se mover além do limiar de tremor (~3px)
         if self._pen_settings.ajuste_formas:
@@ -1062,10 +1559,7 @@ class DrawingCanvas(QGraphicsView):
         if (x - lx) ** 2 + (y - ly) ** 2 < min_dist * min_dist:
             return
         item.add_point(x, y, self._effective_pressure(pressure))
-
-        if y + SCENE_EXTRA_BELOW / 2 > self._content_bottom:
-            self._content_bottom = max(self._content_bottom, y)
-            self._update_scene_rect()
+        self._maybe_grow_single_blank_page(pi, y)
 
     def end_stroke(self) -> Stroke | None:
         self._hold_timer.stop()
@@ -1073,11 +1567,12 @@ class DrawingCanvas(QGraphicsView):
         self._snapped_shape = None
         self._snap_grab_pos = None
         self._hold_anchor_vp = None
-        self._last_scene_pos = None
+        self._last_local_pos = None
         if was_snapped:
             self._apply_cursor()
 
         item, self._current = self._current, None
+        pi, self._active_page = self._active_page, None
         self._ema_pos = None
         if item is None:
             return None
@@ -1096,8 +1591,10 @@ class DrawingCanvas(QGraphicsView):
         if self._pulse_item is not item:
             item.finalize()
         self._items[item.stroke.id] = item
-        self._content_bottom = max(self._content_bottom, item.boundingRect().bottom())
-        self._update_scene_rect()
+        pid = pi.page_id if pi is not None else (item.page_id or self.page_id_at(0))
+        self._stroke_page[item.stroke.id] = pid
+        if pi is not None:
+            self._maybe_grow_single_blank_page(pi, item.boundingRect().bottom())
         self.strokeAdded.emit(item.stroke)
         return item.stroke
 
@@ -1120,9 +1617,11 @@ class DrawingCanvas(QGraphicsView):
         )
         for item in hits:
             if isinstance(item, StrokeItem) and item.stroke.id in self._items:
+                pid = self._stroke_page.get(item.stroke.id) or item.page_id or self.page_id_at(0)
                 stroke = self.remove_stroke(item.stroke.id)
                 if stroke is not None:
                     removed.append(stroke)
+                    self._erased_pages_accum[stroke.id] = pid
         self._erased.extend(removed)
         return removed
 
@@ -1149,13 +1648,15 @@ class DrawingCanvas(QGraphicsView):
 
     def _image_at(self, scene_pos: QPointF) -> CanvasImageItem | None:
         for item in reversed(list(self._image_items.values())):
-            if item.rect().contains(scene_pos):
+            local_pos = item.mapFromScene(scene_pos)
+            if item.rect().contains(local_pos):
                 return item
         return None
 
     def _begin_image_drag(self, item: CanvasImageItem, mode: str, scene_pos: QPointF) -> None:
         self._img_drag_mode = mode
-        self._img_drag_start_scene = QPointF(scene_pos)
+        parent = item.parentItem()
+        self._img_drag_start_local = parent.mapFromScene(scene_pos) if parent is not None else QPointF(scene_pos)
         r = item.rect()
         self._img_drag_orig_rect = (r.x(), r.y(), r.width(), r.height())
         if mode == "move":
@@ -1171,13 +1672,21 @@ class DrawingCanvas(QGraphicsView):
         item = self._image_items.get(self._selected_image_id)
         if item is None:
             return
+        parent = item.parentItem()
+        local_pos = parent.mapFromScene(scene_pos) if parent is not None else QPointF(scene_pos)
+        pi = self._pages_by_id.get(item.page_id)
+        page_w = pi.page.width if pi is not None else PAGE_WIDTH
+        clamp_h = None if (pi is not None and len(self._pages) == 1 and not pi.is_pdf) else (pi.page.height if pi is not None else None)
+
         ox, oy, ow, oh = self._img_drag_orig_rect
         mode = self._img_drag_mode
         if mode == "move":
-            dx = scene_pos.x() - self._img_drag_start_scene.x()
-            dy = scene_pos.y() - self._img_drag_start_scene.y()
-            nx = min(max(ox + dx, 0.0), max(0.0, PAGE_WIDTH - ow))
+            dx = local_pos.x() - self._img_drag_start_local.x()
+            dy = local_pos.y() - self._img_drag_start_local.y()
+            nx = min(max(ox + dx, 0.0), max(0.0, page_w - ow))
             ny = max(0.0, oy + dy)
+            if clamp_h is not None:
+                ny = min(ny, max(0.0, clamp_h - oh))
             item.set_rect(QRectF(nx, ny, ow, oh))
         else:
             anchors = {
@@ -1187,22 +1696,24 @@ class DrawingCanvas(QGraphicsView):
                 "tl": (ox + ow, oy + oh, -1.0, -1.0),
             }
             ax, ay, sx, sy = anchors[mode]
-            raw_w = sx * (scene_pos.x() - ax)
-            raw_h = sy * (scene_pos.y() - ay)
+            raw_w = sx * (local_pos.x() - ax)
+            raw_h = sy * (local_pos.y() - ay)
             min_scale = max(MIN_IMAGE_SIZE / max(ow, 1.0), MIN_IMAGE_SIZE / max(oh, 1.0))
-            max_scale = PAGE_WIDTH / max(ow, 1.0)
+            max_scale = page_w / max(ow, 1.0)
+            if clamp_h is not None:
+                max_scale = min(max_scale, clamp_h / max(oh, 1.0))
             scale = min(max(max(raw_w / max(ow, 1.0), raw_h / max(oh, 1.0)), min_scale), max_scale)
             nw, nh = ow * scale, oh * scale
             nx = ax if sx > 0 else ax - nw
             ny = ay if sy > 0 else ay - nh
-            nx = min(max(nx, 0.0), max(0.0, PAGE_WIDTH - nw))
+            nx = min(max(nx, 0.0), max(0.0, page_w - nw))
             ny = max(0.0, ny)
+            if clamp_h is not None:
+                ny = min(ny, max(0.0, clamp_h - nh))
             item.set_rect(QRectF(nx, ny, nw, nh))
 
-        bottom = item.rect().bottom()
-        if bottom + SCENE_EXTRA_BELOW / 2 > self._content_bottom:
-            self._content_bottom = max(self._content_bottom, bottom)
-            self._update_scene_rect()
+        if pi is not None:
+            self._maybe_grow_single_blank_page(pi, item.rect().bottom())
 
     def _end_image_drag(self) -> None:
         mode = self._img_drag_mode
@@ -1231,11 +1742,12 @@ class DrawingCanvas(QGraphicsView):
         if not self._temp_eraser and self._selected_image_id is not None:
             sel = self._image_items.get(self._selected_image_id)
             if sel is not None:
-                handle = sel.hit_handle(scene_pos, self.scale_factor)
+                sel_local = sel.mapFromScene(scene_pos)
+                handle = sel.hit_handle(sel_local, self.scale_factor)
                 if handle is not None:
                     self._begin_image_drag(sel, handle, scene_pos)
                     return
-                if sel.rect().contains(scene_pos):
+                if sel.rect().contains(sel_local):
                     self._begin_image_drag(sel, "move", scene_pos)
                     return
             self.select_image(None)
@@ -1252,10 +1764,11 @@ class DrawingCanvas(QGraphicsView):
         if self._tool == TOOL_ERASER or self._temp_eraser:
             self._erasing = True
             self._erased = []
+            self._erased_pages_accum = {}
             self._last_erase_pos = None
             self.erase_at(scene_pos)
         else:
-            self.begin_stroke(self._clamp_to_page(scene_pos), pressure, viewport_pos=pos)
+            self.begin_stroke(scene_pos, pressure, viewport_pos=pos)
 
     def _continue_interaction(self, pos: QPointF, pressure: float) -> None:
         if self._panning:
@@ -1265,7 +1778,7 @@ class DrawingCanvas(QGraphicsView):
         elif self._erasing:
             self.erase_at(self._to_scene(pos))
         elif self._current is not None:
-            self.extend_stroke(self._clamp_to_page(self._to_scene(pos)), pressure, viewport_pos=pos)
+            self.extend_stroke(self._to_scene(pos), pressure, viewport_pos=pos)
 
     def _end_interaction(self) -> None:
         if self._panning:
@@ -1276,7 +1789,9 @@ class DrawingCanvas(QGraphicsView):
             self._erasing = False
             self._last_erase_pos = None
             erased, self._erased = self._erased, []
+            erased_pages, self._erased_pages_accum = self._erased_pages_accum, {}
             if erased:
+                self._last_erased_pages = erased_pages
                 self.strokesErased.emit(erased)
         elif self._current is not None:
             self.end_stroke()
@@ -1318,12 +1833,14 @@ class DrawingCanvas(QGraphicsView):
                             self._hold_timer.stop()
                             self._scene.removeItem(self._current)
                             self._current = None
+                            self._active_page = None
                             self._ema_pos = None
                         else:
                             self.end_stroke()
                     self._temp_eraser = True
                     self._erasing = True
                     self._erased = []
+                    self._erased_pages_accum = {}
                     self._last_erase_pos = None
                 elif not want_eraser and self._temp_eraser and self._tool != TOOL_ERASER:
                     self._temp_eraser = False
@@ -1331,7 +1848,9 @@ class DrawingCanvas(QGraphicsView):
                         self._erasing = False
                         self._last_erase_pos = None
                         erased, self._erased = self._erased, []
+                        erased_pages, self._erased_pages_accum = self._erased_pages_accum, {}
                         if erased:
+                            self._last_erased_pages = erased_pages
                             self.strokesErased.emit(erased)
                 self._continue_interaction(pos, event.pressure())
         elif etype == QTabletEvent.Type.TabletRelease:
@@ -1499,6 +2018,7 @@ class DrawingCanvas(QGraphicsView):
         hbar.setValue(hbar.value() + round(delta.x()))
         vbar.setValue(vbar.value() + round(delta.y()))
         self.zoomChanged.emit(self.scale_factor)
+        self._emit_current_page(force=False)
 
     def reset_view(self, scroll_to_top: bool = True) -> None:
         """Ajusta a página à largura visível, centraliza na horizontal e (opcionalmente) volta ao topo."""
@@ -1520,43 +2040,11 @@ class DrawingCanvas(QGraphicsView):
             if target_y <= half_view_h:
                 self.verticalScrollBar().setValue(self.verticalScrollBar().minimum())
         self.zoomChanged.emit(self.scale_factor)
+        self._emit_current_page(force=True)
 
     # ------------------------------------------------------------------ #
-    # Fundo (papel + grade pontilhada/pautada)                           #
+    # Fundo (área externa ao redor das páginas)                          #
     # ------------------------------------------------------------------ #
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
         painter.fillRect(rect, QColor(self._gutter))
-        paper = rect.intersected(QRectF(0.0, 0.0, PAGE_WIDTH, 1.0e7))
-        if paper.isEmpty():
-            return
-        painter.fillRect(paper, QColor(self._paper))
-
-        grid = QColor(self._grid)
-        step = PATTERN_SPACING
-        if self._background == "dots":
-            first_x = int(paper.left() // step) * step
-            first_y = int(paper.top() // step) * step
-            points = QPolygonF()
-            x = first_x
-            while x <= paper.right():
-                y = first_y
-                while y <= paper.bottom():
-                    if 0.0 < x < PAGE_WIDTH and y > 0.0:
-                        points.append(QPointF(x, y))
-                    y += step
-                x += step
-            painter.setPen(QPen(grid, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawPoints(points)
-        elif self._background == "lines":
-            painter.setPen(QPen(grid, 0))
-            y = max(int(paper.top() // step) * step, step)
-            while y <= paper.bottom():
-                painter.drawLine(QPointF(paper.left(), y), QPointF(paper.right(), y))
-                y += step
-
-        painter.setPen(QPen(grid, 0))
-        if rect.left() <= 0.0:
-            painter.drawLine(QPointF(0.0, paper.top()), QPointF(0.0, paper.bottom()))
-        if rect.right() >= PAGE_WIDTH:
-            painter.drawLine(QPointF(PAGE_WIDTH, paper.top()), QPointF(PAGE_WIDTH, paper.bottom()))
