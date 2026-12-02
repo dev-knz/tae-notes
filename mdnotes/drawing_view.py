@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QFrame,
     QHBoxLayout,
@@ -24,14 +25,17 @@ from .drawing_model import (
     WIDTH_HIGHLIGHTER,
     WIDTH_MEDIUM,
     WIDTH_THIN,
+    PenSettings,
     Stroke,
     dumps_document,
     loads_document,
     resolve_color,
 )
+from .pen_popover import PenSettingsPopover
 from .theme import DARK, Palette
 
 AUTOSAVE_DEBOUNCE_MS = 700
+PEN_SETTINGS_KEY = "drawingPenSettings"
 
 COLOR_LABELS = {
     "ink": "Preto / Branco (adapta ao tema)",
@@ -99,6 +103,35 @@ def _width_icon(color_hex: str, width: float, highlighter: bool) -> QIcon:
     return QIcon(pm)
 
 
+def _pen_dropdown_icon(pen_color: str, chevron_color: str) -> QIcon:
+    """Ícone da caneta acompanhado de uma setinha sutil indicando o popover de ajustes."""
+    pm = QPixmap(48, 32)
+    pm.setDevicePixelRatio(2.0)
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen_pm = icons.icon("pen", pen_color, size=16).pixmap(QSize(16, 16))
+    painter.drawPixmap(0, 0, pen_pm)
+    chev_pen = QPen(
+        QColor(chevron_color),
+        1.4,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    painter.setPen(chev_pen)
+    painter.drawLine(QPointF(17.5, 7.2), QPointF(20.0, 9.8))
+    painter.drawLine(QPointF(20.0, 9.8), QPointF(22.5, 7.2))
+    painter.end()
+    return QIcon(pm)
+
+
+def _widget_contains_global(widget: QWidget, global_pos: QPoint) -> bool:
+    if not widget.isVisible():
+        return False
+    return widget.rect().contains(widget.mapFromGlobal(global_pos))
+
+
 class DrawingView(QWidget):
     """Área central para arquivos .taedraw."""
 
@@ -106,14 +139,23 @@ class DrawingView(QWidget):
     aboutToSave = Signal()            # emitido imediatamente antes de gravar no disco
     saveFailed = Signal(str)
 
-    def __init__(self, parent=None, use_opengl: bool = True, autosave_ms: int = AUTOSAVE_DEBOUNCE_MS) -> None:
+    def __init__(
+        self,
+        parent=None,
+        use_opengl: bool = True,
+        autosave_ms: int = AUTOSAVE_DEBOUNCE_MS,
+        settings: QSettings | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("DrawingView")
+        self._settings = settings if settings is not None else QSettings()
         self._path: Path | None = None
         self._palette: Palette | None = None
         self._extra_dirty = False
         self._last_text = ""
         self._needs_fit = False
+        self._app_filter_installed = False
+        self._pen_btn_arrow_clicked = False
 
         self.canvas = DrawingCanvas(self, use_opengl=use_opengl)
         self._undo = QUndoStack(self)
@@ -123,6 +165,7 @@ class DrawingView(QWidget):
         self.canvas.strokeAdded.connect(self._on_stroke_added)
         self.canvas.strokesErased.connect(self._on_strokes_erased)
         self.canvas.zoomChanged.connect(self._update_zoom_label)
+        self.canvas.interactionStarted.connect(self.hide_pen_popover)
         self._undo.indexChanged.connect(self._on_stack_changed)
 
         layout = QVBoxLayout(self)
@@ -131,7 +174,15 @@ class DrawingView(QWidget):
         layout.addWidget(self.canvas, 1)
 
         self._build_toolbar()
+        self._build_pen_popover()
         self._build_shortcuts()
+
+        # Restaura preferências da caneta salvas pelo usuário
+        saved_pen = self._load_pen_settings()
+        self.canvas.set_pen_settings(saved_pen)
+        self.pen_popover.set_pen_settings(saved_pen, emit=False)
+        self.pen_popover.set_color(self.canvas.color)
+
         self._sync_toolbar_state()
 
     # ------------------------------------------------------------------ #
@@ -161,15 +212,21 @@ class DrawingView(QWidget):
         row.setContentsMargins(6, 4, 6, 4)
         row.setSpacing(2)
 
-        # Ferramentas: caneta / borracha de traço
-        self.pen_btn = self._tool_button("Caneta")
+        # Ferramentas: caneta (com indicador de menu flutuante) / borracha de traço
+        self.pen_btn = self._tool_button(
+            "Caneta — clique novamente para ajustar espessura, pressão e estabilização"
+        )
+        self.pen_btn.setIconSize(QSize(24, 16))
+        self.pen_btn.installEventFilter(self)
         self.eraser_btn = self._tool_button("Borracha de traço (apaga o traço inteiro)")
         tool_group = QButtonGroup(self)
         tool_group.setExclusive(True)
-        for btn, tool in ((self.pen_btn, TOOL_PEN), (self.eraser_btn, TOOL_ERASER)):
-            tool_group.addButton(btn)
-            btn.clicked.connect(lambda _=False, t=tool: self.set_tool(t))
-            row.addWidget(btn)
+        tool_group.addButton(self.pen_btn)
+        tool_group.addButton(self.eraser_btn)
+        self.pen_btn.clicked.connect(self._on_pen_button_clicked)
+        self.eraser_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_ERASER))
+        row.addWidget(self.pen_btn)
+        row.addWidget(self.eraser_btn)
         row.addWidget(self._separator())
 
         # Cores
@@ -186,11 +243,11 @@ class DrawingView(QWidget):
 
         # Espessuras: fina, média e marca-texto
         self.width_btns: dict[str, QToolButton] = {}
-        width_group = QButtonGroup(self)
-        width_group.setExclusive(True)
+        self._width_group = QButtonGroup(self)
+        self._width_group.setExclusive(True)
         for key, label in (("thin", "Fina"), ("medium", "Média"), ("highlighter", "Marca-texto (semitransparente)")):
             btn = self._tool_button(f"Espessura: {label}")
-            width_group.addButton(btn)
+            self._width_group.addButton(btn)
             btn.clicked.connect(lambda _=False, k=key: self.set_width_preset(k))
             self.width_btns[key] = btn
             row.addWidget(btn)
@@ -229,6 +286,11 @@ class DrawingView(QWidget):
         self._toolbar.adjustSize()
         self._toolbar.raise_()
 
+    def _build_pen_popover(self) -> None:
+        self.pen_popover = PenSettingsPopover(self)
+        self.pen_popover.hide()
+        self.pen_popover.settingsChanged.connect(self._on_pen_settings_changed)
+
     def _build_shortcuts(self) -> None:
         for keys, slot in (
             ("Ctrl+Z", self.undo),
@@ -244,6 +306,67 @@ class DrawingView(QWidget):
         x = max(8, (self.width() - self._toolbar.width()) // 2)
         self._toolbar.move(x, 12)
         self._toolbar.raise_()
+        if hasattr(self, "pen_popover") and self.pen_popover.isVisible():
+            self._reposition_pen_popover()
+
+    def _reposition_pen_popover(self) -> None:
+        self.pen_popover.adjustSize()
+        anchor = self.pen_btn.mapTo(self, QPoint(0, self.pen_btn.height()))
+        max_x = max(8, self.width() - self.pen_popover.width() - 8)
+        x = max(8, min(anchor.x(), max_x))
+        y = self._toolbar.y() + self._toolbar.height() + 6
+        self.pen_popover.move(x, y)
+        self.pen_popover.raise_()
+
+    def show_pen_popover(self) -> None:
+        self.pen_popover.set_pen_settings(self.canvas.pen_settings, emit=False)
+        self.pen_popover.set_color(self.canvas.color)
+        self._reposition_pen_popover()
+        self.pen_popover.show()
+        self.pen_popover.raise_()
+        app = QApplication.instance()
+        if app is not None and not self._app_filter_installed:
+            app.installEventFilter(self)
+            self._app_filter_installed = True
+
+    def hide_pen_popover(self) -> None:
+        if self.pen_popover.isVisible():
+            self.pen_popover.hide()
+        if self._app_filter_installed:
+            app = QApplication.instance()
+            if app is not None:
+                app.removeEventFilter(self)
+            self._app_filter_installed = False
+
+    def toggle_pen_popover(self) -> None:
+        if self.pen_popover.isVisible():
+            self.hide_pen_popover()
+        else:
+            self.show_pen_popover()
+
+    def eventFilter(self, obj, event) -> bool:
+        etype = event.type()
+        if obj is self.pen_btn and etype == QEvent.Type.MouseButtonPress:
+            self._pen_btn_arrow_clicked = event.position().x() >= (self.pen_btn.width() - 12)
+            return False
+
+        popover = getattr(self, "pen_popover", None)
+        if popover is not None and popover.isVisible():
+            if etype in (QEvent.Type.MouseButtonPress, QEvent.Type.TabletPress):
+                global_pos = event.globalPosition().toPoint()
+                if _widget_contains_global(popover, global_pos):
+                    return False
+                if _widget_contains_global(self.pen_btn, global_pos):
+                    return False
+                self.hide_pen_popover()
+                return False
+            if etype == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self.hide_pen_popover()
+                return True
+            if etype == QEvent.Type.WindowDeactivate:
+                self.hide_pen_popover()
+
+        return super().eventFilter(obj, event)
 
     def _update_zoom_label(self, _scale: float | None = None) -> None:
         self.reset_zoom_btn.setText(f"{self.canvas.zoom_percent()}%")
@@ -260,31 +383,79 @@ class DrawingView(QWidget):
             self._needs_fit = False
             self.canvas.reset_view()
 
+    def hideEvent(self, event) -> None:
+        self.hide_pen_popover()
+        super().hideEvent(event)
+
+    def closeEvent(self, event) -> None:
+        self.hide_pen_popover()
+        super().closeEvent(event)
+
     def _sync_toolbar_state(self) -> None:
         self.pen_btn.setChecked(self.canvas.tool == TOOL_PEN)
         self.eraser_btn.setChecked(self.canvas.tool == TOOL_ERASER)
         for token, btn in self.color_btns.items():
             btn.setChecked(token == self.canvas.color)
         if self.canvas.is_highlighter:
-            key = "highlighter"
-        elif self.canvas.pen_width <= WIDTH_THIN + 1e-6:
+            key: str | None = "highlighter"
+        elif abs(self.canvas.pen_width - WIDTH_THIN) < 0.05:
             key = "thin"
-        else:
+        elif abs(self.canvas.pen_width - WIDTH_MEDIUM) < 0.05:
             key = "medium"
+        else:
+            key = None
+
+        self._width_group.setExclusive(False)
         for k, btn in self.width_btns.items():
             btn.setChecked(k == key)
+        self._width_group.setExclusive(True)
+
+    # ------------------------------------------------------------------ #
+    # Preferências da caneta (JSON em QSettings)                         #
+    # ------------------------------------------------------------------ #
+
+    def _load_pen_settings(self) -> PenSettings:
+        raw = self._settings.value(PEN_SETTINGS_KEY, "", str)
+        return PenSettings.from_json(raw)
+
+    def _save_pen_settings(self, settings: PenSettings) -> None:
+        self._settings.setValue(PEN_SETTINGS_KEY, settings.to_json())
+        self._settings.sync()
+
+    def _on_pen_settings_changed(self, settings: PenSettings) -> None:
+        self.canvas.set_pen(settings.espessura, False)
+        self.canvas.set_pen_settings(settings)
+        self.canvas.set_tool(TOOL_PEN)
+        self._save_pen_settings(settings)
+        self._sync_toolbar_state()
+
+    def _on_pen_button_clicked(self) -> None:
+        was_pen = self.canvas.tool == TOOL_PEN
+        arrow_clicked = self._pen_btn_arrow_clicked
+        self._pen_btn_arrow_clicked = False
+
+        if was_pen:
+            self.toggle_pen_popover()
+            return
+
+        self.set_tool(TOOL_PEN)
+        if arrow_clicked:
+            self.show_pen_popover()
 
     # ------------------------------------------------------------------ #
     # Ferramentas                                                        #
     # ------------------------------------------------------------------ #
 
     def set_tool(self, tool: str) -> None:
+        if tool != TOOL_PEN:
+            self.hide_pen_popover()
         self.canvas.set_tool(tool)
         self._sync_toolbar_state()
 
     def set_color(self, token: str) -> None:
         self.canvas.set_color(token)
         self.canvas.set_tool(TOOL_PEN)
+        self.pen_popover.set_color(token)
         self._sync_toolbar_state()
 
     def set_width_preset(self, key: str) -> None:
@@ -296,6 +467,9 @@ class DrawingView(QWidget):
         width, highlighter = presets[key]
         self.canvas.set_pen(width, highlighter)
         self.canvas.set_tool(TOOL_PEN)
+        if not highlighter:
+            self.pen_popover.set_pen_settings(self.canvas.pen_settings, emit=False)
+            self._save_pen_settings(self.canvas.pen_settings)
         self._sync_toolbar_state()
 
     def cycle_background(self) -> None:
@@ -418,7 +592,7 @@ class DrawingView(QWidget):
         self.canvas.set_theme(p)
         dark = p.name == DARK
         strong = p.text_strong
-        self.pen_btn.setIcon(icons.icon("pen", strong))
+        self.pen_btn.setIcon(_pen_dropdown_icon(strong, p.muted))
         self.eraser_btn.setIcon(icons.icon("eraser", strong))
         self.undo_btn.setIcon(icons.icon("undo", strong))
         self.redo_btn.setIcon(icons.icon("redo", strong))
@@ -429,5 +603,6 @@ class DrawingView(QWidget):
         self.width_btns["thin"].setIcon(_width_icon(strong, 1.4, False))
         self.width_btns["medium"].setIcon(_width_icon(strong, 3.2, False))
         self.width_btns["highlighter"].setIcon(_width_icon(strong, 9.0, True))
+        self.pen_popover.apply_theme(p)
         self._update_bg_tooltip()
         self._reposition_toolbar()

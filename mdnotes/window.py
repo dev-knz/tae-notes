@@ -264,7 +264,7 @@ class MainWindow(QMainWindow):
 
         self.calendar_view = CalendarView(settings=self.settings, task_store=self.task_store)
 
-        self.drawing_view = DrawingView()
+        self.drawing_view = DrawingView(settings=self.settings)
         self.drawing_view.metaChanged.connect(self._on_drawing_meta)
         self.drawing_view.aboutToSave.connect(self._on_drawing_about_to_save)
         self.drawing_view.saveFailed.connect(self._on_drawing_save_failed)
