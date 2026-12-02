@@ -315,7 +315,7 @@ def smooth_stroke_points(
 
     # 1. Suavização Laplaciana preservando extremidades (atenua tremores de alta frequência)
     lap_passes = 1 if s <= 0.35 else (2 if s <= 0.70 else 3)
-    weight = 0.55 * s
+    weight = 0.50 * s
     inv_w = 1.0 - weight
     for _ in range(lap_passes):
         nxt = [pts[0]]
