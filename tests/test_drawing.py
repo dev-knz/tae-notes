@@ -293,7 +293,11 @@ class DrawingViewTests(unittest.TestCase):
         self.assertTrue(v.pen_btn.isChecked())
         v.width_btns["thin"].click()
         self.assertFalse(v.canvas.is_highlighter)
-        self.assertEqual(len(v.color_btns), 4)
+        v.color_btns["red"].click()
+        self.assertEqual(v.canvas.color, "red")
+        v.color_btns["purple"].click()
+        self.assertEqual(v.canvas.color, "purple")
+        self.assertEqual(len(v.color_btns), 6)
         self.assertEqual(len(v.width_btns), 3)
 
     def test_undo_redo_for_added_and_erased_strokes(self) -> None:

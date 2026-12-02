@@ -46,7 +46,7 @@ Aplicativo desktop minimalista em **Python + PySide6** para anotações em Markd
 - **Cadernos de Desenho à Mão Livre (`.taedraw`, `Ctrl+Shift+D`)**:
   - Crie cadernos vetoriais diretamente na barra lateral (**Novo desenho**), integrados à mesma árvore de pastas, busca por nome, fixação e breadcrumb superior.
   - **Canvas vetorial com suporte à mesa digitalizadora (`QGraphicsView` + `QOpenGLWidget`)**: página infinita vertical com fundo adaptável ao tema claro/escuro (liso, pontilhado ou pautado), captura de pressão da caneta (`QTabletEvent`) com prevenção de eventos duplicados no Wayland/Linux e fallback para mouse.
-  - **Barra flutuante minimalista**: caneta (4 cores sóbrias + 3 espessuras incluindo marca-texto semitransparente), borracha de traço inteiro, desfazer/refazer (`Ctrl+Z` / `Ctrl+Y`), pan (`Espaço` ou botão do meio), zoom (`Ctrl + Scroll`) e auto-save em JSON com debounce.
+  - **Barra flutuante minimalista**: caneta (6 cores sóbrias: Preto/Branco adaptável, Azul, Verde, Laranja, Vermelho e Roxo + 3 espessuras incluindo marca-texto semitransparente), borracha de traço inteiro, desfazer/refazer (`Ctrl+Z` / `Ctrl+Y`), botão de resetar visualização (`Ctrl+0`), pan (`Espaço` ou botão do meio), zoom (`Ctrl + Scroll`) e auto-save em JSON com debounce.
 
 ### 3. Auto-save, Monitoramento Externo, Temas e Linux
 - **Auto-save atômico + recarregamento externo**:

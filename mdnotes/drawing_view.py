@@ -38,6 +38,8 @@ COLOR_LABELS = {
     "blue": "Azul",
     "green": "Verde",
     "orange": "Laranja",
+    "red": "Vermelho",
+    "purple": "Roxo",
 }
 BACKGROUND_LABELS = {"plain": "Fundo liso", "dots": "Fundo pontilhado", "lines": "Fundo pautado"}
 

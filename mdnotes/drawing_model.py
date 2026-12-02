@@ -20,6 +20,8 @@ COLOR_TOKENS: dict[str, tuple[str, str]] = {
     "blue": ("#3f6f9f", "#6fa0d1"),
     "green": ("#3f846b", "#63ab8f"),
     "orange": ("#c07a2c", "#d99a4e"),
+    "red": ("#c45544", "#e07a6a"),
+    "purple": ("#7c59a8", "#a887d4"),
 }
 DEFAULT_COLOR = "ink"
 
