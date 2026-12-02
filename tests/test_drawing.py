@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import unittest
@@ -16,8 +17,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
-from mdnotes.drawing_canvas import TOOL_ERASER, TOOL_PEN, DrawingCanvas, StrokeItem
+from mdnotes.drawing_canvas import DRAW_HOLD_DELAY_MS, TOOL_ERASER, TOOL_PEN, DrawingCanvas, StrokeItem
 from mdnotes.drawing_view import PEN_SETTINGS_KEY, DrawingView
+from mdnotes.shape_recognition import EllipseShape, LineShape, PolygonShape, recognize_shape
 from mdnotes.sidebar import PATH_ROLE, Sidebar
 from mdnotes.drawing_model import (
     DrawingFormatError,
@@ -370,6 +372,79 @@ class DrawingCanvasTests(unittest.TestCase):
         # QPainterPath final consolidado no StrokeItem não está vazio
         self.assertFalse(c._items[smooth_stroke.id]._poly.isEmpty())
 
+    def test_draw_and_hold_line_snap_and_interactive_drag(self) -> None:
+        c = self.canvas
+        self.assertEqual(c._hold_timer.interval(), DRAW_HOLD_DELAY_MS)
+        self.assertTrue(c._hold_timer.isSingleShot())
+
+        # Usa intervalo reduzido para testar o QTimer real rapidamente
+        c._hold_timer.setInterval(40)
+        snapped_kinds: list[str] = []
+        c.shapeSnapped.connect(snapped_kinds.append)
+
+        # Desenha uma linha levemente trêmula e mantém a ponta parada
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 120, 200, 0.7))
+        for i in range(1, 16):
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 120 + i * 12, 200 + (2.0 if i % 2 else -2.0), 0.7))
+        # Micro-tremor dentro do limiar (<= 3px) não deve cancelar a espera
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 301.0, 201.0, 0.7))
+        QTest.qWait(90)
+        self.assertTrue(c.is_shape_snapped)
+        self.assertEqual(snapped_kinds, ["line"])
+        self.assertEqual(c.viewport().cursor().shape(), Qt.CursorShape.SizeAllCursor)
+
+        # Continua segurando e arrasta próximo de 45° -> imã angular trava em 45° mantendo início ancorado
+        start_pt = c._current.stroke.points[0]
+        target_vp = QPointF(120 + 140, 200 + 135)  # ~43.9° -> imã puxa para 45° exato
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, target_vp.x(), target_vp.y(), 0.7))
+        dragged_pts = c._current.stroke.points
+        self.assertEqual(len(dragged_pts), 2)
+        self.assertAlmostEqual(dragged_pts[0][0], start_pt[0], places=3)
+        self.assertAlmostEqual(dragged_pts[0][1], start_pt[1], places=3)
+        dx = dragged_pts[1][0] - dragged_pts[0][0]
+        dy = dragged_pts[1][1] - dragged_pts[0][1]
+        self.assertAlmostEqual(math.degrees(math.atan2(dy, dx)), 45.0, delta=0.5)
+
+        # Solta a caneta: consolida a reta e restaura o cursor
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, target_vp.x(), target_vp.y(), 0.0))
+        self.assertFalse(c.is_shape_snapped)
+        self.assertEqual(c.viewport().cursor().shape(), Qt.CursorShape.CrossCursor)
+        self.assertEqual(len(self.added), 1)
+        self.assertEqual(len(self.added[0].points), 2)
+
+    def test_draw_and_hold_closed_shape_and_disable_flag(self) -> None:
+        c = self.canvas
+        c._hold_timer.setInterval(40)
+        snapped: list[str] = []
+        c.shapeSnapped.connect(snapped.append)
+
+        # Desenha um círculo à mão livre e segura
+        cx, cy, r = 340.0, 260.0, 70.0
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, cx + r, cy, 0.7))
+        for i in range(1, 36):
+            a = 2.0 * math.pi * i / 36
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, cx + r * math.cos(a), cy + r * math.sin(a), 0.7))
+        QTest.qWait(90)
+        self.assertEqual(snapped, ["circle"])
+        before_w = c._current.boundingRect().width()
+
+        # Arrasta para fora enquanto segura -> redimensiona o círculo ao redor do centro
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, cx + r * 1.6, cy, 0.7))
+        after_w = c._current.boundingRect().width()
+        self.assertGreater(after_w, before_w * 1.3)
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, cx + r * 1.6, cy, 0.0))
+        self.assertEqual(len(self.added), 1)
+
+        # Com ajuste_formas desativado, segurar não dispara Shape Snap
+        c.set_pen_settings(PenSettings(ajuste_formas=False))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 120, 420, 0.7))
+        for i in range(1, 14):
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 120 + i * 12, 420, 0.7))
+        QTest.qWait(90)
+        self.assertFalse(c.is_shape_snapped)
+        self.assertEqual(len(snapped), 1)
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 288, 420, 0.0))
+
 
 class DrawingViewTests(unittest.TestCase):
     @classmethod
@@ -648,6 +723,143 @@ class DrawingViewTests(unittest.TestCase):
             v2.close()
             v2.deleteLater()
             self._app.processEvents()
+
+    def test_shape_snap_toggle_and_taedraw_persistence(self) -> None:
+        v = self.view
+        pop = v.pen_popover
+        path = storage.create_drawing(self.root, "Formas")
+        v.load_file(path)
+
+        # Toggle no popover desativa/ativa e persiste em QSettings
+        self.assertTrue(pop.shape_snap_toggle.isChecked())
+        pop.shape_snap_toggle.click()
+        self.assertFalse(pop.shape_snap_toggle.isChecked())
+        self.assertFalse(v.canvas.pen_settings.ajuste_formas)
+
+        v_reloaded = DrawingView(use_opengl=False, settings=self.settings)
+        try:
+            self.assertFalse(v_reloaded.canvas.pen_settings.ajuste_formas)
+            self.assertFalse(v_reloaded.pen_popover.shape_snap_toggle.isChecked())
+        finally:
+            v_reloaded.close()
+            v_reloaded.deleteLater()
+            self._app.processEvents()
+
+        # Reativa e desenha um retângulo com Draw-and-Hold -> salva e recarrega do .taedraw
+        pop.shape_snap_toggle.click()
+        self.assertTrue(v.canvas.pen_settings.ajuste_formas)
+        c = v.canvas
+        c._hold_timer.setInterval(40)
+        snapped: list[str] = []
+        c.shapeSnapped.connect(snapped.append)
+
+        corners = [(160, 160), (340, 160), (340, 270), (160, 270)]
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, corners[0][0], corners[0][1], 0.7))
+        for i in range(4):
+            a, b = corners[i], corners[(i + 1) % 4]
+            for s in range(1, 9):
+                t = s / 8.0
+                c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), 0.7))
+        QTest.qWait(90)
+        self.assertEqual(snapped, ["rectangle"])
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, corners[0][0], corners[0][1], 0.0))
+
+        self.assertTrue(v.flush())
+        doc = loads_document(storage.read_note(path))
+        self.assertEqual(len(doc.strokes), 1)
+        self.assertGreaterEqual(len(doc.strokes[0].points), 5)
+
+        # Desfazer e refazer funcionam normalmente com formas convertidas
+        v.undo()
+        self.assertEqual(c.stroke_count, 0)
+        v.redo()
+        self.assertEqual(c.stroke_count, 1)
+
+
+class ShapeRecognitionTests(unittest.TestCase):
+    @staticmethod
+    def _sample_poly(verts: list[tuple[float, float]], steps: int = 12, jitter: float = 1.4) -> list[tuple[float, float, float]]:
+        pts: list[tuple[float, float, float]] = []
+        for i in range(len(verts)):
+            a, b = verts[i], verts[(i + 1) % len(verts)]
+            for s in range(steps):
+                t = s / steps
+                j = jitter * math.sin((i * steps + s) * 1.9)
+                pts.append((a[0] + t * (b[0] - a[0]) + j, a[1] + t * (b[1] - a[1]) - j, 0.7))
+        pts.append((verts[0][0] + 2.5, verts[0][1] - 2.0, 0.7))
+        return pts
+
+    def test_recognize_line_and_angle_snap(self) -> None:
+        pts = [(100.0 + i * 10.0, 200.0 + 2.5 * math.sin(i), 0.8) for i in range(22)]
+        shape = recognize_shape(pts)
+        self.assertIsInstance(shape, LineShape)
+        self.assertEqual(shape.kind, "line")
+
+        # Arraste com imã em múltiplo de 15° (ex.: ~29° -> trava em 30°)
+        ang = math.radians(29.0)
+        cursor = (shape.start[0] + 150.0 * math.cos(ang), shape.start[1] + 150.0 * math.sin(ang))
+        dragged = shape.with_drag(cursor)
+        dx = dragged.end[0] - dragged.start[0]
+        dy = dragged.end[1] - dragged.start[1]
+        self.assertAlmostEqual(math.degrees(math.atan2(dy, dx)), 30.0, delta=0.2)
+
+    def test_recognize_circle_and_ellipse_with_auto_closure(self) -> None:
+        # Círculo com pequena abertura (~10% do perímetro) deve fechar automaticamente
+        open_circle = [
+            (300.0 + 65.0 * math.cos(2.0 * math.pi * i / 50), 250.0 + 63.0 * math.sin(2.0 * math.pi * i / 50), 0.7)
+            for i in range(45)
+        ]
+        c_shape = recognize_shape(open_circle)
+        self.assertIsInstance(c_shape, EllipseShape)
+        self.assertEqual(c_shape.kind, "circle")
+        self.assertAlmostEqual(c_shape.rx, c_shape.ry, places=4)
+
+        ellipse_pts = [
+            (300.0 + 95.0 * math.cos(2.0 * math.pi * i / 48), 250.0 + 42.0 * math.sin(2.0 * math.pi * i / 48), 0.7)
+            for i in range(47)
+        ]
+        e_shape = recognize_shape(ellipse_pts)
+        self.assertIsInstance(e_shape, EllipseShape)
+        self.assertEqual(e_shape.kind, "ellipse")
+        self.assertGreater(max(e_shape.rx, e_shape.ry) / min(e_shape.rx, e_shape.ry), 1.8)
+
+    def test_recognize_triangle_square_and_rotated_rectangle(self) -> None:
+        tri = recognize_shape(self._sample_poly([(200.0, 320.0), (340.0, 320.0), (270.0, 190.0)]))
+        self.assertIsInstance(tri, PolygonShape)
+        self.assertEqual(tri.kind, "triangle")
+        self.assertEqual(len(tri.vertices), 3)
+
+        sq = recognize_shape(self._sample_poly([(100.0, 100.0), (210.0, 100.0), (210.0, 210.0), (100.0, 210.0)]))
+        self.assertIsInstance(sq, PolygonShape)
+        self.assertEqual(sq.kind, "square")
+
+        # Retângulo rotacionado a 30°: vértices devem ser ortogonalizados a 90° exatos
+        ang = math.radians(30.0)
+        rot_verts = [
+            (
+                320.0 + lx * math.cos(ang) - ly * math.sin(ang),
+                260.0 + lx * math.sin(ang) + ly * math.cos(ang),
+            )
+            for lx, ly in [(-80.0, -38.0), (80.0, -38.0), (80.0, 38.0), (-80.0, 38.0)]
+        ]
+        rect = recognize_shape(self._sample_poly(rot_verts))
+        self.assertIsInstance(rect, PolygonShape)
+        self.assertEqual(rect.kind, "rectangle")
+        self.assertEqual(len(rect.vertices), 4)
+        for i in range(4):
+            a, b, c = rect.vertices[i], rect.vertices[(i + 1) % 4], rect.vertices[(i + 2) % 4]
+            dot = (a[0] - b[0]) * (c[0] - b[0]) + (a[1] - b[1]) * (c[1] - b[1])
+            self.assertAlmostEqual(dot, 0.0, delta=1e-3)
+
+    def test_rejects_freehand_scribble_and_figure_eight(self) -> None:
+        wave = [(100.0 + i * 7.0, 200.0 + 38.0 * math.sin(i * 0.7), 0.7) for i in range(36)]
+        self.assertIsNone(recognize_shape(wave))
+
+        fig8 = [
+            (300.0 + 80.0 * math.sin(2.0 * math.pi * i / 60), 260.0 + 50.0 * math.sin(4.0 * math.pi * i / 60), 0.7)
+            for i in range(60)
+        ]
+        self.assertIsNone(recognize_shape(fig8))
 
 
 if __name__ == "__main__":
