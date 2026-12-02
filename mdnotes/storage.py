@@ -12,7 +12,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QFile
 
+from .drawing_model import dumps_document
+
 NOTE_SUFFIX = ".md"
+DRAW_SUFFIX = ".taedraw"
+ITEM_SUFFIXES = (NOTE_SUFFIX, DRAW_SUFFIX)
+DEFAULT_DRAWING_NAME = "Desenho sem título"
 DEFAULT_NOTE_NAME = "Sem título"
 DEFAULT_FOLDER_NAME = "Nova pasta"
 IGNORED_DIRS = {"assets", ".assets", ".git", "__pycache__", "node_modules"}
@@ -51,6 +56,16 @@ def _read_note_casefold_cached(path: Path) -> str:
 def natural_key(path: Path) -> list:
     parts = re.split(r"(\d+)", path.stem.casefold())
     return [int(p) if p.isdigit() else p for p in parts]
+
+
+def is_drawing(path: Path) -> bool:
+    return path.suffix.lower() == DRAW_SUFFIX
+
+
+def _kind_label(path: Path) -> str:
+    if path.is_dir():
+        return "uma pasta"
+    return "um desenho" if is_drawing(path) else "uma nota"
 
 
 def _mtime(path: Path) -> float:
@@ -110,7 +125,7 @@ def list_notes(
         for p in folder.iterdir():
             if p.name.startswith("."):
                 continue
-            if p.is_file() and p.suffix.lower() == NOTE_SUFFIX:
+            if p.is_file() and p.suffix.lower() in ITEM_SUFFIXES:
                 notes.append(p)
             elif recursive and p.is_dir() and not is_ignored_dir(p):
                 notes.extend(list_notes(p, recursive=True, sort_by=sort_by))
@@ -134,6 +149,8 @@ def search_notes(folder: Path, query: str) -> set[Path]:
         if q in rel:
             matches.add(note)
             continue
+        if is_drawing(note):
+            continue  # desenhos são buscados apenas pelo nome
         try:
             if q in _read_note_casefold_cached(note):
                 matches.add(note)
@@ -183,8 +200,11 @@ def write_note(path: Path, text: str) -> bool:
 def validate_name(name: str, is_dir: bool = False) -> str:
     """Normaliza o nome digitado pelo usuário."""
     name = name.strip()
-    if not is_dir and name.lower().endswith(NOTE_SUFFIX):
-        name = name[: -len(NOTE_SUFFIX)].rstrip()
+    if not is_dir:
+        for suffix in ITEM_SUFFIXES:
+            if name.lower().endswith(suffix):
+                name = name[: -len(suffix)].rstrip()
+                break
     if not name:
         raise NoteError("O nome não pode ficar vazio.")
     if name in {".", ".."} or name.startswith("."):
@@ -215,6 +235,14 @@ def create_note(folder: Path, name: str | None = None) -> Path:
     return path
 
 
+def create_drawing(folder: Path, name: str | None = None) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    base = validate_name(name) if name else DEFAULT_DRAWING_NAME
+    path = unique_path(folder, base, DRAW_SUFFIX)
+    path.write_text(dumps_document([]), encoding="utf-8")
+    return path
+
+
 def create_subfolder(parent: Path, name: str | None = None) -> Path:
     base = validate_name(name, is_dir=True) if name else DEFAULT_FOLDER_NAME
     path = unique_path(parent, base, suffix="")
@@ -225,12 +253,13 @@ def create_subfolder(parent: Path, name: str | None = None) -> Path:
 def rename_note(path: Path, new_name: str) -> Path:
     is_dir = path.is_dir()
     name = validate_name(new_name, is_dir=is_dir)
-    target = path.with_name(name if is_dir else f"{name}{NOTE_SUFFIX}")
+    suffix = path.suffix if path.suffix.lower() in ITEM_SUFFIXES else NOTE_SUFFIX
+    target = path.with_name(name if is_dir else f"{name}{suffix}")
     if target == path:
         return path
     same_file = target.exists() and path.exists() and os.path.samefile(target, path)
     if target.exists() and not same_file:
-        kind = "uma pasta" if is_dir else "uma nota"
+        kind = _kind_label(path)
         raise NoteError(f'Já existe {kind} chamada "{name}".')
     _SEARCH_CACHE.pop(path, None)
     os.replace(path, target)
@@ -255,7 +284,7 @@ def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
     # Verifica quais assets ainda são usados por outras notas em old_dir
     still_used: set[str] = set()
     for sibling in list_notes(old_dir, recursive=False):
-        if sibling == note_path:
+        if sibling == note_path or sibling.suffix.lower() != NOTE_SUFFIX:
             continue
         try:
             still_used.update(_ASSET_REF_RE.findall(read_note(sibling)))
@@ -298,7 +327,7 @@ def move_item(path: Path, target_dir: Path) -> Path:
 
     target = target_dir / path.name
     if target.exists():
-        kind = "uma pasta" if is_dir else "uma nota"
+        kind = _kind_label(path)
         label = path.name if is_dir else path.stem
         raise NoteError(f'Já existe {kind} chamada "{label}" na pasta de destino.')
 
@@ -352,6 +381,8 @@ def clean_orphan_assets(root_folder: Path) -> list[Path]:
 
     referenced_names: set[str] = set()
     for note in list_notes(root_folder, recursive=True):
+        if note.suffix.lower() != NOTE_SUFFIX:
+            continue
         try:
             content = read_note(note)
         except OSError:
