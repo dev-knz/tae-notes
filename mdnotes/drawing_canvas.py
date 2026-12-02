@@ -60,7 +60,7 @@ TOOL_SELECT = "select"
 
 MIN_SCALE = 0.25
 MAX_SCALE = 6.0
-MIN_POINT_DISTANCE = 0.35        # em unidades de cena: descarta pontos redundantes
+MIN_POINT_DISTANCE = 0.85        # em unidades de cena: descarta pontos redundantes (escalado no zoom)
 ERASER_RADIUS_PX = 7.0           # raio da borracha em pixels de tela
 SCRIBBLE_ERASE_MARGIN_PX = 4.0   # margem justa da área de apagamento do rabisco
 TABLET_MOUSE_GUARD_S = 0.15      # ignora mouse "fantasma" logo após eventos de caneta
@@ -77,6 +77,9 @@ Z_PEN = 10.0                     # traços de caneta sempre acima do marca-texto
 MIN_IMAGE_SIZE = 32.0            # dimensão mínima (em unidades de cena) ao redimensionar imagem
 HANDLE_SIZE_PX = 9.0             # tamanho visual das alças de redimensionamento em pixels de tela
 _EPS = 0.01  # QRectF nulo (largura/altura 0) é ignorado por united(); usa-se tamanho mínimo
+_LIVE_BOUNDS_CHUNK = 48.0        # folga temporária durante o traço para evitar rebuild de BSP a cada ponto
+_STROKE_CACHE_MAX_AREA = 400_000.0  # área máxima em px² de cena para ativar DeviceCoordinateCache
+_WIDTH_QUANT_STEPS = 4.0         # quantização de largura em 0,25 px para agrupar segmentos em poucos QPainterPaths
 
 
 class StrokeItem(QGraphicsPathItem):
@@ -86,8 +89,17 @@ class StrokeItem(QGraphicsPathItem):
         super().__init__()
         self.stroke = stroke
         self._dark = dark
+        self._qcolor = QColor(resolve_color(stroke.color, dark))
+        self._hl_pen = self._make_highlighter_pen()
         self._poly = QPainterPath()
+        self._width_buckets: dict[int, tuple[QPen, QPainterPath]] = {}
+        self._last_bucket_key: int | None = None
+        self._min_x = 0.0
+        self._max_x = 0.0
+        self._min_y = 0.0
+        self._max_y = 0.0
         self._bounds = QRectF()
+        self._bounds_padded = False
         self._shape_cache: QPainterPath | None = None
         self._snap_pulse_alpha = 0.0
         self._snap_pulse_color = "#9aa7b4"
@@ -96,37 +108,116 @@ class StrokeItem(QGraphicsPathItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption, True)
         self._rebuild_path()
 
+    def _make_highlighter_pen(self) -> QPen:
+        color = QColor(self._qcolor)
+        color.setAlphaF(HIGHLIGHTER_ALPHA)
+        return QPen(
+            color,
+            self.stroke.width,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.FlatCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+
+    def _make_pen_for_width(self, width: float) -> QPen:
+        return QPen(
+            self._qcolor,
+            width,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+
+    def _bucket_for_width(self, width: float) -> tuple[int, QPainterPath]:
+        key = max(1, int(round(width * _WIDTH_QUANT_STEPS)))
+        entry = self._width_buckets.get(key)
+        if entry is None:
+            path = QPainterPath()
+            self._width_buckets[key] = (self._make_pen_for_width(key / _WIDTH_QUANT_STEPS), path)
+            return key, path
+        return key, entry[1]
+
     # -- geometria ------------------------------------------------------ #
 
-    def _extend_geometry(self, x: float, y: float, first: bool) -> None:
-        if first:
-            self._poly.moveTo(x, y)
-            self._bounds = QRectF(x - _EPS, y - _EPS, 2 * _EPS, 2 * _EPS)
-        else:
-            self._poly.lineTo(x, y)
-            self._bounds = self._bounds.united(QRectF(x - _EPS, y - _EPS, 2 * _EPS, 2 * _EPS))
-        self._shape_cache = None
+    def _tight_bounds(self) -> QRectF:
+        return QRectF(
+            self._min_x - _EPS,
+            self._min_y - _EPS,
+            max(self._max_x - self._min_x, 0.0) + 2 * _EPS,
+            max(self._max_y - self._min_y, 0.0) + 2 * _EPS,
+        )
+
+    def _rebuild_width_buckets(self) -> None:
+        self._width_buckets.clear()
+        self._last_bucket_key = None
+        pts = self.stroke.points
+        if self.stroke.highlighter or len(pts) < 2:
+            return
+
+        # Caminho único quando todas as pressões caem no mesmo balde (ex.: monoline ou formas ajustadas)
+        first_key = max(1, int(round(self.segment_width(0.5 * (pts[0][2] + pts[1][2])) * _WIDTH_QUANT_STEPS)))
+        uniform = True
+        for i in range(1, len(pts) - 1):
+            k = max(1, int(round(self.segment_width(0.5 * (pts[i][2] + pts[i + 1][2])) * _WIDTH_QUANT_STEPS)))
+            if k != first_key:
+                uniform = False
+                break
+        if uniform:
+            self._width_buckets[first_key] = (self._make_pen_for_width(first_key / _WIDTH_QUANT_STEPS), self._poly)
+            self._last_bucket_key = first_key
+            return
+
+        if len(pts) == 2:
+            w = self.segment_width(0.5 * (pts[0][2] + pts[1][2]))
+            key, path = self._bucket_for_width(w)
+            path.moveTo(pts[0][0], pts[0][1])
+            path.lineTo(pts[1][0], pts[1][1])
+            self._last_bucket_key = key
+            return
+
+        # Curvas quadráticas suaves distribuídas em poucos baldes de largura (tipicamente 4..10 drawPath)
+        prev_x, prev_y = pts[0][0], pts[0][1]
+        last_key: int | None = None
+        n = len(pts)
+        for i in range(1, n - 1):
+            cx, cy, cp = pts[i]
+            nx, ny, np_ = pts[i + 1]
+            mx, my = 0.5 * (cx + nx), 0.5 * (cy + ny)
+            w = self.segment_width(0.5 * (pts[i - 1][2] + cp))
+            key, path = self._bucket_for_width(w)
+            if key != last_key:
+                path.moveTo(prev_x, prev_y)
+            path.quadTo(cx, cy, mx, my)
+            prev_x, prev_y = mx, my
+            last_key = key
+
+        lx, ly, lp = pts[-1]
+        w_last = self.segment_width(0.5 * (pts[-2][2] + lp))
+        key, path = self._bucket_for_width(w_last)
+        if key != last_key:
+            path.moveTo(prev_x, prev_y)
+        path.lineTo(lx, ly)
+        self._last_bucket_key = key
 
     def _rebuild_path(self) -> None:
-        """Reconstrói o QPainterPath (com curvas quadráticas suaves) e o retângulo delimitador."""
+        """Reconstrói o QPainterPath (com curvas quadráticas suaves), os baldes de largura e o bounding rect."""
         pts = self.stroke.points
         path = QPainterPath()
         if not pts:
             self._poly = path
+            self._width_buckets.clear()
+            self._last_bucket_key = None
             self._bounds = QRectF()
+            self._bounds_padded = False
             self._shape_cache = None
             return
 
         xs = [p[0] for p in pts]
         ys = [p[1] for p in pts]
-        min_x, max_x = min(xs), max(xs)
-        min_y, max_y = min(ys), max(ys)
-        self._bounds = QRectF(
-            min_x - _EPS,
-            min_y - _EPS,
-            max(max_x - min_x, 0.0) + 2 * _EPS,
-            max(max_y - min_y, 0.0) + 2 * _EPS,
-        )
+        self._min_x, self._max_x = min(xs), max(xs)
+        self._min_y, self._max_y = min(ys), max(ys)
+        self._bounds = self._tight_bounds()
+        self._bounds_padded = False
 
         path.moveTo(pts[0][0], pts[0][1])
         if len(pts) == 2:
@@ -140,18 +231,34 @@ class StrokeItem(QGraphicsPathItem):
 
         self._poly = path
         self._shape_cache = None
+        self._rebuild_width_buckets()
 
     def rebuild_from_points(self, points: list[tuple[float, float, float]]) -> None:
         """Substitui os pontos do traço (ex.: após suavização Chaikin ou Shape Snap) e consolida o QPainterPath."""
+        self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         self.prepareGeometryChange()
         self.stroke.points = list(points)
         self._rebuild_path()
         self.update()
 
+    def finalize(self) -> None:
+        """Ajusta o retângulo delimitador final e ativa cache em pixmap para traços concluídos."""
+        if self._bounds_padded and self.stroke.points:
+            self.prepareGeometryChange()
+            self._bounds = self._tight_bounds()
+            self._bounds_padded = False
+        br = self.boundingRect()
+        if not br.isEmpty() and (br.width() * br.height()) <= _STROKE_CACHE_MAX_AREA:
+            self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
+        else:
+            self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+
     def set_snap_pulse(self, alpha: float, color_hex: str | None = None) -> None:
         clamped = max(0.0, min(1.0, float(alpha)))
         was_active = self._snap_pulse_alpha > 0.0
         now_active = clamped > 0.0
+        if now_active:
+            self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         if was_active != now_active:
             self.prepareGeometryChange()
         self._snap_pulse_alpha = clamped
@@ -166,20 +273,70 @@ class StrokeItem(QGraphicsPathItem):
     def add_point(self, x: float, y: float, pressure: float) -> None:
         pts = self.stroke.points
         last = pts[-1] if pts else None
-        self.prepareGeometryChange()
         pts.append((x, y, pressure))
-        self._extend_geometry(x, y, first=last is None)
-        pad = self._pad()
+        self._shape_cache = None
+
         if last is None:
-            dirty = QRectF(x - pad, y - pad, 2 * pad, 2 * pad)
-        else:
-            dirty = QRectF(QPointF(last[0], last[1]), QPointF(x, y)).normalized()
-            dirty.adjust(-pad, -pad, pad, pad)
+            self._min_x = self._max_x = x
+            self._min_y = self._max_y = y
+            self.prepareGeometryChange()
+            self._bounds = QRectF(
+                x - _LIVE_BOUNDS_CHUNK,
+                y - _LIVE_BOUNDS_CHUNK,
+                2.0 * _LIVE_BOUNDS_CHUNK,
+                2.0 * _LIVE_BOUNDS_CHUNK,
+            )
+            self._bounds_padded = True
+            self._poly.moveTo(x, y)
+            pad = self._pad()
+            self.update(QRectF(x - pad, y - pad, 2 * pad, 2 * pad))
+            return
+
+        if x < self._min_x:
+            self._min_x = x
+        elif x > self._max_x:
+            self._max_x = x
+        if y < self._min_y:
+            self._min_y = y
+        elif y > self._max_y:
+            self._max_y = y
+
+        if (
+            x < self._bounds.left()
+            or x > self._bounds.right()
+            or y < self._bounds.top()
+            or y > self._bounds.bottom()
+        ):
+            self.prepareGeometryChange()
+            self._bounds = QRectF(
+                self._min_x - _LIVE_BOUNDS_CHUNK,
+                self._min_y - _LIVE_BOUNDS_CHUNK,
+                (self._max_x - self._min_x) + 2.0 * _LIVE_BOUNDS_CHUNK,
+                (self._max_y - self._min_y) + 2.0 * _LIVE_BOUNDS_CHUNK,
+            )
+            self._bounds_padded = True
+
+        self._poly.lineTo(x, y)
+        if not self.stroke.highlighter:
+            w = self.segment_width(0.5 * (last[2] + pressure))
+            key, bucket_path = self._bucket_for_width(w)
+            if key != self._last_bucket_key:
+                bucket_path.moveTo(last[0], last[1])
+                self._last_bucket_key = key
+            bucket_path.lineTo(x, y)
+
+        pad = self._pad()
+        dirty = QRectF(QPointF(last[0], last[1]), QPointF(x, y)).normalized()
+        dirty.adjust(-pad, -pad, pad, pad)
         self.update(dirty)
 
     def set_dark(self, dark: bool) -> None:
         if dark != self._dark:
             self._dark = dark
+            self._qcolor = QColor(resolve_color(self.stroke.color, dark))
+            self._hl_pen = self._make_highlighter_pen()
+            for pen, _path in self._width_buckets.values():
+                pen.setColor(self._qcolor)
             self.update()
 
     def boundingRect(self) -> QRectF:
@@ -214,7 +371,6 @@ class StrokeItem(QGraphicsPathItem):
         if not pts:
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        color = QColor(resolve_color(self.stroke.color, self._dark))
 
         if self._snap_pulse_alpha > 0.01 and len(pts) >= 2:
             halo = QColor(self._snap_pulse_color)
@@ -232,33 +388,27 @@ class StrokeItem(QGraphicsPathItem):
             painter.drawPath(self._poly)
 
         if self.stroke.highlighter:
-            color.setAlphaF(HIGHLIGHTER_ALPHA)
-            cap = Qt.PenCapStyle.RoundCap if len(pts) == 1 else Qt.PenCapStyle.FlatCap
-            painter.setPen(QPen(color, self.stroke.width, Qt.PenStyle.SolidLine, cap, Qt.PenJoinStyle.RoundJoin))
             if len(pts) == 1:
+                pen = QPen(self._hl_pen)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.setPen(pen)
                 painter.drawPoint(QPointF(pts[0][0], pts[0][1]))
             else:
+                painter.setPen(self._hl_pen)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawPath(self._poly)
             return
 
-        pen = QPen(color)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         if len(pts) == 1:
-            pen.setWidthF(self.segment_width(pts[0][2]))
+            pen = self._make_pen_for_width(self.segment_width(pts[0][2]))
             painter.setPen(pen)
             painter.drawPoint(QPointF(pts[0][0], pts[0][1]))
             return
 
-        pad = self._pad()
-        er = option.exposedRect.adjusted(-pad, -pad, pad, pad)
-        left, right, top, bottom = er.left(), er.right(), er.top(), er.bottom()
-        for (x0, y0, p0), (x1, y1, p1) in zip(pts, pts[1:]):
-            if max(x0, x1) < left or min(x0, x1) > right or max(y0, y1) < top or min(y0, y1) > bottom:
-                continue
-            pen.setWidthF(self.segment_width((p0 + p1) / 2.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for pen, path in self._width_buckets.values():
             painter.setPen(pen)
-            painter.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+            painter.drawPath(path)
 
 
 class CanvasImageItem(QGraphicsItem):
@@ -369,7 +519,7 @@ class DrawingCanvas(QGraphicsView):
     interactionStarted = Signal()                  # emitido ao iniciar desenho/apagamento/pan no canvas
     shapeSnapped = Signal(str)                     # emitido ao converter traço em forma geométrica (Draw-and-Hold)
 
-    def __init__(self, parent=None, use_opengl: bool = True) -> None:
+    def __init__(self, parent=None, use_opengl: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("DrawCanvas")
         self._scene = QGraphicsScene(self)
@@ -384,10 +534,15 @@ class DrawingCanvas(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setAcceptDrops(True)
+        self.setOptimizationFlag(QGraphicsView.OptimizationFlag.DontAdjustForAntialiasing, True)
 
         self.uses_opengl = False
         if use_opengl:
             self._install_opengl_viewport()
+        else:
+            # Raster com repintura parcial e cache de fundo evita redesenhar a cena inteira a cada evento da caneta
+            self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate)
+            self.setCacheMode(QGraphicsView.CacheMode.CacheBackground)
 
         # Ferramenta e estilo atuais
         self._tool = TOOL_PEN
@@ -550,6 +705,7 @@ class DrawingCanvas(QGraphicsView):
     def set_background(self, background: str) -> None:
         if background in BACKGROUNDS and background != self._background:
             self._background = background
+            self.resetCachedContent()
             self.viewport().update()
 
     def set_theme(self, p: Palette) -> None:
@@ -565,11 +721,13 @@ class DrawingCanvas(QGraphicsView):
             item.set_dark(dark)
         for img_item in self._image_items.values():
             img_item.set_theme_colors(p.accent, self._grid, p.input_bg, p.muted)
+        self.resetCachedContent()
         self.viewport().update()
 
     def add_stroke(self, stroke: Stroke) -> StrokeItem:
         """Insere um traço já pronto na cena (carregamento, desfazer/refazer). Não emite sinais."""
         item = StrokeItem(stroke, self._dark)
+        item.finalize()
         self._scene.addItem(item)
         self._items[stroke.id] = item
         if stroke.points:
@@ -735,11 +893,14 @@ class DrawingCanvas(QGraphicsView):
     def _stop_snap_pulse(self) -> None:
         self._pulse_timer.stop()
         if self._pulse_item is not None:
+            item = self._pulse_item
+            self._pulse_item = None
             try:
-                self._pulse_item.set_snap_pulse(0.0)
+                item.set_snap_pulse(0.0)
+                if item is not self._current and item.stroke.id in self._items:
+                    item.finalize()
             except RuntimeError:
                 pass
-            self._pulse_item = None
 
     def _tick_snap_pulse(self) -> None:
         item = self._pulse_item
@@ -897,7 +1058,8 @@ class DrawingCanvas(QGraphicsView):
         self._ema_pos = (x, y)
 
         lx, ly, _ = item.stroke.points[-1]
-        if (x - lx) ** 2 + (y - ly) ** 2 < MIN_POINT_DISTANCE ** 2:
+        min_dist = min(MIN_POINT_DISTANCE, MIN_POINT_DISTANCE / max(self.scale_factor, 1.0))
+        if (x - lx) ** 2 + (y - ly) ** 2 < min_dist * min_dist:
             return
         item.add_point(x, y, self._effective_pressure(pressure))
 
@@ -931,6 +1093,8 @@ class DrawingCanvas(QGraphicsView):
                 item.rebuild_from_points(smoothed)
             else:
                 item.rebuild_from_points(item.stroke.points)
+        if self._pulse_item is not item:
+            item.finalize()
         self._items[item.stroke.id] = item
         self._content_bottom = max(self._content_bottom, item.boundingRect().bottom())
         self._update_scene_rect()

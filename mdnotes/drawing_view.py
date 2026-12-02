@@ -223,7 +223,7 @@ class DrawingView(QWidget):
     def __init__(
         self,
         parent=None,
-        use_opengl: bool = True,
+        use_opengl: bool = False,
         autosave_ms: int = AUTOSAVE_DEBOUNCE_MS,
         settings: QSettings | None = None,
     ) -> None:

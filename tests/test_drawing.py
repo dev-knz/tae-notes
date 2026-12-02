@@ -629,6 +629,50 @@ class DrawingCanvasTests(unittest.TestCase):
         self.assertEqual(len(self.erased), 1)
         self.assertEqual(len(self.erased[0]), 2)
 
+    def test_stroke_rendering_batching_cache_and_viewport_mode(self) -> None:
+        from PySide6.QtWidgets import QGraphicsItem, QGraphicsView
+
+        # Padrão usa Raster + repintura parcial + cache de fundo (sem stall de FullViewportUpdate)
+        default_canvas = DrawingCanvas()
+        try:
+            self.assertFalse(default_canvas.uses_opengl)
+            self.assertEqual(default_canvas.viewportUpdateMode(), QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate)
+            self.assertEqual(default_canvas.cacheMode(), QGraphicsView.CacheMode.CacheBackground)
+        finally:
+            default_canvas.close()
+            default_canvas.deleteLater()
+            self._app.processEvents()
+
+        c = self.canvas
+        # Traço monoline (sensibilidade 0%) consolida em 1 único balde de QPainterPath
+        c.set_pen_settings(PenSettings(espessura=3.4, sensibilidade_pressao=0, curva_gamma=0, suavizacao=0))
+        self._draw_with_pen(100, 120, n=24)
+        mono_item = c._items[self.added[-1].id]
+        self.assertEqual(len(mono_item._width_buckets), 1)
+        self.assertEqual(mono_item.cacheMode(), QGraphicsItem.CacheMode.DeviceCoordinateCache)
+
+        # Traço com pressão variável agrupa 40 segmentos em poucos baldes quantizados e renderiza sem erro
+        c.set_pen_settings(PenSettings(espessura=4.0, sensibilidade_pressao=100, curva_gamma=0, suavizacao=0))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 80, 220, 0.15))
+        for i in range(1, 41):
+            p = 0.15 + 0.85 * (i / 40.0)
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 80 + i * 8, 220 + 12 * math.sin(i * 0.3), p))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 400, 220, 0.0))
+
+        var_item = c._items[self.added[-1].id]
+        self.assertGreater(len(var_item._width_buckets), 1)
+        self.assertLessEqual(len(var_item._width_buckets), 16)
+        self.assertEqual(var_item.cacheMode(), QGraphicsItem.CacheMode.DeviceCoordinateCache)
+        self.assertFalse(c.grab().isNull())
+
+        # Trocar tema atualiza cor das canetas em cache nos baldes
+        light_hex = var_item._qcolor.name()
+        c.set_theme(theme.palette(theme.DARK))
+        dark_hex = var_item._qcolor.name()
+        self.assertNotEqual(light_hex, dark_hex)
+        for pen, _path in var_item._width_buckets.values():
+            self.assertEqual(pen.color().name(), dark_hex)
+
 
 class DrawingViewTests(unittest.TestCase):
     @classmethod
