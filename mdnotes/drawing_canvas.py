@@ -64,6 +64,8 @@ PATTERN_SPACING = 32.0
 SCENE_MARGIN_X = 80.0
 SCENE_MIN_HEIGHT = 2400.0
 SCENE_EXTRA_BELOW = 1600.0
+Z_HIGHLIGHTER = 1.0              # marca-texto sempre abaixo da tinta normal
+Z_PEN = 10.0                     # traços de caneta sempre acima do marca-texto
 _EPS = 0.01  # QRectF nulo (largura/altura 0) é ignorado por united(); usa-se tamanho mínimo
 
 
@@ -79,6 +81,7 @@ class StrokeItem(QGraphicsPathItem):
         self._shape_cache: QPainterPath | None = None
         self._snap_pulse_alpha = 0.0
         self._snap_pulse_color = "#9aa7b4"
+        self.setZValue(Z_HIGHLIGHTER if stroke.highlighter else Z_PEN)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption, True)
         self._rebuild_path()
