@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QSplitter,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -355,10 +356,15 @@ class RightSidebar(QFrame):
             else TaskStore(settings=self._settings)
         )
         self._task_store.subscribe(self._on_store_tasks_changed)
+        self._saved_calc_height: int = max(
+            0, int(self._settings.value("rightSidebarCalcHeight", 0))
+        )
+        self._splitter_initialized: bool = False
 
         self._build_ui()
         self._update_pomodoro_ui()
         self._rebuild_tasks_ui()
+        self._apply_initial_splitter_sizes()
 
     # ------------------------------------------------------------------ #
     # Construção da interface                                            #
@@ -556,12 +562,30 @@ class RightSidebar(QFrame):
         self.empty_tasks_label.setObjectName("EmptyListLabel")
         self.empty_tasks_label.hide()
 
-        # ---- Divisor 2 ----
-        calc_divider = QFrame()
-        calc_divider.setObjectName("SidebarDivider")
+        self.tasks_section = QWidget(self)
+        self.tasks_section.setMinimumHeight(96)
+        tasks_section_layout = QVBoxLayout(self.tasks_section)
+        tasks_section_layout.setContentsMargins(0, 0, 0, 0)
+        tasks_section_layout.setSpacing(0)
+        tasks_section_layout.addLayout(tasks_header)
+        tasks_section_layout.addLayout(input_row)
+        tasks_section_layout.addWidget(self.empty_tasks_label)
+        tasks_section_layout.addWidget(self.task_list, 1)
 
         # ---- Seção 3: Mini Calculadora de Estudos ----
         self.calculator = StudyCalculatorWidget(settings=self._settings, parent=self)
+
+        # ---- Divisor vertical redimensionável entre Tarefas e Calculadora ----
+        self.sections_splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self.sections_splitter.setObjectName("RightSidebarSplitter")
+        self.sections_splitter.setHandleWidth(5)
+        self.sections_splitter.setChildrenCollapsible(False)
+        self.sections_splitter.addWidget(self.tasks_section)
+        self.sections_splitter.addWidget(self.calculator)
+        self.sections_splitter.setStretchFactor(0, 1)
+        self.sections_splitter.setStretchFactor(1, 0)
+        self.sections_splitter.splitterMoved.connect(self._on_sections_splitter_moved)
+        self.calculator.collapsedChanged.connect(self._on_calculator_collapsed_changed)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -569,12 +593,62 @@ class RightSidebar(QFrame):
         layout.addLayout(pomo_header)
         layout.addLayout(card_wrap)
         layout.addWidget(divider)
-        layout.addLayout(tasks_header)
-        layout.addLayout(input_row)
-        layout.addWidget(self.empty_tasks_label)
-        layout.addWidget(self.task_list, 1)
-        layout.addWidget(calc_divider)
-        layout.addWidget(self.calculator)
+        layout.addWidget(self.sections_splitter, 1)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._splitter_initialized:
+            self._splitter_initialized = True
+            self._apply_initial_splitter_sizes()
+
+    def _apply_initial_splitter_sizes(self) -> None:
+        total = self.sections_splitter.height()
+        if total <= 0:
+            total = max(360, self.height() - 280)
+        if self.calculator.is_collapsed:
+            calc_h = self.calculator.maximumHeight()
+        else:
+            min_calc_h = max(1, self.calculator.sizeHint().height())
+            calc_h = (
+                max(min_calc_h, self._saved_calc_height)
+                if self._saved_calc_height > 0
+                else min_calc_h
+            )
+            max_calc_h = max(min_calc_h, total - self.tasks_section.minimumHeight())
+            calc_h = min(calc_h, max_calc_h)
+        tasks_h = max(self.tasks_section.minimumHeight(), total - calc_h)
+        self.sections_splitter.setSizes([tasks_h, calc_h])
+
+    def _on_sections_splitter_moved(self, _pos: int, _index: int) -> None:
+        if self.calculator.is_collapsed:
+            return
+        sizes = self.sections_splitter.sizes()
+        if len(sizes) >= 2 and sizes[1] > 0:
+            self._saved_calc_height = sizes[1]
+            self._settings.setValue("rightSidebarCalcHeight", self._saved_calc_height)
+
+    def _on_calculator_collapsed_changed(self, collapsed: bool) -> None:
+        sizes = self.sections_splitter.sizes()
+        total = sum(sizes) if sum(sizes) > 0 else self.sections_splitter.height()
+        if total <= 0:
+            total = max(360, self.height() - 280)
+        if collapsed:
+            if len(sizes) >= 2 and sizes[1] > self.calculator.maximumHeight() + 10:
+                self._saved_calc_height = sizes[1]
+                self._settings.setValue("rightSidebarCalcHeight", self._saved_calc_height)
+            calc_h = self.calculator.maximumHeight()
+            self.sections_splitter.setSizes([max(1, total - calc_h), calc_h])
+        else:
+            min_calc_h = max(1, self.calculator.sizeHint().height())
+            target_h = (
+                max(min_calc_h, self._saved_calc_height)
+                if self._saved_calc_height > 0
+                else min_calc_h
+            )
+            max_calc_h = max(min_calc_h, total - self.tasks_section.minimumHeight())
+            target_h = min(target_h, max_calc_h)
+            tasks_h = max(self.tasks_section.minimumHeight(), total - target_h)
+            self.sections_splitter.setSizes([tasks_h, target_h])
 
     # ------------------------------------------------------------------ #
     # Lógica do Timer Pomodoro                                           #

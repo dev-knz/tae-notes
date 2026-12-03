@@ -10,7 +10,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QDate, QSettings
+from PySide6.QtCore import QDate, QSettings, Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
 from mdnotes import storage, theme
@@ -335,7 +335,7 @@ class AppAndUiTests(unittest.TestCase):
         self.assertEqual(calc.display.text(), "3.5")
         self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
 
-        # Mais contas para verificar limite de 3 itens no mini histórico
+        # Mais contas para verificar histórico rolável (acima de 3 itens)
         calc.display.setText("0xFF + 10")
         calc.evaluate()
         self.assertEqual(calc.display.text(), "265")
@@ -345,18 +345,23 @@ class AppAndUiTests(unittest.TestCase):
         self.assertEqual(calc.display.text(), "20")
 
         history = calc.history()
-        self.assertEqual(len(history), 3)
+        self.assertEqual(len(history), 4)
         self.assertEqual(
             history,
-            [("7 / 2", "3.5"), ("0xFF + 10", "265"), ("0b1010 * 2", "20")],
+            [
+                ("(1024 * 8) / 2", "4096"),
+                ("7 / 2", "3.5"),
+                ("0xFF + 10", "265"),
+                ("0b1010 * 2", "20"),
+            ],
         )
         self.assertTrue(calc.history_container.isVisibleTo(calc))
 
         # Clicar em item do histórico após avaliação substitui ou reinsere no meio da expressão
-        calc.history_buttons[1].click()  # 265
+        calc.history_buttons[2].click()  # 265
         self.assertEqual(calc.display.text(), "265")
         calc.keypad_buttons["+"].click()
-        calc.history_buttons[2].click()  # 20
+        calc.history_buttons[3].click()  # 20
         calc.keypad_buttons["="].click()
         self.assertEqual(calc.display.text(), "285")
 
@@ -380,22 +385,52 @@ class AppAndUiTests(unittest.TestCase):
         self.assertEqual(calc.display.text(), "15")
         self.assertEqual(calc.current_bin, "0b1111")
 
-        # Números binários longos não devem expandir a largura mínima da calculadora
+        # Números de 16 e 32 bits devem aparecer inteiros nas badges BIN/HEX sem corte com '...'
+        app = QApplication.instance()
+        app.setStyleSheet(theme.stylesheet(theme.palette(theme.LIGHT)))
+        panel.resize(270, 900)
+        panel.show()
+        app.processEvents()
+        for expr, expected_bin, expected_hex in (
+            ("0xFFFF", "BIN 0b1111111111111111", "HEX 0xFFFF"),
+            ("0xFFFFFFFF", "BIN 0b11111111111111111111111111111111", "HEX 0xFFFFFFFF"),
+        ):
+            calc.display.setText(expr)
+            calc.evaluate()
+            app.processEvents()
+            self.assertEqual(calc.bin_btn.text(), expected_bin)
+            self.assertEqual(calc.hex_btn.text(), expected_hex)
+            self.assertNotIn("…", calc.bin_btn.text())
+            self.assertNotIn("...", calc.bin_btn.text())
+
+        # Números binários muito longos (64+ bits) não devem expandir a largura mínima da calculadora
         width_before = calc.minimumSizeHint().width()
         calc.display.setText("2^64")
         calc.evaluate()
         self.assertLessEqual(calc.minimumSizeHint().width(), 220)
         self.assertEqual(calc.minimumSizeHint().width(), width_before)
 
+        # QSplitter vertical entre Tarefas e Calculadora expande a área de histórico
+        self.assertEqual(panel.sections_splitter.orientation(), Qt.Orientation.Vertical)
+        self.assertIs(panel.sections_splitter.widget(0), panel.tasks_section)
+        self.assertIs(panel.sections_splitter.widget(1), panel.calculator)
+        hist_h_before = calc.history_container.height()
+        total_split = sum(panel.sections_splitter.sizes())
+        panel.sections_splitter.setSizes([100, total_split - 100])
+        app.processEvents()
+        self.assertGreater(calc.history_container.height(), hist_h_before + 40)
+
         # Renderização em ambos os temas sem erros
         panel.grab()
         panel.apply_theme(theme.palette(theme.DARK))
         panel.grab()
 
-        # Recolher calculadora e validar persistência em QSettings
+        # Recolher calculadora e validar persistência em QSettings e ajuste do splitter
         calc.collapse_btn.click()
+        app.processEvents()
         self.assertTrue(calc.is_collapsed)
         self.assertFalse(calc.card_wrap_widget.isVisibleTo(calc))
+        self.assertLessEqual(panel.sections_splitter.sizes()[1], 45)
 
         panel2 = self._track(RightSidebar(settings=settings))
         self.assertTrue(panel2.calculator.is_collapsed)

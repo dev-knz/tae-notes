@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QToolButton,
     QVBoxLayout,
@@ -21,7 +23,9 @@ from . import icons
 from .calculator import CalcError, CalcResult, evaluate_expression
 from .theme import Palette
 
-MAX_HISTORY_ITEMS = 3
+MAX_HISTORY_ITEMS = 30
+COMPACT_VISIBLE_HISTORY = 3
+HISTORY_ROW_HEIGHT = 18
 
 _BINARY_OPERATORS = {"+", "-", "*", "/", "^", " AND ", " OR ", " XOR ", " << ", " >> "}
 
@@ -33,10 +37,13 @@ class _ElidingButton(QPushButton):
         self,
         elide_mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight,
         parent: QWidget | None = None,
+        font_size_tiers: tuple[int, ...] | None = None,
     ) -> None:
         super().__init__(parent)
         self._full_text: str = ""
         self._elide_mode = elide_mode
+        self._font_size_tiers = font_size_tiers
+        self._current_font_px: int | None = None
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setMinimumWidth(0)
 
@@ -51,21 +58,82 @@ class _ElidingButton(QPushButton):
         hint = super().minimumSizeHint()
         return QSize(24, hint.height())
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._refresh_elided_text()
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._refresh_elided_text()
 
+    def _effective_width(self) -> int:
+        w = self.width()
+        parent = self.parentWidget()
+        if w <= 100 and parent is not None and parent.width() > w:
+            w = parent.width()
+        return w
+
     def _refresh_elided_text(self) -> None:
-        icon_pad = (self.iconSize().width() + 8) if not self.icon().isNull() else 0
-        avail = max(24, self.width() - 14 - icon_pad)
+        icon_pad = (self.iconSize().width() + 6) if not self.icon().isNull() else 0
+        avail = max(24, self._effective_width() - 12 - icon_pad)
+
+        if self._font_size_tiers:
+            chosen_px = self._font_size_tiers[-1]
+            rendered: str | None = None
+            base_font = self.font()
+            for px in self._font_size_tiers:
+                test_font = QFont(base_font)
+                test_font.setPixelSize(px)
+                fm = QFontMetrics(test_font)
+                if fm.horizontalAdvance(self._full_text) <= avail:
+                    chosen_px = px
+                    rendered = self._full_text
+                    break
+            if rendered is None:
+                test_font = QFont(base_font)
+                test_font.setPixelSize(chosen_px)
+                rendered = QFontMetrics(test_font).elidedText(
+                    self._full_text, self._elide_mode, avail
+                )
+            if chosen_px != self._current_font_px:
+                self._current_font_px = chosen_px
+                prop_val = "" if chosen_px == self._font_size_tiers[0] else str(chosen_px)
+                self.setProperty("calcBasePx", prop_val)
+                st = self.style()
+                if st is not None:
+                    st.unpolish(self)
+                    st.polish(self)
+            super().setText(rendered)
+            return
+
         elided = self.fontMetrics().elidedText(self._full_text, self._elide_mode, avail)
         super().setText(elided)
+
+
+class _CalcHistoryScrollArea(QScrollArea):
+    """Área rolável do histórico com sizeHint compacto, expansível via QSplitter."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._preferred_height: int = 0
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def set_preferred_height(self, height: int) -> None:
+        self._preferred_height = max(0, height)
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:
+        return QSize(120, self._preferred_height)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(40, self.minimumHeight())
 
 
 class StudyCalculatorWidget(QWidget):
     """Card retrátil de calculadora de estudos com conversão BIN/HEX e histórico."""
 
     evaluated = Signal(object)  # CalcResult
+    collapsedChanged = Signal(bool)
 
     def __init__(
         self,
@@ -126,7 +194,8 @@ class StudyCalculatorWidget(QWidget):
         self.collapse_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.collapse_btn.clicked.connect(self.toggle_collapsed)
 
-        header = QHBoxLayout()
+        self._header_widget = QWidget(self)
+        header = QHBoxLayout(self._header_widget)
         header.setContentsMargins(14, 8, 10, 6)
         header.setSpacing(4)
         header.addWidget(self.title_label, 1)
@@ -136,24 +205,46 @@ class StudyCalculatorWidget(QWidget):
         # Card principal (mesmo estilo de #PomodoroCard)
         self.card = QFrame()
         self.card.setObjectName("CalcCard")
+        self.card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
 
-        # Mini histórico (últimas 3 contas) logo acima do visor
-        self.history_container = QWidget(self.card)
-        self._history_layout = QVBoxLayout(self.history_container)
+        # Histórico rolável e expansível logo acima do visor (cresce ao arrastar o QSplitter)
+        self.history_container = _CalcHistoryScrollArea(self.card)
+        self.history_container.setObjectName("CalcHistoryScroll")
+        self.history_container.setFrameShape(QFrame.Shape.NoFrame)
+        self.history_container.setWidgetResizable(True)
+        self.history_container.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.history_container.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+        self._history_content = QWidget(self.history_container)
+        self._history_content.setObjectName("CalcHistoryContent")
+        self._history_layout = QVBoxLayout(self._history_content)
         self._history_layout.setContentsMargins(0, 0, 0, 0)
         self._history_layout.setSpacing(1)
+        self._history_layout.addStretch(1)
+
         self.history_buttons: list[_ElidingButton] = []
         for idx in range(MAX_HISTORY_ITEMS):
-            hbtn = _ElidingButton(Qt.TextElideMode.ElideLeft, self.history_container)
+            hbtn = _ElidingButton(Qt.TextElideMode.ElideLeft, self._history_content)
             hbtn.setObjectName("CalcHistoryItem")
-            hbtn.setFixedHeight(17)
+            hbtn.setFixedHeight(HISTORY_ROW_HEIGHT)
             hbtn.setCursor(Qt.CursorShape.PointingHandCursor)
             hbtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             hbtn.clicked.connect(lambda _=False, i=idx: self._on_history_clicked(i))
             hbtn.hide()
             self._history_layout.addWidget(hbtn)
             self.history_buttons.append(hbtn)
+
+        self.history_container.setWidget(self._history_content)
         self.history_container.hide()
+
+        self._history_slot = QWidget(self.card)
+        self._history_slot.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
+        self._history_slot_layout = QVBoxLayout(self._history_slot)
+        self._history_slot_layout.setContentsMargins(0, 0, 0, 0)
+        self._history_slot_layout.setSpacing(0)
+        self._history_slot_layout.addWidget(self.history_container, 1)
 
         # Visor numérico + botão apagar (estilo mesa digitalizadora + teclado)
         self.display = QLineEdit(self.card)
@@ -179,36 +270,50 @@ class StudyCalculatorWidget(QWidget):
         display_row.addWidget(self.display, 1)
         display_row.addWidget(self.backspace_btn)
 
+        top_group = QVBoxLayout()
+        top_group.setContentsMargins(0, 0, 0, 0)
+        top_group.setSpacing(0)
+        top_group.addWidget(self._history_slot, 1)
+        top_group.addLayout(display_row)
+
         # Feedback discreto de erro (sem cor vermelha)
         self.error_label = QLabel("", self.card)
         self.error_label.setObjectName("CalcErrorLabel")
         self.error_label.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.error_label.hide()
 
-        # Conversão instantânea BIN / HEX (visível quando o resultado é inteiro)
+        # Conversão instantânea BIN / HEX empilhada em duas linhas para evitar cortes em 16/32 bits
         self.base_row_widget = QWidget(self.card)
-        base_layout = QHBoxLayout(self.base_row_widget)
+        base_layout = QVBoxLayout(self.base_row_widget)
         base_layout.setContentsMargins(0, 0, 0, 0)
-        base_layout.setSpacing(4)
+        base_layout.setSpacing(3)
 
-        self.bin_btn = _ElidingButton(Qt.TextElideMode.ElideRight, self.base_row_widget)
+        self.bin_btn = _ElidingButton(
+            Qt.TextElideMode.ElideRight,
+            self.base_row_widget,
+            font_size_tiers=(10, 9, 8, 7),
+        )
         self.bin_btn.setObjectName("CalcBaseBtn")
-        self.bin_btn.setFixedHeight(22)
-        self.bin_btn.setIconSize(QSize(11, 11))
+        self.bin_btn.setFixedHeight(21)
+        self.bin_btn.setIconSize(QSize(10, 10))
         self.bin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.bin_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.bin_btn.clicked.connect(self.copy_bin)
 
-        self.hex_btn = _ElidingButton(Qt.TextElideMode.ElideRight, self.base_row_widget)
+        self.hex_btn = _ElidingButton(
+            Qt.TextElideMode.ElideRight,
+            self.base_row_widget,
+            font_size_tiers=(10, 9, 8, 7),
+        )
         self.hex_btn.setObjectName("CalcBaseBtn")
-        self.hex_btn.setFixedHeight(22)
-        self.hex_btn.setIconSize(QSize(11, 11))
+        self.hex_btn.setFixedHeight(21)
+        self.hex_btn.setIconSize(QSize(10, 10))
         self.hex_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.hex_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.hex_btn.clicked.connect(self.copy_hex)
 
-        base_layout.addWidget(self.bin_btn, 3)
-        base_layout.addWidget(self.hex_btn, 2)
+        base_layout.addWidget(self.bin_btn)
+        base_layout.addWidget(self.hex_btn)
         self.base_row_widget.hide()
 
         # Linha opcional de operações bitwise (AND, OR, XOR, <<, >>)
@@ -272,8 +377,7 @@ class StudyCalculatorWidget(QWidget):
         card_layout = QVBoxLayout(self.card)
         card_layout.setContentsMargins(9, 8, 9, 9)
         card_layout.setSpacing(6)
-        card_layout.addWidget(self.history_container)
-        card_layout.addLayout(display_row)
+        card_layout.addLayout(top_group, 1)
         card_layout.addWidget(self.error_label)
         card_layout.addWidget(self.base_row_widget)
         card_layout.addWidget(self.bitwise_row_widget)
@@ -288,8 +392,8 @@ class StudyCalculatorWidget(QWidget):
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
-        root_layout.addLayout(header)
-        root_layout.addWidget(self.card_wrap_widget)
+        root_layout.addWidget(self._header_widget)
+        root_layout.addWidget(self.card_wrap_widget, 1)
 
     # ------------------------------------------------------------------ #
     # Propriedades e estado retrátil / modo bitwise                      #
@@ -328,8 +432,19 @@ class StudyCalculatorWidget(QWidget):
             "Expandir calculadora" if self._collapsed else "Recolher calculadora"
         )
         self._update_collapse_icon()
+        if self._collapsed:
+            header_h = max(30, self._header_widget.sizeHint().height())
+            self.setMinimumHeight(header_h)
+            self.setMaximumHeight(header_h)
+            self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        else:
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)
+            self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.updateGeometry()
         if save:
             self._settings.setValue("calculatorCollapsed", self._collapsed)
+        self.collapsedChanged.emit(self._collapsed)
 
     def set_bitwise_visible(self, visible: bool) -> None:
         self._bitwise_visible = bool(visible)
@@ -426,7 +541,16 @@ class StudyCalculatorWidget(QWidget):
     def _rebuild_history_ui(self) -> None:
         if not self._history:
             self.history_container.hide()
+            self.history_container.setMinimumHeight(0)
+            self.history_container.set_preferred_height(0)
+            self._history_slot_layout.setContentsMargins(0, 0, 0, 0)
             return
+        visible_rows = min(len(self._history), COMPACT_VISIBLE_HISTORY)
+        compact_h = visible_rows * (HISTORY_ROW_HEIGHT + 1) + 2
+        min_rows = min(len(self._history), 2)
+        self.history_container.setMinimumHeight(min_rows * (HISTORY_ROW_HEIGHT + 1) + 2)
+        self.history_container.set_preferred_height(compact_h)
+        self._history_slot_layout.setContentsMargins(0, 0, 0, 6)
         self.history_container.show()
         for idx, btn in enumerate(self.history_buttons):
             if idx < len(self._history):
@@ -436,6 +560,12 @@ class StudyCalculatorWidget(QWidget):
                 btn.show()
             else:
                 btn.hide()
+        QTimer.singleShot(0, self._scroll_history_to_bottom)
+
+    def _scroll_history_to_bottom(self) -> None:
+        bar = self.history_container.verticalScrollBar()
+        if bar is not None:
+            bar.setValue(bar.maximum())
 
     def _on_history_clicked(self, index: int) -> None:
         if not (0 <= index < len(self._history)):
@@ -520,11 +650,11 @@ class StudyCalculatorWidget(QWidget):
             self.error_label.hide()
 
     def eventFilter(self, obj, event) -> bool:
-        if obj is self.title_label and event.type() == QEvent.Type.MouseButtonRelease:
+        if obj is getattr(self, "title_label", None) and event.type() == QEvent.Type.MouseButtonRelease:
             if event.button() == Qt.MouseButton.LeftButton:
                 self.toggle_collapsed()
                 return True
-        if obj is self.display and event.type() == QEvent.Type.KeyPress:
+        if obj is getattr(self, "display", None) and event.type() == QEvent.Type.KeyPress:
             key = event.key()
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) or event.text() == "=":
                 self.evaluate()

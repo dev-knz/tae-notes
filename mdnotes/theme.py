@@ -254,6 +254,15 @@ QPushButton#ViewTabBtn:checked {{
 QSplitter::handle {{
     background: transparent;
 }}
+QSplitter#RightSidebarSplitter::handle:vertical {{
+    background: transparent;
+    border-top: 1px solid {p.border};
+    height: 5px;
+}}
+QSplitter#RightSidebarSplitter::handle:vertical:hover {{
+    background: {p.hover};
+    border-top: 1px solid {p.accent};
+}}
 
 /* ---------- Barra lateral direita (Pomodoro e Tarefas) ---------- */
 QFrame#RightSidebar {{
@@ -465,6 +474,10 @@ QPushButton#CalcModeToggle:checked {{
     color: {p.text_strong};
     border: 1px solid {p.accent};
 }}
+QScrollArea#CalcHistoryScroll, QWidget#CalcHistoryContent {{
+    background: transparent;
+    border: none;
+}}
 QPushButton#CalcHistoryItem {{
     background: transparent;
     color: {p.muted};
@@ -523,11 +536,20 @@ QPushButton#CalcBaseBtn {{
     color: {p.muted};
     border: 1px solid {p.border};
     border-radius: 5px;
-    padding: 2px 6px;
+    padding: 1px 5px;
     font-family: {MONO_FONT};
     font-size: 10px;
     font-weight: 500;
     text-align: left;
+}}
+QPushButton#CalcBaseBtn[calcBasePx="9"] {{
+    font-size: 9px;
+}}
+QPushButton#CalcBaseBtn[calcBasePx="8"] {{
+    font-size: 8px;
+}}
+QPushButton#CalcBaseBtn[calcBasePx="7"] {{
+    font-size: 7px;
 }}
 QPushButton#CalcBaseBtn:hover {{
     background: {p.hover};
