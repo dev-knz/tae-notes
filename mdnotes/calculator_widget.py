@@ -26,6 +26,7 @@ from .theme import Palette
 MAX_HISTORY_ITEMS = 30
 COMPACT_VISIBLE_HISTORY = 3
 HISTORY_ROW_HEIGHT = 18
+MAX_HISTORY_HEIGHT = 65
 
 CALC_MODE_BASIC = "basic"
 CALC_MODE_BIT = "bit"
@@ -127,15 +128,16 @@ class _ElidingButton(QPushButton):
 
 
 class _CalcHistoryScrollArea(QScrollArea):
-    """Área rolável do histórico com sizeHint compacto, expansível via QSplitter."""
+    """Área rolável compacta do histórico (altura limitada para não engolir o espaço extra)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._preferred_height: int = 0
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self.setMaximumHeight(MAX_HISTORY_HEIGHT)
 
     def set_preferred_height(self, height: int) -> None:
-        self._preferred_height = max(0, height)
+        self._preferred_height = max(0, min(MAX_HISTORY_HEIGHT, height))
         self.updateGeometry()
 
     def sizeHint(self) -> QSize:
@@ -248,7 +250,7 @@ class StudyCalculatorWidget(QWidget):
         self.card.setObjectName("CalcCard")
         self.card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
 
-        # Histórico rolável e expansível logo acima do visor (cresce ao arrastar o QSplitter)
+        # Histórico rolável compacto (altura limitada para 2–3 contas; visor e teclado expandem)
         self.history_container = _CalcHistoryScrollArea(self.card)
         self.history_container.setObjectName("CalcHistoryScroll")
         self.history_container.setFrameShape(QFrame.Shape.NoFrame)
@@ -278,27 +280,21 @@ class StudyCalculatorWidget(QWidget):
         self.history_container.setWidget(self._history_content)
         self.history_container.hide()
 
-        self._history_slot = QWidget(self.card)
-        self._history_slot.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
-        )
-        self._history_slot_layout = QVBoxLayout(self._history_slot)
-        self._history_slot_layout.setContentsMargins(0, 0, 0, 0)
-        self._history_slot_layout.setSpacing(0)
-        self._history_slot_layout.addWidget(self.history_container, 1)
-
-        # Visor numérico + botão apagar (estilo mesa digitalizadora + teclado)
+        # Visor numérico + botão apagar (expandem proporcionalmente ao arrastar o divisor)
         self.display = QLineEdit(self.card)
         self.display.setObjectName("CalcDisplay")
         self.display.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.display.setPlaceholderText("0")
-        self.display.setFixedHeight(30)
+        self.display.setMinimumHeight(28)
+        self.display.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.display.textEdited.connect(self._on_display_edited)
         self.display.installEventFilter(self)
 
         self.backspace_btn = QToolButton(self.card)
         self.backspace_btn.setObjectName("CalcBackspaceBtn")
-        self.backspace_btn.setFixedSize(30, 30)
+        self.backspace_btn.setFixedWidth(30)
+        self.backspace_btn.setMinimumHeight(28)
+        self.backspace_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self.backspace_btn.setIconSize(QSize(14, 14))
         self.backspace_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.backspace_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -310,12 +306,6 @@ class StudyCalculatorWidget(QWidget):
         display_row.setSpacing(4)
         display_row.addWidget(self.display, 1)
         display_row.addWidget(self.backspace_btn)
-
-        top_group = QVBoxLayout()
-        top_group.setContentsMargins(0, 0, 0, 0)
-        top_group.setSpacing(0)
-        top_group.addWidget(self._history_slot, 1)
-        top_group.addLayout(display_row)
 
         # Feedback discreto de erro (sem cor vermelha)
         self.error_label = QLabel("", self.card)
@@ -359,6 +349,9 @@ class StudyCalculatorWidget(QWidget):
 
         # Linha opcional de operações bitwise (AND, OR, XOR, <<, >>)
         self.bitwise_row_widget = QWidget(self.card)
+        self.bitwise_row_widget.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
         bit_layout = QHBoxLayout(self.bitwise_row_widget)
         bit_layout.setContentsMargins(0, 0, 0, 0)
         bit_layout.setSpacing(3)
@@ -372,9 +365,8 @@ class StudyCalculatorWidget(QWidget):
         ):
             btn = QPushButton(label, self.bitwise_row_widget)
             btn.setObjectName("CalcBitBtn")
-            btn.setFixedHeight(22)
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setMinimumSize(0, 22)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.clicked.connect(lambda _=False, t=token: self._on_token_clicked(t))
@@ -383,6 +375,9 @@ class StudyCalculatorWidget(QWidget):
 
         # Painel científico compacto (2 linhas x 5 colunas: sin/cos/tan/log/ln + RAD/DEG, √, π, e, !)
         self.scientific_row_widget = QWidget(self.card)
+        self.scientific_row_widget.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
         sci_layout = QGridLayout(self.scientific_row_widget)
         sci_layout.setContentsMargins(0, 0, 0, 0)
         sci_layout.setSpacing(3)
@@ -398,9 +393,8 @@ class StudyCalculatorWidget(QWidget):
         for col, (label, token, tip) in enumerate(sci_row_0):
             btn = QPushButton(label, self.scientific_row_widget)
             btn.setObjectName("CalcSciBtn")
-            btn.setFixedHeight(22)
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setMinimumSize(0, 22)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setToolTip(tip)
@@ -410,9 +404,10 @@ class StudyCalculatorWidget(QWidget):
 
         self.angle_mode_btn = QPushButton("RAD", self.scientific_row_widget)
         self.angle_mode_btn.setObjectName("CalcAngleBtn")
-        self.angle_mode_btn.setFixedHeight(22)
-        self.angle_mode_btn.setMinimumWidth(0)
-        self.angle_mode_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.angle_mode_btn.setMinimumSize(0, 22)
+        self.angle_mode_btn.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self.angle_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.angle_mode_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.angle_mode_btn.clicked.connect(self.toggle_angle_mode)
@@ -427,9 +422,8 @@ class StudyCalculatorWidget(QWidget):
         for col_offset, (label, token, tip) in enumerate(sci_row_1, start=1):
             btn = QPushButton(label, self.scientific_row_widget)
             btn.setObjectName("CalcSciBtn")
-            btn.setFixedHeight(22)
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setMinimumSize(0, 22)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setToolTip(tip)
@@ -437,7 +431,12 @@ class StudyCalculatorWidget(QWidget):
             sci_layout.addWidget(btn, 1, col_offset)
             self.scientific_buttons[label] = btn
 
-        # Teclado numérico compacto (4 colunas x 5 linhas) para uso com caneta
+        for r in range(2):
+            sci_layout.setRowStretch(r, 1)
+        for c in range(5):
+            sci_layout.setColumnStretch(c, 1)
+
+        # Teclado numérico expansível (4 colunas x 5 linhas) para uso confortável com mouse/caneta
         keypad = QGridLayout()
         keypad.setContentsMargins(0, 0, 0, 0)
         keypad.setSpacing(4)
@@ -455,9 +454,8 @@ class StudyCalculatorWidget(QWidget):
             for c_idx, (label, action, obj_name) in enumerate(row_spec):
                 btn = QPushButton(label, self.card)
                 btn.setObjectName(obj_name)
-                btn.setFixedHeight(26)
-                btn.setMinimumWidth(0)
-                btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                btn.setMinimumSize(0, 26)
+                btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
                 btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 if action == "CLEAR":
@@ -471,15 +469,21 @@ class StudyCalculatorWidget(QWidget):
                 keypad.addWidget(btn, r_idx, c_idx)
                 self.keypad_buttons[label] = btn
 
+        for r in range(len(rows)):
+            keypad.setRowStretch(r, 1)
+        for c in range(4):
+            keypad.setColumnStretch(c, 1)
+
         card_layout = QVBoxLayout(self.card)
         card_layout.setContentsMargins(9, 8, 9, 9)
         card_layout.setSpacing(6)
-        card_layout.addLayout(top_group, 1)
-        card_layout.addWidget(self.error_label)
-        card_layout.addWidget(self.base_row_widget)
-        card_layout.addWidget(self.bitwise_row_widget)
-        card_layout.addWidget(self.scientific_row_widget)
-        card_layout.addLayout(keypad)
+        card_layout.addWidget(self.history_container, 0)
+        card_layout.addLayout(display_row, 1)
+        card_layout.addWidget(self.error_label, 0)
+        card_layout.addWidget(self.base_row_widget, 0)
+        card_layout.addWidget(self.bitwise_row_widget, 1)
+        card_layout.addWidget(self.scientific_row_widget, 2)
+        card_layout.addLayout(keypad, 5)
 
         self.card_wrap_widget = QWidget(self)
         card_wrap = QHBoxLayout(self.card_wrap_widget)
@@ -702,15 +706,15 @@ class StudyCalculatorWidget(QWidget):
         if not self._history:
             self.history_container.hide()
             self.history_container.setMinimumHeight(0)
+            self.history_container.setMaximumHeight(MAX_HISTORY_HEIGHT)
             self.history_container.set_preferred_height(0)
-            self._history_slot_layout.setContentsMargins(0, 0, 0, 0)
             return
         visible_rows = min(len(self._history), COMPACT_VISIBLE_HISTORY)
-        compact_h = visible_rows * (HISTORY_ROW_HEIGHT + 1) + 2
-        min_rows = min(len(self._history), 2)
-        self.history_container.setMinimumHeight(min_rows * (HISTORY_ROW_HEIGHT + 1) + 2)
+        compact_h = min(MAX_HISTORY_HEIGHT, visible_rows * (HISTORY_ROW_HEIGHT + 1) + 2)
+        min_h = min(compact_h, HISTORY_ROW_HEIGHT + 3)
+        self.history_container.setMinimumHeight(min_h)
+        self.history_container.setMaximumHeight(compact_h)
         self.history_container.set_preferred_height(compact_h)
-        self._history_slot_layout.setContentsMargins(0, 0, 0, 6)
         self.history_container.show()
         for idx, btn in enumerate(self.history_buttons):
             if idx < len(self._history):

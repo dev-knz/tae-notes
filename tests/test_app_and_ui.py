@@ -410,15 +410,24 @@ class AppAndUiTests(unittest.TestCase):
         self.assertLessEqual(calc.minimumSizeHint().width(), 220)
         self.assertEqual(calc.minimumSizeHint().width(), width_before)
 
-        # QSplitter vertical entre Tarefas e Calculadora expande a área de histórico
+        # QSplitter vertical entre Tarefas e Calculadora mantém histórico compacto e expande visor + botões
         self.assertEqual(panel.sections_splitter.orientation(), Qt.Orientation.Vertical)
         self.assertIs(panel.sections_splitter.widget(0), panel.tasks_section)
         self.assertIs(panel.sections_splitter.widget(1), panel.calculator)
-        hist_h_before = calc.history_container.height()
         total_split = sum(panel.sections_splitter.sizes())
+        panel.sections_splitter.setSizes([total_split - 300, 300])
+        app.processEvents()
+        disp_h_before = calc.display.height()
+        key_h_before = calc.keypad_buttons["7"].height()
+        bit_h_before = calc.bitwise_buttons["AND"].height()
+
         panel.sections_splitter.setSizes([100, total_split - 100])
         app.processEvents()
-        self.assertGreater(calc.history_container.height(), hist_h_before + 40)
+        self.assertLessEqual(calc.history_container.height(), 65)
+        self.assertGreater(calc.display.height(), disp_h_before + 6)
+        self.assertEqual(calc.backspace_btn.height(), calc.display.height())
+        self.assertGreater(calc.keypad_buttons["7"].height(), key_h_before + 6)
+        self.assertGreater(calc.bitwise_buttons["AND"].height(), bit_h_before + 6)
 
         # Renderização em ambos os temas sem erros
         panel.grab()
@@ -521,6 +530,19 @@ class AppAndUiTests(unittest.TestCase):
         calc.display.setText("cos(90)")
         calc.evaluate()
         self.assertEqual(calc.display.text(), "0")
+
+        # Expansão vertical via QSplitter também amplia botões científicos e numéricos
+        app = QApplication.instance()
+        panel.show()
+        app.processEvents()
+        total_split = sum(panel.sections_splitter.sizes())
+        panel.sections_splitter.setSizes([total_split - 340, 340])
+        app.processEvents()
+        sci_h_before = calc.scientific_buttons["sin"].height()
+        panel.sections_splitter.setSizes([100, total_split - 100])
+        app.processEvents()
+        self.assertLessEqual(calc.history_container.height(), 65)
+        self.assertGreater(calc.scientific_buttons["sin"].height(), sci_h_before + 4)
 
         # Renderização em ambos os temas no modo científico
         panel.grab()
