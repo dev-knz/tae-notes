@@ -82,6 +82,14 @@ class AppAndUiTests(unittest.TestCase):
             self.assertIn("QFrame#CalendarGridCard", qss)
             self.assertIn("QFrame#CalendarDayPanel", qss)
             self.assertIn("QLabel#TaskDateBadge", qss)
+            self.assertIn("QFrame#CalcCard", qss)
+            self.assertIn("QLineEdit#CalcDisplay", qss)
+            self.assertIn("QPushButton#CalcBaseBtn", qss)
+            self.assertIn("QPushButton#CalcHistoryItem", qss)
+            calc_section = qss.split("Mini Calculadora de Estudos", 1)[1].split(
+                "Aba de Calendário", 1
+            )[0]
+            self.assertNotIn(p.danger, calc_section)
 
     def test_sidebar_hoists_pinned_notes_above_subfolders(self) -> None:
         sub = storage.create_subfolder(self.root, "AlphaPasta")
@@ -291,6 +299,109 @@ class AppAndUiTests(unittest.TestCase):
         cal.reschedule_task(undated["id"], "2026-12-18")
         self.assertEqual(cal.day_badge.text(), "1/2")
         self.assertEqual(len(store.undated_tasks()), 0)
+
+    def test_right_sidebar_study_calculator_ui_bases_history_and_collapse(self) -> None:
+        settings_ini = self.root / "right_calc.ini"
+        settings = QSettings(str(settings_ini), QSettings.Format.IniFormat)
+
+        panel = self._track(RightSidebar(settings=settings))
+        panel.resize(270, 760)
+        panel.apply_theme(theme.palette(theme.LIGHT))
+        calc = panel.calculator
+
+        self.assertFalse(calc.is_collapsed)
+        self.assertFalse(calc.is_bitwise_visible)
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
+        self.assertEqual(calc.history(), [])
+
+        # Digitação direta de expressão com resultado inteiro exibe BIN e HEX
+        calc.display.setText("(1024 * 8) / 2")
+        res = calc.evaluate()
+        self.assertIsNotNone(res)
+        self.assertEqual(calc.display.text(), "4096")
+        self.assertTrue(calc.base_row_widget.isVisibleTo(calc))
+        self.assertEqual(calc.current_bin, "0b1000000000000")
+        self.assertEqual(calc.current_hex, "0x1000")
+
+        # Clicar em BIN e HEX copia os valores exatos para a área de transferência
+        calc.bin_btn.click()
+        self.assertEqual(QApplication.clipboard().text(), "0b1000000000000")
+        calc.hex_btn.click()
+        self.assertEqual(QApplication.clipboard().text(), "0x1000")
+
+        # Resultado decimal não inteiro oculta a linha BIN/HEX
+        calc.display.setText("7 / 2")
+        calc.evaluate()
+        self.assertEqual(calc.display.text(), "3.5")
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
+
+        # Mais contas para verificar limite de 3 itens no mini histórico
+        calc.display.setText("0xFF + 10")
+        calc.evaluate()
+        self.assertEqual(calc.display.text(), "265")
+
+        calc.display.setText("0b1010 * 2")
+        calc.evaluate()
+        self.assertEqual(calc.display.text(), "20")
+
+        history = calc.history()
+        self.assertEqual(len(history), 3)
+        self.assertEqual(
+            history,
+            [("7 / 2", "3.5"), ("0xFF + 10", "265"), ("0b1010 * 2", "20")],
+        )
+        self.assertTrue(calc.history_container.isVisibleTo(calc))
+
+        # Clicar em item do histórico após avaliação substitui ou reinsere no meio da expressão
+        calc.history_buttons[1].click()  # 265
+        self.assertEqual(calc.display.text(), "265")
+        calc.keypad_buttons["+"].click()
+        calc.history_buttons[2].click()  # 20
+        calc.keypad_buttons["="].click()
+        self.assertEqual(calc.display.text(), "285")
+
+        # Uso pelos botões da caneta + modo bitwise opcional
+        calc.keypad_buttons["C"].click()
+        self.assertEqual(calc.display.text(), "")
+        calc.keypad_buttons["2"].click()
+        calc.keypad_buttons["^"].click()
+        calc.keypad_buttons["8"].click()
+        calc.keypad_buttons["="].click()
+        self.assertEqual(calc.display.text(), "256")
+        self.assertEqual(calc.current_hex, "0x100")
+
+        calc.bitwise_toggle_btn.click()
+        self.assertTrue(calc.is_bitwise_visible)
+        self.assertTrue(calc.bitwise_row_widget.isVisibleTo(calc))
+        calc.display.setText("0xFF")
+        calc.bitwise_buttons["AND"].click()
+        calc.display.insert("0x0F")
+        calc.evaluate()
+        self.assertEqual(calc.display.text(), "15")
+        self.assertEqual(calc.current_bin, "0b1111")
+
+        # Números binários longos não devem expandir a largura mínima da calculadora
+        width_before = calc.minimumSizeHint().width()
+        calc.display.setText("2^64")
+        calc.evaluate()
+        self.assertLessEqual(calc.minimumSizeHint().width(), 220)
+        self.assertEqual(calc.minimumSizeHint().width(), width_before)
+
+        # Renderização em ambos os temas sem erros
+        panel.grab()
+        panel.apply_theme(theme.palette(theme.DARK))
+        panel.grab()
+
+        # Recolher calculadora e validar persistência em QSettings
+        calc.collapse_btn.click()
+        self.assertTrue(calc.is_collapsed)
+        self.assertFalse(calc.card_wrap_widget.isVisibleTo(calc))
+
+        panel2 = self._track(RightSidebar(settings=settings))
+        self.assertTrue(panel2.calculator.is_collapsed)
+        self.assertTrue(panel2.calculator.is_bitwise_visible)
+        panel2.calculator.toggle_collapsed()
+        self.assertFalse(panel2.calculator.is_collapsed)
 
 
 if __name__ == "__main__":

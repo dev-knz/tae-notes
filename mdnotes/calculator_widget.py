@@ -1,0 +1,568 @@
+"""Widget minimalista de Mini Calculadora de Estudos para a barra lateral direita."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import icons
+from .calculator import CalcError, CalcResult, evaluate_expression
+from .theme import Palette
+
+MAX_HISTORY_ITEMS = 3
+
+_BINARY_OPERATORS = {"+", "-", "*", "/", "^", " AND ", " OR ", " XOR ", " << ", " >> "}
+
+
+class _ElidingButton(QPushButton):
+    """Botão que elide textos longos sem expandir a largura mínima da barra lateral."""
+
+    def __init__(
+        self,
+        elide_mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._full_text: str = ""
+        self._elide_mode = elide_mode
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(0)
+
+    def set_full_text(self, text: str) -> None:
+        self._full_text = text
+        self._refresh_elided_text()
+
+    def full_text(self) -> str:
+        return self._full_text
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(24, hint.height())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._refresh_elided_text()
+
+    def _refresh_elided_text(self) -> None:
+        icon_pad = (self.iconSize().width() + 8) if not self.icon().isNull() else 0
+        avail = max(24, self.width() - 14 - icon_pad)
+        elided = self.fontMetrics().elidedText(self._full_text, self._elide_mode, avail)
+        super().setText(elided)
+
+
+class StudyCalculatorWidget(QWidget):
+    """Card retrátil de calculadora de estudos com conversão BIN/HEX e histórico."""
+
+    evaluated = Signal(object)  # CalcResult
+
+    def __init__(
+        self,
+        settings: QSettings | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._settings = settings if settings is not None else QSettings()
+        self._palette: Palette | None = None
+        self._collapsed: bool = bool(
+            self._settings.value("calculatorCollapsed", False, bool)
+        )
+        self._bitwise_visible: bool = bool(
+            self._settings.value("calculatorBitwise", False, bool)
+        )
+        self._just_evaluated: bool = False
+        self._history: list[tuple[str, str]] = []
+        self._current_bin: str | None = None
+        self._current_hex: str | None = None
+
+        self._bin_feedback_timer = QTimer(self)
+        self._bin_feedback_timer.setSingleShot(True)
+        self._bin_feedback_timer.timeout.connect(self._restore_bin_label)
+
+        self._hex_feedback_timer = QTimer(self)
+        self._hex_feedback_timer.setSingleShot(True)
+        self._hex_feedback_timer.timeout.connect(self._restore_hex_label)
+
+        self._build_ui()
+        self._apply_collapsed_state(save=False)
+        self._apply_bitwise_state(save=False)
+
+    # ------------------------------------------------------------------ #
+    # Construção da interface                                            #
+    # ------------------------------------------------------------------ #
+
+    def _build_ui(self) -> None:
+        # Cabeçalho seguindo exatamente a hierarquia de Pomodoro e Tarefas
+        self.title_label = QLabel("Calculadora")
+        self.title_label.setObjectName("PanelTitle")
+        self.title_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.title_label.setToolTip("Recolher / expandir calculadora")
+        self.title_label.installEventFilter(self)
+
+        self.bitwise_toggle_btn = QPushButton("BIT")
+        self.bitwise_toggle_btn.setObjectName("CalcModeToggle")
+        self.bitwise_toggle_btn.setCheckable(True)
+        self.bitwise_toggle_btn.setChecked(self._bitwise_visible)
+        self.bitwise_toggle_btn.setFixedSize(36, 20)
+        self.bitwise_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bitwise_toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.bitwise_toggle_btn.setToolTip("Mostrar / ocultar operações bitwise (AND, OR, XOR, <<, >>)")
+        self.bitwise_toggle_btn.toggled.connect(self.set_bitwise_visible)
+
+        self.collapse_btn = QToolButton()
+        self.collapse_btn.setIconSize(QSize(14, 14))
+        self.collapse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.collapse_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.collapse_btn.clicked.connect(self.toggle_collapsed)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(14, 8, 10, 6)
+        header.setSpacing(4)
+        header.addWidget(self.title_label, 1)
+        header.addWidget(self.bitwise_toggle_btn)
+        header.addWidget(self.collapse_btn)
+
+        # Card principal (mesmo estilo de #PomodoroCard)
+        self.card = QFrame()
+        self.card.setObjectName("CalcCard")
+
+        # Mini histórico (últimas 3 contas) logo acima do visor
+        self.history_container = QWidget(self.card)
+        self._history_layout = QVBoxLayout(self.history_container)
+        self._history_layout.setContentsMargins(0, 0, 0, 0)
+        self._history_layout.setSpacing(1)
+        self.history_buttons: list[_ElidingButton] = []
+        for idx in range(MAX_HISTORY_ITEMS):
+            hbtn = _ElidingButton(Qt.TextElideMode.ElideLeft, self.history_container)
+            hbtn.setObjectName("CalcHistoryItem")
+            hbtn.setFixedHeight(17)
+            hbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            hbtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            hbtn.clicked.connect(lambda _=False, i=idx: self._on_history_clicked(i))
+            hbtn.hide()
+            self._history_layout.addWidget(hbtn)
+            self.history_buttons.append(hbtn)
+        self.history_container.hide()
+
+        # Visor numérico + botão apagar (estilo mesa digitalizadora + teclado)
+        self.display = QLineEdit(self.card)
+        self.display.setObjectName("CalcDisplay")
+        self.display.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.display.setPlaceholderText("0")
+        self.display.setFixedHeight(30)
+        self.display.textEdited.connect(self._on_display_edited)
+        self.display.installEventFilter(self)
+
+        self.backspace_btn = QToolButton(self.card)
+        self.backspace_btn.setObjectName("CalcBackspaceBtn")
+        self.backspace_btn.setFixedSize(30, 30)
+        self.backspace_btn.setIconSize(QSize(14, 14))
+        self.backspace_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.backspace_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.backspace_btn.setToolTip("Apagar último caractere  (Backspace)")
+        self.backspace_btn.clicked.connect(self._on_backspace)
+
+        display_row = QHBoxLayout()
+        display_row.setContentsMargins(0, 0, 0, 0)
+        display_row.setSpacing(4)
+        display_row.addWidget(self.display, 1)
+        display_row.addWidget(self.backspace_btn)
+
+        # Feedback discreto de erro (sem cor vermelha)
+        self.error_label = QLabel("", self.card)
+        self.error_label.setObjectName("CalcErrorLabel")
+        self.error_label.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.error_label.hide()
+
+        # Conversão instantânea BIN / HEX (visível quando o resultado é inteiro)
+        self.base_row_widget = QWidget(self.card)
+        base_layout = QHBoxLayout(self.base_row_widget)
+        base_layout.setContentsMargins(0, 0, 0, 0)
+        base_layout.setSpacing(4)
+
+        self.bin_btn = _ElidingButton(Qt.TextElideMode.ElideRight, self.base_row_widget)
+        self.bin_btn.setObjectName("CalcBaseBtn")
+        self.bin_btn.setFixedHeight(22)
+        self.bin_btn.setIconSize(QSize(11, 11))
+        self.bin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bin_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.bin_btn.clicked.connect(self.copy_bin)
+
+        self.hex_btn = _ElidingButton(Qt.TextElideMode.ElideRight, self.base_row_widget)
+        self.hex_btn.setObjectName("CalcBaseBtn")
+        self.hex_btn.setFixedHeight(22)
+        self.hex_btn.setIconSize(QSize(11, 11))
+        self.hex_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hex_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hex_btn.clicked.connect(self.copy_hex)
+
+        base_layout.addWidget(self.bin_btn, 3)
+        base_layout.addWidget(self.hex_btn, 2)
+        self.base_row_widget.hide()
+
+        # Linha opcional de operações bitwise (AND, OR, XOR, <<, >>)
+        self.bitwise_row_widget = QWidget(self.card)
+        bit_layout = QHBoxLayout(self.bitwise_row_widget)
+        bit_layout.setContentsMargins(0, 0, 0, 0)
+        bit_layout.setSpacing(3)
+        self.bitwise_buttons: dict[str, QPushButton] = {}
+        for label, token in (
+            ("AND", " AND "),
+            ("OR", " OR "),
+            ("XOR", " XOR "),
+            ("<<", " << "),
+            (">>", " >> "),
+        ):
+            btn = QPushButton(label, self.bitwise_row_widget)
+            btn.setObjectName("CalcBitBtn")
+            btn.setFixedHeight(22)
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.clicked.connect(lambda _=False, t=token: self._on_token_clicked(t))
+            bit_layout.addWidget(btn, 1)
+            self.bitwise_buttons[label] = btn
+
+        # Teclado numérico compacto (4 colunas x 5 linhas) para uso com caneta
+        keypad = QGridLayout()
+        keypad.setContentsMargins(0, 0, 0, 0)
+        keypad.setSpacing(4)
+
+        self.keypad_buttons: dict[str, QPushButton] = {}
+        rows: list[list[tuple[str, str, str]]] = [
+            [("C", "CLEAR", "CalcOpBtn"), ("(", "(", "CalcOpBtn"), (")", ")", "CalcOpBtn"), ("÷", "/", "CalcOpBtn")],
+            [("7", "7", "CalcDigitBtn"), ("8", "8", "CalcDigitBtn"), ("9", "9", "CalcDigitBtn"), ("×", "*", "CalcOpBtn")],
+            [("4", "4", "CalcDigitBtn"), ("5", "5", "CalcDigitBtn"), ("6", "6", "CalcDigitBtn"), ("−", "-", "CalcOpBtn")],
+            [("1", "1", "CalcDigitBtn"), ("2", "2", "CalcDigitBtn"), ("3", "3", "CalcDigitBtn"), ("+", "+", "CalcOpBtn")],
+            [("^", "^", "CalcOpBtn"), ("0", "0", "CalcDigitBtn"), (".", ".", "CalcDigitBtn"), ("=", "EVAL", "CalcEqualsBtn")],
+        ]
+
+        for r_idx, row_spec in enumerate(rows):
+            for c_idx, (label, action, obj_name) in enumerate(row_spec):
+                btn = QPushButton(label, self.card)
+                btn.setObjectName(obj_name)
+                btn.setFixedHeight(26)
+                btn.setMinimumWidth(0)
+                btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                if action == "CLEAR":
+                    btn.setToolTip("Limpar visor  (Esc)")
+                    btn.clicked.connect(self.clear)
+                elif action == "EVAL":
+                    btn.setToolTip("Calcular expressão  (Enter)")
+                    btn.clicked.connect(self.evaluate)
+                else:
+                    btn.clicked.connect(lambda _=False, t=action: self._on_token_clicked(t))
+                keypad.addWidget(btn, r_idx, c_idx)
+                self.keypad_buttons[label] = btn
+
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(9, 8, 9, 9)
+        card_layout.setSpacing(6)
+        card_layout.addWidget(self.history_container)
+        card_layout.addLayout(display_row)
+        card_layout.addWidget(self.error_label)
+        card_layout.addWidget(self.base_row_widget)
+        card_layout.addWidget(self.bitwise_row_widget)
+        card_layout.addLayout(keypad)
+
+        self.card_wrap_widget = QWidget(self)
+        card_wrap = QHBoxLayout(self.card_wrap_widget)
+        card_wrap.setContentsMargins(10, 0, 10, 10)
+        card_wrap.setSpacing(0)
+        card_wrap.addWidget(self.card)
+
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+        root_layout.addLayout(header)
+        root_layout.addWidget(self.card_wrap_widget)
+
+    # ------------------------------------------------------------------ #
+    # Propriedades e estado retrátil / modo bitwise                      #
+    # ------------------------------------------------------------------ #
+
+    @property
+    def is_collapsed(self) -> bool:
+        return self._collapsed
+
+    @property
+    def is_bitwise_visible(self) -> bool:
+        return self._bitwise_visible
+
+    @property
+    def current_bin(self) -> str | None:
+        return self._current_bin
+
+    @property
+    def current_hex(self) -> str | None:
+        return self._current_hex
+
+    def history(self) -> list[tuple[str, str]]:
+        return list(self._history)
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        self._collapsed = bool(collapsed)
+        self._apply_collapsed_state(save=True)
+
+    def toggle_collapsed(self) -> None:
+        self.set_collapsed(not self._collapsed)
+
+    def _apply_collapsed_state(self, *, save: bool) -> None:
+        self.card_wrap_widget.setVisible(not self._collapsed)
+        self.bitwise_toggle_btn.setVisible(not self._collapsed)
+        self.collapse_btn.setToolTip(
+            "Expandir calculadora" if self._collapsed else "Recolher calculadora"
+        )
+        self._update_collapse_icon()
+        if save:
+            self._settings.setValue("calculatorCollapsed", self._collapsed)
+
+    def set_bitwise_visible(self, visible: bool) -> None:
+        self._bitwise_visible = bool(visible)
+        self._apply_bitwise_state(save=True)
+
+    def _apply_bitwise_state(self, *, save: bool) -> None:
+        self.bitwise_row_widget.setVisible(self._bitwise_visible)
+        if self.bitwise_toggle_btn.isChecked() != self._bitwise_visible:
+            self.bitwise_toggle_btn.blockSignals(True)
+            self.bitwise_toggle_btn.setChecked(self._bitwise_visible)
+            self.bitwise_toggle_btn.blockSignals(False)
+        if save:
+            self._settings.setValue("calculatorBitwise", self._bitwise_visible)
+
+    def focus_display(self) -> None:
+        if self._collapsed:
+            self.set_collapsed(False)
+        self.display.setFocus()
+        self.display.selectAll()
+
+    # ------------------------------------------------------------------ #
+    # Interação com visor, teclado, histórico e conversão de bases       #
+    # ------------------------------------------------------------------ #
+
+    def clear(self) -> None:
+        self._just_evaluated = False
+        self.display.clear()
+        self._clear_error()
+        self._set_bases(None, None)
+
+    def _on_backspace(self) -> None:
+        self._just_evaluated = False
+        self._clear_error()
+        self.display.backspace()
+        self._update_live_bases()
+
+    def _on_token_clicked(self, token: str) -> None:
+        self._clear_error()
+        if self._just_evaluated:
+            if token in _BINARY_OPERATORS:
+                # Continua a partir do resultado anterior
+                self.display.setCursorPosition(len(self.display.text()))
+            else:
+                # Novo dígito/parêntese inicia nova conta
+                self.display.clear()
+            self._just_evaluated = False
+
+        if token in {"+", "-", "*", "/"}:
+            insertion = f" {token} "
+        else:
+            insertion = token
+        self.display.insert(insertion)
+        self._update_live_bases()
+
+    def _on_display_edited(self, _text: str) -> None:
+        self._just_evaluated = False
+        self._clear_error()
+        self._update_live_bases()
+
+    def evaluate(self) -> CalcResult | None:
+        raw = self.display.text().strip()
+        if not raw:
+            self._clear_error()
+            self._set_bases(None, None)
+            return None
+        try:
+            result = evaluate_expression(raw)
+        except CalcError as exc:
+            self._show_error(str(exc))
+            self._set_bases(None, None)
+            return None
+
+        self._clear_error()
+        self._just_evaluated = True
+        self.display.setText(result.formatted)
+        self.display.setCursorPosition(len(result.formatted))
+        self._set_bases(result.bin_str, result.hex_str)
+
+        # Registra no mini histórico quando houve uma expressão diferente do resultado puro
+        if raw != result.formatted:
+            self._push_history(raw, result.formatted)
+        self.evaluated.emit(result)
+        return result
+
+    def _push_history(self, expression: str, formatted_result: str) -> None:
+        entry = (expression, formatted_result)
+        if self._history and self._history[-1] == entry:
+            return
+        self._history.append(entry)
+        if len(self._history) > MAX_HISTORY_ITEMS:
+            self._history = self._history[-MAX_HISTORY_ITEMS:]
+        self._rebuild_history_ui()
+
+    def _rebuild_history_ui(self) -> None:
+        if not self._history:
+            self.history_container.hide()
+            return
+        self.history_container.show()
+        for idx, btn in enumerate(self.history_buttons):
+            if idx < len(self._history):
+                expr, res = self._history[idx]
+                btn.set_full_text(f"{expr} = {res}")
+                btn.setToolTip(f"{expr} = {res}\nClique para reinserir {res}")
+                btn.show()
+            else:
+                btn.hide()
+
+    def _on_history_clicked(self, index: int) -> None:
+        if not (0 <= index < len(self._history)):
+            return
+        _expr, value_text = self._history[index]
+        self._clear_error()
+        if self._just_evaluated:
+            self.display.setText(value_text)
+            self.display.setCursorPosition(len(value_text))
+            self._just_evaluated = False
+        else:
+            self.display.insert(value_text)
+        self._update_live_bases()
+
+    def _update_live_bases(self) -> None:
+        raw = self.display.text().strip()
+        if not raw:
+            self._set_bases(None, None)
+            return
+        try:
+            res = evaluate_expression(raw)
+        except CalcError:
+            self._set_bases(None, None)
+            return
+        self._set_bases(res.bin_str, res.hex_str)
+
+    def _set_bases(self, bin_str: str | None, hex_str: str | None) -> None:
+        self._current_bin = bin_str
+        self._current_hex = hex_str
+        self._bin_feedback_timer.stop()
+        self._hex_feedback_timer.stop()
+
+        if bin_str is None or hex_str is None:
+            self.base_row_widget.hide()
+            return
+
+        self._restore_bin_label()
+        self._restore_hex_label()
+        self.base_row_widget.show()
+
+    def _restore_bin_label(self) -> None:
+        if self._current_bin is None:
+            return
+        self.bin_btn.set_full_text(f"BIN {self._current_bin}")
+        self.bin_btn.setToolTip(f"{self._current_bin}\nClique para copiar")
+        self.bin_btn.setIcon(self._muted_icon("copy"))
+
+    def _restore_hex_label(self) -> None:
+        if self._current_hex is None:
+            return
+        self.hex_btn.set_full_text(f"HEX {self._current_hex}")
+        self.hex_btn.setToolTip(f"{self._current_hex}\nClique para copiar")
+        self.hex_btn.setIcon(self._muted_icon("copy"))
+
+    def copy_bin(self) -> None:
+        if self._current_bin is None:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self._current_bin)
+        self.bin_btn.set_full_text("BIN Copiado")
+        self.bin_btn.setIcon(self._strong_icon("check"))
+        self._bin_feedback_timer.start(1100)
+
+    def copy_hex(self) -> None:
+        if self._current_hex is None:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self._current_hex)
+        self.hex_btn.set_full_text("HEX Copiado")
+        self.hex_btn.setIcon(self._strong_icon("check"))
+        self._hex_feedback_timer.start(1100)
+
+    def _show_error(self, message: str) -> None:
+        self.error_label.setText(message)
+        self.error_label.show()
+
+    def _clear_error(self) -> None:
+        if self.error_label.isVisible():
+            self.error_label.clear()
+            self.error_label.hide()
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.title_label and event.type() == QEvent.Type.MouseButtonRelease:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self.toggle_collapsed()
+                return True
+        if obj is self.display and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) or event.text() == "=":
+                self.evaluate()
+                return True
+            if key == Qt.Key.Key_Escape:
+                self.clear()
+                return True
+            if key == Qt.Key.Key_Up and self._history:
+                if not self.display.text().strip() or self._just_evaluated:
+                    last_expr = self._history[-1][0]
+                    self.display.setText(last_expr)
+                    self.display.setCursorPosition(len(last_expr))
+                    self._just_evaluated = False
+                    self._update_live_bases()
+                    return True
+        return super().eventFilter(obj, event)
+
+    # ------------------------------------------------------------------ #
+    # Tema                                                               #
+    # ------------------------------------------------------------------ #
+
+    def _muted_icon(self, name: str):
+        color = self._palette.muted if self._palette else "#8f8e8a"
+        return icons.icon(name, color)
+
+    def _strong_icon(self, name: str):
+        color = self._palette.text_strong if self._palette else "#37352f"
+        return icons.icon(name, color)
+
+    def _update_collapse_icon(self) -> None:
+        icon_name = "chevron_up" if self._collapsed else "chevron_down"
+        self.collapse_btn.setIcon(self._muted_icon(icon_name))
+
+    def apply_theme(self, palette: Palette) -> None:
+        self._palette = palette
+        self._update_collapse_icon()
+        self.backspace_btn.setIcon(icons.icon("backspace", palette.muted))
+        if self._current_bin is not None and not self._bin_feedback_timer.isActive():
+            self.bin_btn.setIcon(icons.icon("copy", palette.muted))
+        if self._current_hex is not None and not self._hex_feedback_timer.isActive():
+            self.hex_btn.setIcon(icons.icon("copy", palette.muted))

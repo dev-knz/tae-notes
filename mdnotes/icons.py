@@ -134,6 +134,15 @@ _PATHS: dict[str, str] = {
         '<path d="M12 3v18"/>'
         '<path d="M12 7.5 16.5 12M12 12.5 16 16.5"/>'
     ),
+    "copy": (
+        '<rect width="13" height="13" x="9" y="9" rx="2" ry="2"/>'
+        '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'
+    ),
+    "backspace": (
+        '<path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Z"/>'
+        '<line x1="18" x2="12" y1="9" y2="15"/>'
+        '<line x1="12" x2="18" y1="9" y2="15"/>'
+    ),
 }
 
 _TEMPLATE = (

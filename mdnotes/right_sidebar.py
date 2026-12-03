@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
+from .calculator_widget import StudyCalculatorWidget
 from .tasks import TaskStore, format_day_heading, format_short_date_badge, parse_iso_date
 from .theme import DARK, Palette
 
@@ -555,6 +556,13 @@ class RightSidebar(QFrame):
         self.empty_tasks_label.setObjectName("EmptyListLabel")
         self.empty_tasks_label.hide()
 
+        # ---- Divisor 2 ----
+        calc_divider = QFrame()
+        calc_divider.setObjectName("SidebarDivider")
+
+        # ---- Seção 3: Mini Calculadora de Estudos ----
+        self.calculator = StudyCalculatorWidget(settings=self._settings, parent=self)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -565,6 +573,8 @@ class RightSidebar(QFrame):
         layout.addLayout(input_row)
         layout.addWidget(self.empty_tasks_label)
         layout.addWidget(self.task_list, 1)
+        layout.addWidget(calc_divider)
+        layout.addWidget(self.calculator)
 
     # ------------------------------------------------------------------ #
     # Lógica do Timer Pomodoro                                           #
@@ -965,3 +975,4 @@ class RightSidebar(QFrame):
             row = self.task_list.itemWidget(item)
             if isinstance(row, _TaskRowWidget):
                 row.apply_theme(p)
+        self.calculator.apply_theme(p)

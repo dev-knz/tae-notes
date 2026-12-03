@@ -58,6 +58,7 @@ PALETTES: dict[str, Palette] = {
 }
 
 UI_FONT = '"Inter", "Noto Sans", "Segoe UI", "Cantarell", sans-serif'
+MONO_FONT = '"JetBrains Mono", "Fira Code", "Cascadia Mono", "DejaVu Sans Mono", "Consolas", monospace'
 
 
 def palette(name: str) -> Palette:
@@ -437,6 +438,171 @@ QLabel#TaskDateBadge {{
     padding: 1px 6px;
     font-size: 10.5px;
     font-weight: 500;
+}}
+
+/* ---------- Mini Calculadora de Estudos (barra direita) ---------- */
+QFrame#CalcCard {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 12px;
+}}
+QPushButton#CalcModeToggle {{
+    background: {p.hover};
+    color: {p.muted};
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 1px 7px;
+    font-family: {MONO_FONT};
+    font-size: 10px;
+    font-weight: 600;
+}}
+QPushButton#CalcModeToggle:hover {{
+    color: {p.text_strong};
+    border-color: {p.border};
+}}
+QPushButton#CalcModeToggle:checked {{
+    background: {p.input_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.accent};
+}}
+QPushButton#CalcHistoryItem {{
+    background: transparent;
+    color: {p.muted};
+    border: none;
+    border-radius: 4px;
+    padding: 1px 4px;
+    font-family: {MONO_FONT};
+    font-size: 10.5px;
+    text-align: right;
+}}
+QPushButton#CalcHistoryItem:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+}}
+QPushButton#CalcHistoryItem:pressed {{
+    background: {p.selected};
+}}
+QLineEdit#CalcDisplay {{
+    background: {p.sidebar_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.border};
+    border-radius: 7px;
+    padding: 4px 8px;
+    font-family: {MONO_FONT};
+    font-size: 14px;
+    font-weight: 600;
+    selection-background-color: {p.selected};
+    selection-color: {p.text_strong};
+}}
+QLineEdit#CalcDisplay:focus {{
+    background: {p.input_bg};
+    border: 1px solid {p.accent};
+}}
+QToolButton#CalcBackspaceBtn {{
+    background: {p.sidebar_bg};
+    border: 1px solid {p.border};
+    border-radius: 7px;
+    padding: 4px;
+}}
+QToolButton#CalcBackspaceBtn:hover {{
+    background: {p.hover};
+    border-color: {p.accent};
+}}
+QToolButton#CalcBackspaceBtn:pressed {{
+    background: {p.selected};
+}}
+QLabel#CalcErrorLabel {{
+    color: {p.muted};
+    font-size: 10.5px;
+    font-style: italic;
+    background: transparent;
+    padding: 0 2px;
+}}
+QPushButton#CalcBaseBtn {{
+    background: {p.sidebar_bg};
+    color: {p.muted};
+    border: 1px solid {p.border};
+    border-radius: 5px;
+    padding: 2px 6px;
+    font-family: {MONO_FONT};
+    font-size: 10px;
+    font-weight: 500;
+    text-align: left;
+}}
+QPushButton#CalcBaseBtn:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+    border-color: {p.accent};
+}}
+QPushButton#CalcBaseBtn:pressed {{
+    background: {p.selected};
+}}
+QPushButton#CalcBitBtn {{
+    background: {p.hover};
+    color: {p.muted};
+    border: 1px solid {p.border};
+    border-radius: 5px;
+    padding: 2px 2px;
+    font-family: {MONO_FONT};
+    font-size: 10px;
+    font-weight: 600;
+}}
+QPushButton#CalcBitBtn:hover {{
+    background: {p.selected};
+    color: {p.text_strong};
+    border-color: {p.accent};
+}}
+QPushButton#CalcBitBtn:pressed {{
+    background: {p.selected};
+}}
+QPushButton#CalcDigitBtn {{
+    background: {p.sidebar_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.border};
+    border-radius: 6px;
+    padding: 2px 0;
+    font-size: 12.5px;
+    font-weight: 500;
+}}
+QPushButton#CalcDigitBtn:hover {{
+    background: {p.hover};
+    border-color: {p.accent};
+}}
+QPushButton#CalcDigitBtn:pressed {{
+    background: {p.selected};
+}}
+QPushButton#CalcOpBtn {{
+    background: {p.hover};
+    color: {p.text};
+    border: 1px solid {p.border};
+    border-radius: 6px;
+    padding: 2px 0;
+    font-size: 12.5px;
+    font-weight: 600;
+}}
+QPushButton#CalcOpBtn:hover {{
+    background: {p.selected};
+    color: {p.text_strong};
+    border-color: {p.accent};
+}}
+QPushButton#CalcOpBtn:pressed {{
+    background: {p.selected};
+}}
+QPushButton#CalcEqualsBtn {{
+    background: {p.selected};
+    color: {p.text_strong};
+    border: 1px solid {p.accent};
+    border-radius: 6px;
+    padding: 2px 0;
+    font-size: 13px;
+    font-weight: 700;
+}}
+QPushButton#CalcEqualsBtn:hover {{
+    background: {p.hover};
+    border-color: {p.text_strong};
+}}
+QPushButton#CalcEqualsBtn:pressed {{
+    background: {p.selected};
 }}
 
 /* ---------- Aba de Calendário ---------- */
