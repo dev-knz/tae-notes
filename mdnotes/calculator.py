@@ -13,6 +13,10 @@ MAX_AST_NODES = 128
 MAX_INT_BITS = 1024
 MAX_SHIFT = 256
 MAX_EXPONENT = 1024
+MAX_FACTORIAL = 170
+
+ANGLE_RAD = "rad"
+ANGLE_DEG = "deg"
 
 
 class CalcError(ValueError):
@@ -39,22 +43,178 @@ _KEYWORD_OPS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bMOD\b", re.IGNORECASE), "%"),
 )
 
+_SQRT_ATOM_RE = re.compile(
+    r"(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_]\w*)"
+)
+
+
+def _safe_factorial(value: int | float) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise CalcError("Domínio matemático inválido")
+    if value > MAX_FACTORIAL:
+        raise CalcError("Valor fora do limite")
+    return math.factorial(value)
+
+
+def _trig_sin(value: int | float, angle_mode: str) -> int | float:
+    if angle_mode == ANGLE_DEG:
+        if value % 180 == 0:
+            return 0
+        return math.sin(math.radians(value))
+    return math.sin(value)
+
+
+def _trig_cos(value: int | float, angle_mode: str) -> int | float:
+    if angle_mode == ANGLE_DEG:
+        if value % 180 == 90:
+            return 0
+        return math.cos(math.radians(value))
+    return math.cos(value)
+
+
+def _trig_tan(value: int | float, angle_mode: str) -> int | float:
+    if angle_mode == ANGLE_DEG:
+        if value % 180 == 90:
+            raise CalcError("Domínio matemático inválido")
+        if value % 180 == 0:
+            return 0
+        return math.tan(math.radians(value))
+    return math.tan(value)
+
+
+def _trig_asin(value: int | float, angle_mode: str) -> float:
+    res = math.asin(value)
+    return math.degrees(res) if angle_mode == ANGLE_DEG else res
+
+
+def _trig_acos(value: int | float, angle_mode: str) -> float:
+    res = math.acos(value)
+    return math.degrees(res) if angle_mode == ANGLE_DEG else res
+
+
+def _trig_atan(value: int | float, angle_mode: str) -> float:
+    res = math.atan(value)
+    return math.degrees(res) if angle_mode == ANGLE_DEG else res
+
+
 _SAFE_FUNCTIONS: dict[str, Callable[[int | float], int | float]] = {
     "abs": abs,
     "sqrt": math.sqrt,
+    "log": math.log10,
+    "ln": math.log,
     "log2": math.log2,
     "log10": math.log10,
     "floor": math.floor,
     "ceil": math.ceil,
+    "factorial": _safe_factorial,
+    "fact": _safe_factorial,
+}
+
+_TRIG_FUNCTIONS: dict[str, Callable[[int | float, str], int | float]] = {
+    "sin": _trig_sin,
+    "cos": _trig_cos,
+    "tan": _trig_tan,
+    "asin": _trig_asin,
+    "acos": _trig_acos,
+    "atan": _trig_atan,
 }
 
 _SAFE_CONSTANTS: dict[str, float] = {
     "pi": math.pi,
+    "e": math.e,
 }
 
 
+def _find_matching_paren_forward(text: str, open_idx: int) -> int:
+    depth = 0
+    for idx in range(open_idx, len(text)):
+        ch = text[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return -1
+
+
+def _find_matching_paren_backward(text: str, close_idx: int) -> int:
+    depth = 0
+    for idx in range(close_idx, -1, -1):
+        ch = text[idx]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return -1
+
+
+def _normalize_sqrt(text: str) -> str:
+    """Converte o símbolo '√' em chamadas seguras 'sqrt(...)' (incluindo √16 e √√16)."""
+    while "√" in text:
+        idx = text.rfind("√")
+        j = idx + 1
+        while j < len(text) and text[j].isspace():
+            j += 1
+        if j >= len(text):
+            raise CalcError("Expressão inválida")
+        if text[j] == "(":
+            text = text[:idx] + "sqrt(" + text[j + 1 :]
+            continue
+        match = _SQRT_ATOM_RE.match(text, j)
+        if not match:
+            raise CalcError("Expressão inválida")
+        atom_end = match.end()
+        if atom_end < len(text) and text[atom_end] == "(":
+            close_idx = _find_matching_paren_forward(text, atom_end)
+            if close_idx == -1:
+                raise CalcError("Expressão inválida")
+            atom_end = close_idx + 1
+        atom = text[j:atom_end]
+        text = text[:idx] + f"sqrt({atom})" + text[atom_end:]
+    return text
+
+
+def _normalize_factorial(text: str) -> str:
+    """Converte o operador pós-fixo '!' em 'factorial(...)' respeitando precedência."""
+    pos = 0
+    while True:
+        idx = text.find("!", pos)
+        if idx == -1:
+            return text
+        if idx + 1 < len(text) and text[idx + 1] == "=":
+            pos = idx + 2
+            continue
+        j = idx - 1
+        while j >= 0 and text[j].isspace():
+            j -= 1
+        if j < 0:
+            raise CalcError("Expressão inválida")
+        if text[j] == ")":
+            open_idx = _find_matching_paren_backward(text, j)
+            if open_idx == -1:
+                raise CalcError("Expressão inválida")
+            start = open_idx
+            while start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+                start -= 1
+        elif text[j].isalnum() or text[j] == ".":
+            start = j
+            while start > 0 and (text[start - 1].isalnum() or text[start - 1] in "._"):
+                start -= 1
+        else:
+            raise CalcError("Expressão inválida")
+        operand = text[start : j + 1].strip()
+        if not operand:
+            raise CalcError("Expressão inválida")
+        replacement = f"factorial({operand})"
+        text = text[:start] + replacement + text[idx + 1 :]
+        pos = start + len(replacement)
+
+
 def normalize_expression(expression: str) -> str:
-    """Normaliza símbolos visuais e palavras-chave bitwise para sintaxe AST Python."""
+    """Normaliza símbolos visuais e palavras-chave bitwise/científicas para sintaxe AST Python."""
     text = expression.strip()
     if not text:
         raise CalcError("Expressão vazia")
@@ -71,11 +231,21 @@ def normalize_expression(expression: str) -> str:
         .replace(",", ".")
     )
 
+    # Normaliza constante π (com multiplicação implícita segura ex: 2π -> 2*pi)
+    text = re.sub(r"(?<=[\d\)!π])π", "*π", text)
+    text = re.sub(r"π(?=[\d\(√])", "π*", text)
+    text = text.replace("π", "pi")
+
     # Converte '^' em exponenciação ('**') antes de mapear 'XOR' para '^'
     text = text.replace("^", "**")
 
     for pattern, replacement in _KEYWORD_OPS:
         text = pattern.sub(replacement, text)
+
+    # Converte raiz quadrada '√' e operador fatorial pós-fixo '!'
+    text = re.sub(r"(?<=[\d\)!])√", "*√", text)
+    text = _normalize_sqrt(text)
+    text = _normalize_factorial(text)
 
     return text
 
@@ -131,9 +301,9 @@ def _require_int(value: int | float) -> int:
     return value
 
 
-def _eval_node(node: ast.AST) -> int | float:
+def _eval_node(node: ast.AST, angle_mode: str = ANGLE_RAD) -> int | float:
     if isinstance(node, ast.Expression):
-        return _eval_node(node.body)
+        return _eval_node(node.body, angle_mode)
 
     if isinstance(node, ast.Constant):
         if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
@@ -147,7 +317,7 @@ def _eval_node(node: ast.AST) -> int | float:
         raise CalcError(f"Símbolo não suportado: {node.id}")
 
     if isinstance(node, ast.UnaryOp):
-        operand = _eval_node(node.operand)
+        operand = _eval_node(node.operand, angle_mode)
         if isinstance(node.op, ast.UAdd):
             return _normalize_number(+operand)
         if isinstance(node.op, ast.USub):
@@ -157,8 +327,8 @@ def _eval_node(node: ast.AST) -> int | float:
         raise CalcError("Operador unário não suportado")
 
     if isinstance(node, ast.BinOp):
-        left = _eval_node(node.left)
-        right = _eval_node(node.right)
+        left = _eval_node(node.left, angle_mode)
+        right = _eval_node(node.right, angle_mode)
         op = node.op
 
         if isinstance(op, ast.Add):
@@ -229,20 +399,29 @@ def _eval_node(node: ast.AST) -> int | float:
             or len(node.args) != 1
         ):
             raise CalcError("Chamada não suportada")
-        fn = _SAFE_FUNCTIONS.get(node.func.id.lower())
-        if fn is None:
+        fn_name = node.func.id.lower()
+        trig_fn = _TRIG_FUNCTIONS.get(fn_name)
+        fn = _SAFE_FUNCTIONS.get(fn_name)
+        if trig_fn is None and fn is None:
             raise CalcError(f"Função não suportada: {node.func.id}")
-        arg = _eval_node(node.args[0])
+        arg = _eval_node(node.args[0], angle_mode)
         try:
-            return _normalize_number(fn(arg))
+            raw_val = trig_fn(arg, angle_mode) if trig_fn is not None else fn(arg)
+            return _normalize_number(raw_val)
+        except CalcError:
+            raise
         except (ValueError, OverflowError) as exc:
             raise CalcError("Domínio matemático inválido") from exc
 
     raise CalcError("Expressão não suportada")
 
 
-def evaluate_expression(expression: str) -> CalcResult:
+def evaluate_expression(expression: str, *, angle_mode: str = ANGLE_RAD) -> CalcResult:
     """Avalia uma expressão matemática/computacional de forma segura via AST."""
+    mode = angle_mode.lower()
+    if mode not in (ANGLE_RAD, ANGLE_DEG):
+        raise CalcError(f"Modo angular inválido: {angle_mode}")
+
     normalized = normalize_expression(expression)
     try:
         tree = ast.parse(normalized, mode="eval")
@@ -252,7 +431,7 @@ def evaluate_expression(expression: str) -> CalcResult:
     if sum(1 for _ in ast.walk(tree)) > MAX_AST_NODES:
         raise CalcError("Expressão muito complexa")
 
-    value = _eval_node(tree)
+    value = _eval_node(tree, mode)
     is_int = isinstance(value, int)
     bin_str: str | None = None
     hex_str: str | None = None

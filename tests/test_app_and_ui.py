@@ -438,6 +438,108 @@ class AppAndUiTests(unittest.TestCase):
         panel2.calculator.toggle_collapsed()
         self.assertFalse(panel2.calculator.is_collapsed)
 
+    def test_right_sidebar_calculator_scientific_mode_and_deg_rad(self) -> None:
+        settings_ini = self.root / "right_calc_sci.ini"
+        settings = QSettings(str(settings_ini), QSettings.Format.IniFormat)
+
+        panel = self._track(RightSidebar(settings=settings))
+        panel.resize(270, 900)
+        panel.apply_theme(theme.palette(theme.LIGHT))
+        calc = panel.calculator
+
+        # Estado inicial: modo básico, radianos por padrão
+        self.assertEqual(calc.calc_mode, "basic")
+        self.assertFalse(calc.is_bitwise_visible)
+        self.assertFalse(calc.is_scientific_visible)
+        self.assertEqual(calc.angle_mode, "rad")
+        self.assertEqual(calc.angle_mode_btn.text(), "RAD")
+        self.assertFalse(calc.bitwise_row_widget.isVisibleTo(calc))
+        self.assertFalse(calc.scientific_row_widget.isVisibleTo(calc))
+
+        # Alterna para BIT e depois diretamente para SCI
+        calc.bitwise_toggle_btn.click()
+        self.assertTrue(calc.is_bitwise_visible)
+        self.assertFalse(calc.is_scientific_visible)
+        self.assertTrue(calc.bitwise_row_widget.isVisibleTo(calc))
+        self.assertFalse(calc.scientific_row_widget.isVisibleTo(calc))
+
+        calc.scientific_toggle_btn.click()
+        self.assertFalse(calc.is_bitwise_visible)
+        self.assertTrue(calc.is_scientific_visible)
+        self.assertFalse(calc.bitwise_row_widget.isVisibleTo(calc))
+        self.assertTrue(calc.scientific_row_widget.isVisibleTo(calc))
+        self.assertFalse(calc.bitwise_toggle_btn.isChecked())
+        self.assertTrue(calc.scientific_toggle_btn.isChecked())
+
+        # Verifica todos os botões científicos solicitados
+        for label in ("sin", "cos", "tan", "log", "ln", "√", "π", "e", "!"):
+            self.assertIn(label, calc.scientific_buttons)
+
+        # Avaliação via botões em modo RAD (padrão): sin(π / 2) = 1
+        calc.scientific_buttons["sin"].click()
+        calc.scientific_buttons["π"].click()
+        calc.keypad_buttons["÷"].click()
+        calc.keypad_buttons["2"].click()
+        calc.keypad_buttons[")"].click()
+        calc.keypad_buttons["="].click()
+        self.assertEqual(calc.display.text(), "1")
+
+        # Fatorial pós-fixo continuando a partir do resultado: 5 -> = -> ! -> = -> 120
+        calc.keypad_buttons["5"].click()
+        calc.keypad_buttons["="].click()
+        calc.scientific_buttons["!"].click()
+        self.assertEqual(calc.display.text(), "5!")
+        calc.keypad_buttons["="].click()
+        self.assertEqual(calc.display.text(), "120")
+
+        # ln(e) = 1 e √(81) = 9 e log(1000) = 3
+        calc.scientific_buttons["ln"].click()
+        calc.scientific_buttons["e"].click()
+        calc.keypad_buttons[")"].click()
+        calc.keypad_buttons["="].click()
+        self.assertEqual(calc.display.text(), "1")
+
+        calc.scientific_buttons["√"].click()
+        calc.display.insert("81)")
+        calc.evaluate()
+        self.assertEqual(calc.display.text(), "9")
+
+        calc.scientific_buttons["log"].click()
+        calc.display.insert("1000)")
+        calc.evaluate()
+        self.assertEqual(calc.display.text(), "3")
+
+        # Alterna para DEG e valida sin(30) = 0.5 e cos(90) = 0
+        calc.angle_mode_btn.click()
+        self.assertEqual(calc.angle_mode, "deg")
+        self.assertEqual(calc.angle_mode_btn.text(), "DEG")
+
+        calc.display.setText("sin(30)")
+        calc.evaluate()
+        self.assertEqual(calc.display.text(), "0.5")
+
+        calc.display.setText("cos(90)")
+        calc.evaluate()
+        self.assertEqual(calc.display.text(), "0")
+
+        # Renderização em ambos os temas no modo científico
+        panel.grab()
+        panel.apply_theme(theme.palette(theme.DARK))
+        panel.grab()
+
+        # Persistência do modo SCI e DEG em QSettings
+        panel2 = self._track(RightSidebar(settings=settings))
+        self.assertEqual(panel2.calculator.calc_mode, "sci")
+        self.assertTrue(panel2.calculator.is_scientific_visible)
+        self.assertFalse(panel2.calculator.is_bitwise_visible)
+        self.assertEqual(panel2.calculator.angle_mode, "deg")
+        self.assertEqual(panel2.calculator.angle_mode_btn.text(), "DEG")
+
+        # Clicar novamente em SCI recolhe a barra extra voltando ao modo básico
+        panel2.calculator.scientific_toggle_btn.click()
+        self.assertEqual(panel2.calculator.calc_mode, "basic")
+        self.assertFalse(panel2.calculator.scientific_row_widget.isVisibleTo(panel2.calculator))
+
 
 if __name__ == "__main__":
     unittest.main()

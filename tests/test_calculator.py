@@ -78,6 +78,54 @@ class CalculatorEngineTests(unittest.TestCase):
         self.assertEqual(evaluate_expression("abs(-42)").value, 42)
         self.assertFalse(evaluate_expression("pi").is_integer)
 
+    def test_scientific_functions_constants_and_angle_modes(self) -> None:
+        import math
+
+        # Radianos por padrão
+        self.assertEqual(evaluate_expression("sin(pi / 2)").value, 1)
+        self.assertEqual(evaluate_expression("sin(π / 2)").value, 1)
+        self.assertEqual(evaluate_expression("cos(0)").value, 1)
+        self.assertEqual(evaluate_expression("cos(π)").value, -1)
+        self.assertAlmostEqual(evaluate_expression("tan(π / 4)").value, 1.0, places=12)
+        self.assertAlmostEqual(evaluate_expression("2π").value, 2 * math.pi, places=12)
+
+        # Modo graus (DEG)
+        self.assertAlmostEqual(evaluate_expression("sin(30)", angle_mode="deg").value, 0.5, places=12)
+        self.assertEqual(evaluate_expression("sin(30)", angle_mode="deg").formatted, "0.5")
+        self.assertEqual(evaluate_expression("sin(90)", angle_mode="deg").value, 1)
+        self.assertEqual(evaluate_expression("sin(180)", angle_mode="deg").value, 0)
+        self.assertEqual(evaluate_expression("cos(90)", angle_mode="deg").value, 0)
+        self.assertAlmostEqual(evaluate_expression("cos(60)", angle_mode="deg").value, 0.5, places=12)
+        self.assertEqual(evaluate_expression("tan(0)", angle_mode="deg").value, 0)
+        self.assertAlmostEqual(evaluate_expression("tan(45)", angle_mode="deg").value, 1.0, places=12)
+        with self.assertRaises(CalcError):
+            evaluate_expression("tan(90)", angle_mode="deg")
+
+        # Logaritmos, Euler, raiz quadrada visual e fatorial pós-fixo
+        self.assertEqual(evaluate_expression("log(1000)").value, 3)
+        self.assertEqual(evaluate_expression("ln(e)").value, 1)
+        self.assertEqual(evaluate_expression("ln(e^3)").value, 3)
+        self.assertAlmostEqual(evaluate_expression("e").value, math.e, places=12)
+        self.assertEqual(evaluate_expression("√(81)").value, 9)
+        self.assertEqual(evaluate_expression("√81").value, 9)
+        self.assertEqual(evaluate_expression("√√16").value, 2)
+        self.assertEqual(evaluate_expression("2√9").value, 6)
+        self.assertEqual(evaluate_expression("√(3^2 + 4^2)").value, 5)
+
+        self.assertEqual(evaluate_expression("0!").value, 1)
+        self.assertEqual(evaluate_expression("5!").value, 120)
+        self.assertEqual(evaluate_expression("(3 + 2)!").value, 120)
+        self.assertEqual(evaluate_expression("3!!").value, 720)
+        self.assertEqual(evaluate_expression("-5!").value, -120)
+        self.assertEqual(evaluate_expression("2^3!").value, 64)
+        self.assertEqual(evaluate_expression("√16!").value, 24)
+        self.assertEqual(evaluate_expression("10! / (7! * 3!)").value, 120)
+        self.assertEqual(evaluate_expression("factorial(6)").value, 720)
+
+        # Preserva literais hexadecimais com 'E' e notação científica com 'e'
+        self.assertEqual(evaluate_expression("0x1E").value, 30)
+        self.assertEqual(evaluate_expression("1e3").value, 1000)
+
     def test_security_and_error_guards(self) -> None:
         bad_expressions = [
             "",
@@ -99,6 +147,16 @@ class CalculatorEngineTests(unittest.TestCase):
             "'texto'",
             "True + 1",
             "sqrt(-1)",
+            "√(-9)",
+            "log(0)",
+            "log(-10)",
+            "ln(0)",
+            "ln(-1)",
+            "(-5)!",
+            "3.5!",
+            "200!",
+            "!",
+            "√",
             "1 + (2 *",
             "a" * 300,
         ]
@@ -106,6 +164,8 @@ class CalculatorEngineTests(unittest.TestCase):
             with self.subTest(expr=expr):
                 with self.assertRaises(CalcError):
                     evaluate_expression(expr)
+        with self.assertRaises(CalcError):
+            evaluate_expression("sin(1)", angle_mode="grad")
 
     def test_normalize_preserves_hex_literals(self) -> None:
         self.assertEqual(normalize_expression("0xFF + 0x0A"), "0xFF + 0x0A")

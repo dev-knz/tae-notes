@@ -559,7 +559,7 @@ QPushButton#CalcBaseBtn:hover {{
 QPushButton#CalcBaseBtn:pressed {{
     background: {p.selected};
 }}
-QPushButton#CalcBitBtn {{
+QPushButton#CalcBitBtn, QPushButton#CalcSciBtn {{
     background: {p.hover};
     color: {p.muted};
     border: 1px solid {p.border};
@@ -569,12 +569,29 @@ QPushButton#CalcBitBtn {{
     font-size: 10px;
     font-weight: 600;
 }}
-QPushButton#CalcBitBtn:hover {{
+QPushButton#CalcBitBtn:hover, QPushButton#CalcSciBtn:hover {{
     background: {p.selected};
     color: {p.text_strong};
     border-color: {p.accent};
 }}
-QPushButton#CalcBitBtn:pressed {{
+QPushButton#CalcBitBtn:pressed, QPushButton#CalcSciBtn:pressed {{
+    background: {p.selected};
+}}
+QPushButton#CalcAngleBtn {{
+    background: {p.sidebar_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.accent};
+    border-radius: 5px;
+    padding: 2px 2px;
+    font-family: {MONO_FONT};
+    font-size: 9.5px;
+    font-weight: 700;
+}}
+QPushButton#CalcAngleBtn:hover {{
+    background: {p.hover};
+    border-color: {p.text_strong};
+}}
+QPushButton#CalcAngleBtn:pressed {{
     background: {p.selected};
 }}
 QPushButton#CalcDigitBtn {{

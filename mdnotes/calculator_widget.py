@@ -20,14 +20,30 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
-from .calculator import CalcError, CalcResult, evaluate_expression
+from .calculator import ANGLE_DEG, ANGLE_RAD, CalcError, CalcResult, evaluate_expression
 from .theme import Palette
 
 MAX_HISTORY_ITEMS = 30
 COMPACT_VISIBLE_HISTORY = 3
 HISTORY_ROW_HEIGHT = 18
 
-_BINARY_OPERATORS = {"+", "-", "*", "/", "^", " AND ", " OR ", " XOR ", " << ", " >> "}
+CALC_MODE_BASIC = "basic"
+CALC_MODE_BIT = "bit"
+CALC_MODE_SCI = "sci"
+
+_CONTINUATION_OPERATORS = {
+    "+",
+    "-",
+    "*",
+    "/",
+    "^",
+    "!",
+    " AND ",
+    " OR ",
+    " XOR ",
+    " << ",
+    " >> ",
+}
 
 
 class _ElidingButton(QPushButton):
@@ -146,9 +162,18 @@ class StudyCalculatorWidget(QWidget):
         self._collapsed: bool = bool(
             self._settings.value("calculatorCollapsed", False, bool)
         )
-        self._bitwise_visible: bool = bool(
-            self._settings.value("calculatorBitwise", False, bool)
-        )
+        raw_mode = str(self._settings.value("calculatorMode", "", str) or "").lower()
+        if raw_mode in (CALC_MODE_BASIC, CALC_MODE_BIT, CALC_MODE_SCI):
+            self._calc_mode: str = raw_mode
+        else:
+            legacy_bit = bool(self._settings.value("calculatorBitwise", False, bool))
+            self._calc_mode = CALC_MODE_BIT if legacy_bit else CALC_MODE_BASIC
+
+        raw_angle = str(
+            self._settings.value("calculatorAngleMode", ANGLE_RAD, str) or ANGLE_RAD
+        ).lower()
+        self._angle_mode: str = raw_angle if raw_angle in (ANGLE_RAD, ANGLE_DEG) else ANGLE_RAD
+
         self._just_evaluated: bool = False
         self._history: list[tuple[str, str]] = []
         self._current_bin: str | None = None
@@ -164,7 +189,8 @@ class StudyCalculatorWidget(QWidget):
 
         self._build_ui()
         self._apply_collapsed_state(save=False)
-        self._apply_bitwise_state(save=False)
+        self._apply_mode_state(save=False)
+        self._apply_angle_mode_state(save=False)
 
     # ------------------------------------------------------------------ #
     # Construção da interface                                            #
@@ -181,12 +207,26 @@ class StudyCalculatorWidget(QWidget):
         self.bitwise_toggle_btn = QPushButton("BIT")
         self.bitwise_toggle_btn.setObjectName("CalcModeToggle")
         self.bitwise_toggle_btn.setCheckable(True)
-        self.bitwise_toggle_btn.setChecked(self._bitwise_visible)
-        self.bitwise_toggle_btn.setFixedSize(36, 20)
+        self.bitwise_toggle_btn.setChecked(self._calc_mode == CALC_MODE_BIT)
+        self.bitwise_toggle_btn.setFixedSize(34, 20)
         self.bitwise_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.bitwise_toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.bitwise_toggle_btn.setToolTip("Mostrar / ocultar operações bitwise (AND, OR, XOR, <<, >>)")
+        self.bitwise_toggle_btn.setToolTip(
+            "Modo programador — operações bitwise (AND, OR, XOR, <<, >>)"
+        )
         self.bitwise_toggle_btn.toggled.connect(self.set_bitwise_visible)
+
+        self.scientific_toggle_btn = QPushButton("SCI")
+        self.scientific_toggle_btn.setObjectName("CalcModeToggle")
+        self.scientific_toggle_btn.setCheckable(True)
+        self.scientific_toggle_btn.setChecked(self._calc_mode == CALC_MODE_SCI)
+        self.scientific_toggle_btn.setFixedSize(34, 20)
+        self.scientific_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.scientific_toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scientific_toggle_btn.setToolTip(
+            "Modo científico — funções matemáticas (sin, cos, tan, log, ln, √, π, e, !)"
+        )
+        self.scientific_toggle_btn.toggled.connect(self.set_scientific_visible)
 
         self.collapse_btn = QToolButton()
         self.collapse_btn.setIconSize(QSize(14, 14))
@@ -197,9 +237,10 @@ class StudyCalculatorWidget(QWidget):
         self._header_widget = QWidget(self)
         header = QHBoxLayout(self._header_widget)
         header.setContentsMargins(14, 8, 10, 6)
-        header.setSpacing(4)
+        header.setSpacing(3)
         header.addWidget(self.title_label, 1)
         header.addWidget(self.bitwise_toggle_btn)
+        header.addWidget(self.scientific_toggle_btn)
         header.addWidget(self.collapse_btn)
 
         # Card principal (mesmo estilo de #PomodoroCard)
@@ -340,6 +381,62 @@ class StudyCalculatorWidget(QWidget):
             bit_layout.addWidget(btn, 1)
             self.bitwise_buttons[label] = btn
 
+        # Painel científico compacto (2 linhas x 5 colunas: sin/cos/tan/log/ln + RAD/DEG, √, π, e, !)
+        self.scientific_row_widget = QWidget(self.card)
+        sci_layout = QGridLayout(self.scientific_row_widget)
+        sci_layout.setContentsMargins(0, 0, 0, 0)
+        sci_layout.setSpacing(3)
+        self.scientific_buttons: dict[str, QPushButton] = {}
+
+        sci_row_0 = (
+            ("sin", "sin(", "Seno"),
+            ("cos", "cos(", "Cosseno"),
+            ("tan", "tan(", "Tangente"),
+            ("log", "log(", "Logaritmo base 10"),
+            ("ln", "ln(", "Logaritmo natural (base e)"),
+        )
+        for col, (label, token, tip) in enumerate(sci_row_0):
+            btn = QPushButton(label, self.scientific_row_widget)
+            btn.setObjectName("CalcSciBtn")
+            btn.setFixedHeight(22)
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setToolTip(tip)
+            btn.clicked.connect(lambda _=False, t=token: self._on_token_clicked(t))
+            sci_layout.addWidget(btn, 0, col)
+            self.scientific_buttons[label] = btn
+
+        self.angle_mode_btn = QPushButton("RAD", self.scientific_row_widget)
+        self.angle_mode_btn.setObjectName("CalcAngleBtn")
+        self.angle_mode_btn.setFixedHeight(22)
+        self.angle_mode_btn.setMinimumWidth(0)
+        self.angle_mode_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.angle_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.angle_mode_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.angle_mode_btn.clicked.connect(self.toggle_angle_mode)
+        sci_layout.addWidget(self.angle_mode_btn, 1, 0)
+
+        sci_row_1 = (
+            ("√", "√(", "Raiz quadrada"),
+            ("π", "π", "Constante pi (π)"),
+            ("e", "e", "Constante de Euler (e)"),
+            ("!", "!", "Fatorial (n!)"),
+        )
+        for col_offset, (label, token, tip) in enumerate(sci_row_1, start=1):
+            btn = QPushButton(label, self.scientific_row_widget)
+            btn.setObjectName("CalcSciBtn")
+            btn.setFixedHeight(22)
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setToolTip(tip)
+            btn.clicked.connect(lambda _=False, t=token: self._on_token_clicked(t))
+            sci_layout.addWidget(btn, 1, col_offset)
+            self.scientific_buttons[label] = btn
+
         # Teclado numérico compacto (4 colunas x 5 linhas) para uso com caneta
         keypad = QGridLayout()
         keypad.setContentsMargins(0, 0, 0, 0)
@@ -381,6 +478,7 @@ class StudyCalculatorWidget(QWidget):
         card_layout.addWidget(self.error_label)
         card_layout.addWidget(self.base_row_widget)
         card_layout.addWidget(self.bitwise_row_widget)
+        card_layout.addWidget(self.scientific_row_widget)
         card_layout.addLayout(keypad)
 
         self.card_wrap_widget = QWidget(self)
@@ -396,7 +494,7 @@ class StudyCalculatorWidget(QWidget):
         root_layout.addWidget(self.card_wrap_widget, 1)
 
     # ------------------------------------------------------------------ #
-    # Propriedades e estado retrátil / modo bitwise                      #
+    # Propriedades e estado retrátil / modos BIT e SCI                   #
     # ------------------------------------------------------------------ #
 
     @property
@@ -404,8 +502,20 @@ class StudyCalculatorWidget(QWidget):
         return self._collapsed
 
     @property
+    def calc_mode(self) -> str:
+        return self._calc_mode
+
+    @property
     def is_bitwise_visible(self) -> bool:
-        return self._bitwise_visible
+        return self._calc_mode == CALC_MODE_BIT
+
+    @property
+    def is_scientific_visible(self) -> bool:
+        return self._calc_mode == CALC_MODE_SCI
+
+    @property
+    def angle_mode(self) -> str:
+        return self._angle_mode
 
     @property
     def current_bin(self) -> str | None:
@@ -428,6 +538,7 @@ class StudyCalculatorWidget(QWidget):
     def _apply_collapsed_state(self, *, save: bool) -> None:
         self.card_wrap_widget.setVisible(not self._collapsed)
         self.bitwise_toggle_btn.setVisible(not self._collapsed)
+        self.scientific_toggle_btn.setVisible(not self._collapsed)
         self.collapse_btn.setToolTip(
             "Expandir calculadora" if self._collapsed else "Recolher calculadora"
         )
@@ -446,18 +557,67 @@ class StudyCalculatorWidget(QWidget):
             self._settings.setValue("calculatorCollapsed", self._collapsed)
         self.collapsedChanged.emit(self._collapsed)
 
-    def set_bitwise_visible(self, visible: bool) -> None:
-        self._bitwise_visible = bool(visible)
-        self._apply_bitwise_state(save=True)
+    def set_calc_mode(self, mode: str) -> None:
+        normalized = mode.lower()
+        if normalized not in (CALC_MODE_BASIC, CALC_MODE_BIT, CALC_MODE_SCI):
+            return
+        self._calc_mode = normalized
+        self._apply_mode_state(save=True)
 
-    def _apply_bitwise_state(self, *, save: bool) -> None:
-        self.bitwise_row_widget.setVisible(self._bitwise_visible)
-        if self.bitwise_toggle_btn.isChecked() != self._bitwise_visible:
+    def set_bitwise_visible(self, visible: bool) -> None:
+        if visible:
+            self.set_calc_mode(CALC_MODE_BIT)
+        elif self._calc_mode == CALC_MODE_BIT:
+            self.set_calc_mode(CALC_MODE_BASIC)
+
+    def set_scientific_visible(self, visible: bool) -> None:
+        if visible:
+            self.set_calc_mode(CALC_MODE_SCI)
+        elif self._calc_mode == CALC_MODE_SCI:
+            self.set_calc_mode(CALC_MODE_BASIC)
+
+    def _apply_mode_state(self, *, save: bool) -> None:
+        is_bit = self._calc_mode == CALC_MODE_BIT
+        is_sci = self._calc_mode == CALC_MODE_SCI
+        self.bitwise_row_widget.setVisible(is_bit)
+        self.scientific_row_widget.setVisible(is_sci)
+
+        if self.bitwise_toggle_btn.isChecked() != is_bit:
             self.bitwise_toggle_btn.blockSignals(True)
-            self.bitwise_toggle_btn.setChecked(self._bitwise_visible)
+            self.bitwise_toggle_btn.setChecked(is_bit)
             self.bitwise_toggle_btn.blockSignals(False)
+
+        if self.scientific_toggle_btn.isChecked() != is_sci:
+            self.scientific_toggle_btn.blockSignals(True)
+            self.scientific_toggle_btn.setChecked(is_sci)
+            self.scientific_toggle_btn.blockSignals(False)
+
         if save:
-            self._settings.setValue("calculatorBitwise", self._bitwise_visible)
+            self._settings.setValue("calculatorMode", self._calc_mode)
+            self._settings.setValue("calculatorBitwise", is_bit)
+
+    def set_angle_mode(self, mode: str) -> None:
+        normalized = mode.lower()
+        if normalized not in (ANGLE_RAD, ANGLE_DEG):
+            return
+        self._angle_mode = normalized
+        self._apply_angle_mode_state(save=True)
+        self._update_live_bases()
+
+    def toggle_angle_mode(self) -> None:
+        next_mode = ANGLE_DEG if self._angle_mode == ANGLE_RAD else ANGLE_RAD
+        self.set_angle_mode(next_mode)
+
+    def _apply_angle_mode_state(self, *, save: bool) -> None:
+        is_deg = self._angle_mode == ANGLE_DEG
+        self.angle_mode_btn.setText("DEG" if is_deg else "RAD")
+        self.angle_mode_btn.setToolTip(
+            "Ângulos em graus (DEG) — clique para alternar para radianos (RAD)"
+            if is_deg
+            else "Ângulos em radianos (RAD) — clique para alternar para graus (DEG)"
+        )
+        if save:
+            self._settings.setValue("calculatorAngleMode", self._angle_mode)
 
     def focus_display(self) -> None:
         if self._collapsed:
@@ -484,11 +644,11 @@ class StudyCalculatorWidget(QWidget):
     def _on_token_clicked(self, token: str) -> None:
         self._clear_error()
         if self._just_evaluated:
-            if token in _BINARY_OPERATORS:
+            if token in _CONTINUATION_OPERATORS:
                 # Continua a partir do resultado anterior
                 self.display.setCursorPosition(len(self.display.text()))
             else:
-                # Novo dígito/parêntese inicia nova conta
+                # Novo dígito/função/constante inicia nova conta
                 self.display.clear()
             self._just_evaluated = False
 
@@ -511,7 +671,7 @@ class StudyCalculatorWidget(QWidget):
             self._set_bases(None, None)
             return None
         try:
-            result = evaluate_expression(raw)
+            result = evaluate_expression(raw, angle_mode=self._angle_mode)
         except CalcError as exc:
             self._show_error(str(exc))
             self._set_bases(None, None)
@@ -523,7 +683,7 @@ class StudyCalculatorWidget(QWidget):
         self.display.setCursorPosition(len(result.formatted))
         self._set_bases(result.bin_str, result.hex_str)
 
-        # Registra no mini histórico quando houve uma expressão diferente do resultado puro
+        # Registra no histórico quando houve uma expressão diferente do resultado puro
         if raw != result.formatted:
             self._push_history(raw, result.formatted)
         self.evaluated.emit(result)
@@ -586,7 +746,7 @@ class StudyCalculatorWidget(QWidget):
             self._set_bases(None, None)
             return
         try:
-            res = evaluate_expression(raw)
+            res = evaluate_expression(raw, angle_mode=self._angle_mode)
         except CalcError:
             self._set_bases(None, None)
             return
