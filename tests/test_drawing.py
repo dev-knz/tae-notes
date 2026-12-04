@@ -19,13 +19,22 @@ from PySide6.QtWidgets import QApplication
 from mdnotes import storage, theme
 from mdnotes.drawing_canvas import (
     DRAW_HOLD_DELAY_MS,
+    LASER_FALLBACK_DARK,
+    LASER_FALLBACK_LIGHT,
+    LASER_TICK_MS,
+    LASER_TRAIL_DURATION_S,
     TOOL_ERASER,
+    TOOL_LASER,
     TOOL_PEN,
     TOOL_SELECT,
     Z_HIGHLIGHTER,
     Z_IMAGE,
+    Z_LASER,
+    Z_LASER_DOT,
     Z_PEN,
     DrawingCanvas,
+    LaserDotItem,
+    LaserSegmentItem,
     StrokeItem,
 )
 from mdnotes.drawing_view import PEN_SETTINGS_KEY, DrawingView
@@ -673,6 +682,82 @@ class DrawingCanvasTests(unittest.TestCase):
         for pen, _path in var_item._width_buckets.values():
             self.assertEqual(pen.color().name(), dark_hex)
 
+    def test_laser_pointer_trail_dot_fadeout_and_scene_cleanup(self) -> None:
+        c = self.canvas
+        c.set_tool(TOOL_LASER)
+        self.assertEqual(c.tool, TOOL_LASER)
+        self.assertEqual(c._laser_timer.interval(), LASER_TICK_MS)
+        self.assertAlmostEqual(LASER_TRAIL_DURATION_S, 1.2, places=2)
+
+        # Com cor padrão "ink", usa ciano de alto contraste adaptado ao tema claro/escuro
+        self.assertEqual(c._laser_color().name().lower(), LASER_FALLBACK_LIGHT)
+        c.set_theme(theme.palette(theme.DARK))
+        self.assertEqual(c._laser_color().name().lower(), LASER_FALLBACK_DARK)
+        c.set_theme(theme.palette(theme.LIGHT))
+
+        # Selecionar cor na paleta reflete na cor do laser
+        c.set_color("orange")
+        self.assertNotEqual(c._laser_color().name().lower(), LASER_FALLBACK_LIGHT)
+
+        # Movimento com caneta (tabletEvent): cria ponto brilhante e segmentos acima da tinta
+        c._last_tablet_ts = 0.0
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 120, 140, 0.7))
+        self.assertTrue(c.has_laser_dot)
+        self.assertTrue(c._laser_timer.isActive())
+        for i in range(1, 10):
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 120 + i * 18, 140 + i * 8, 0.7))
+        self.assertGreater(c.laser_segment_count, 0)
+        self.assertEqual(c.stroke_count, 0)
+        self.assertEqual(self.added, [])
+
+        scene_items = c.scene().items()
+        dots = [it for it in scene_items if isinstance(it, LaserDotItem)]
+        segs = [it for it in scene_items if isinstance(it, LaserSegmentItem)]
+        self.assertEqual(len(dots), 1)
+        self.assertEqual(len(segs), c.laser_segment_count)
+        self.assertGreater(Z_LASER, Z_PEN)
+        self.assertGreater(Z_LASER_DOT, Z_LASER)
+        self.assertEqual(dots[0].zValue(), Z_LASER_DOT)
+        self.assertEqual(segs[0].zValue(), Z_LASER)
+
+        # Renderiza nos temas claro e escuro sem falhas
+        self.assertFalse(c.grab().isNull())
+        c.set_theme(theme.palette(theme.DARK))
+        self.assertFalse(c.grab().isNull())
+
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 282, 212, 0.0))
+
+        # Após ~220ms via QTimer real: opacidade dos segmentos reduziu gradualmente
+        QTest.qWait(220)
+        self.assertGreater(c.laser_segment_count, 0)
+        self.assertLess(c._laser_segments[0].opacity(), 0.95)
+        self.assertGreater(c._laser_segments[0].opacity(), 0.05)
+
+        # Após soltar + duração do ponto (~350ms total), ponto principal já desapareceu da cena
+        QTest.qWait(180)
+        self.assertFalse(c.has_laser_dot)
+
+        # Após 1,2s totais, todos os segmentos desaparecem da QGraphicsScene e o timer para
+        QTest.qWait(950)
+        self.assertEqual(c.laser_segment_count, 0)
+        self.assertFalse(c.has_laser_dot)
+        self.assertFalse(c._laser_timer.isActive())
+        self.assertFalse(any(isinstance(it, (LaserDotItem, LaserSegmentItem)) for it in c.scene().items()))
+
+        # Fallback por mouse pressionado também gera ponto e rastro efêmeros
+        c._last_tablet_ts = 0.0
+        QTest.mousePress(c.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(160, 200))
+        self.assertTrue(c.has_laser_dot)
+        for dx in (20, 45, 75, 110):
+            QTest.mouseMove(c.viewport(), QPoint(160 + dx, 200 + dx // 2))
+        QTest.mouseRelease(c.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(270, 255))
+        self.assertGreater(c.laser_segment_count, 0)
+        self.assertEqual(c.stroke_count, 0)
+        c.clear_laser()
+        self.assertEqual(c.laser_segment_count, 0)
+        self.assertFalse(c.has_laser_dot)
+        self.assertFalse(c._laser_timer.isActive())
+
 
 class DrawingViewTests(unittest.TestCase):
     @classmethod
@@ -1203,6 +1288,82 @@ class DrawingViewTests(unittest.TestCase):
         self.assertTrue((self.root / img.src).is_file())
         self.assertAlmostEqual(img.width, 200.0, delta=1.0)
         self.assertAlmostEqual(img.height, 120.0, delta=1.0)
+
+    def test_laser_toolbar_button_isolation_from_undo_counter_and_persistence(self) -> None:
+        v = self.view
+        path = storage.create_drawing(self.root, "LaserIsolado")
+        v.load_file(path)
+
+        # Desenha 1 traço real de caneta e salva no disco
+        self._draw(160)
+        self.assertTrue(v.flush())
+        self.assertFalse(v.is_dirty)
+        self.assertEqual(v.canvas.stroke_count, 1)
+        saved_before = storage.read_note(path)
+
+        # Ícone da ponteira laser existe e renderiza nos temas claro e escuro
+        for name in (theme.LIGHT, theme.DARK):
+            v.apply_theme(theme.palette(name))
+            self.assertFalse(v.laser_btn.icon().isNull())
+            self.assertFalse(v.grab().isNull())
+
+        # Abrir popover da caneta e clicar no Laser fecha o popover e ativa TOOL_LASER
+        v.pen_btn.click()
+        self.assertTrue(v.pen_popover.isVisible())
+        v.laser_btn.click()
+        self.assertFalse(v.pen_popover.isVisible())
+        self.assertEqual(v.canvas.tool, TOOL_LASER)
+        self.assertTrue(v.laser_btn.isChecked())
+        self.assertFalse(v.pen_btn.isChecked())
+        self.assertFalse(v.eraser_btn.isChecked())
+        self.assertFalse(v.select_btn.isChecked())
+
+        # Trocar cor na paleta enquanto Laser está ativo mantém Laser selecionado
+        v.color_btns["red"].click()
+        self.assertEqual(v.canvas.tool, TOOL_LASER)
+        self.assertEqual(v.canvas.color, "red")
+        self.assertTrue(v.laser_btn.isChecked())
+
+        meta_events: list[tuple[int, bool]] = []
+        v.metaChanged.connect(lambda count, dirty: meta_events.append((count, dirty)))
+        undo_count_before = v._undo.count()
+        undo_index_before = v._undo.index()
+
+        # Usa a ponteira laser via tabletEvent e mouseEvent sobre o canvas
+        c = v.canvas
+        c._last_tablet_ts = 0.0
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 130, 220, 0.8))
+        for i in range(1, 8):
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 130 + i * 20, 220 + i * 6, 0.8))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 270, 262, 0.0))
+
+        c._last_tablet_ts = 0.0
+        QTest.mousePress(c.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(180, 300))
+        for dx in (25, 55, 90):
+            QTest.mouseMove(c.viewport(), QPoint(180 + dx, 300 - dx // 3))
+        QTest.mouseRelease(c.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(270, 270))
+
+        self.assertGreater(c.laser_segment_count, 0)
+
+        # Isolamento estrito: não altera contador, não emite metaChanged, não suja arquivo, não entra no Undo
+        self.assertEqual(c.stroke_count, 1)
+        self.assertEqual(meta_events, [])
+        self.assertFalse(v.is_dirty)
+        self.assertFalse(v._save_timer.isActive())
+        self.assertEqual(v._undo.count(), undo_count_before)
+        self.assertEqual(v._undo.index(), undo_index_before)
+
+        # Exportação e disco permanecem idênticos (nunca salva rastro do laser no .taedraw)
+        self.assertEqual(sum(len(p.strokes) for p in c.export_pages()), 1)
+        self.assertTrue(v.flush())
+        self.assertEqual(storage.read_note(path), saved_before)
+        self.assertEqual(len(loads_document(storage.read_note(path)).strokes), 1)
+
+        # Ctrl+Z / Ctrl+Y continua operando exclusivamente sobre o traço real de caneta
+        v.undo()
+        self.assertEqual(c.stroke_count, 0)
+        v.redo()
+        self.assertEqual(c.stroke_count, 1)
 
 
 class ShapeRecognitionTests(unittest.TestCase):

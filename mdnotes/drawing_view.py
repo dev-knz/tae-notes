@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons, storage
-from .drawing_canvas import MIN_IMAGE_SIZE, TOOL_ERASER, TOOL_PEN, TOOL_SELECT, DrawingCanvas
+from .drawing_canvas import MIN_IMAGE_SIZE, TOOL_ERASER, TOOL_LASER, TOOL_PEN, TOOL_SELECT, DrawingCanvas
 from .drawing_model import (
     BACKGROUNDS,
     COLOR_TOKENS,
@@ -344,7 +344,7 @@ class DrawingView(QWidget):
         row.setContentsMargins(5, 3, 5, 3)
         row.setSpacing(1)
 
-        # Ferramentas: caneta (com indicador de menu flutuante) / borracha / selecionar imagem
+        # Ferramentas: caneta (com indicador de menu flutuante) / borracha / selecionar imagem / laser
         self.pen_btn = self._tool_button(
             "Caneta — clique novamente para ajustar espessura, pressão e estabilização"
         )
@@ -352,17 +352,21 @@ class DrawingView(QWidget):
         self.pen_btn.installEventFilter(self)
         self.eraser_btn = self._tool_button("Borracha de traço (apaga o traço inteiro)")
         self.select_btn = self._tool_button("Selecionar / mover imagens  (Delete para remover)")
+        self.laser_btn = self._tool_button("Ponteira laser (rastro luminoso temporário)")
         tool_group = QButtonGroup(self)
         tool_group.setExclusive(True)
         tool_group.addButton(self.pen_btn)
         tool_group.addButton(self.eraser_btn)
         tool_group.addButton(self.select_btn)
+        tool_group.addButton(self.laser_btn)
         self.pen_btn.clicked.connect(self._on_pen_button_clicked)
         self.eraser_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_ERASER))
         self.select_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_SELECT))
+        self.laser_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_LASER))
         row.addWidget(self.pen_btn)
         row.addWidget(self.eraser_btn)
         row.addWidget(self.select_btn)
+        row.addWidget(self.laser_btn)
         row.addWidget(self._separator())
 
         # Cores
@@ -555,16 +559,19 @@ class DrawingView(QWidget):
 
     def hideEvent(self, event) -> None:
         self.hide_pen_popover()
+        self.canvas.clear_laser()
         super().hideEvent(event)
 
     def closeEvent(self, event) -> None:
         self.hide_pen_popover()
+        self.canvas.clear_laser()
         super().closeEvent(event)
 
     def _sync_toolbar_state(self) -> None:
         self.pen_btn.setChecked(self.canvas.tool == TOOL_PEN)
         self.eraser_btn.setChecked(self.canvas.tool == TOOL_ERASER)
         self.select_btn.setChecked(self.canvas.tool == TOOL_SELECT)
+        self.laser_btn.setChecked(self.canvas.tool == TOOL_LASER)
         for token, btn in self.color_btns.items():
             btn.setChecked(token == self.canvas.color)
         if self.canvas.is_highlighter:
@@ -625,7 +632,8 @@ class DrawingView(QWidget):
 
     def set_color(self, token: str) -> None:
         self.canvas.set_color(token)
-        self.canvas.set_tool(TOOL_PEN)
+        if self.canvas.tool != TOOL_LASER:
+            self.canvas.set_tool(TOOL_PEN)
         self.pen_popover.set_color(token)
         self._sync_toolbar_state()
 
@@ -984,6 +992,7 @@ class DrawingView(QWidget):
         self.pen_btn.setIcon(_pen_dropdown_icon(strong, p.muted))
         self.eraser_btn.setIcon(icons.icon("eraser", strong))
         self.select_btn.setIcon(icons.icon("pointer", strong))
+        self.laser_btn.setIcon(icons.icon("laser", strong))
         self.image_btn.setIcon(icons.icon("image_plus", strong))
         self.undo_btn.setIcon(icons.icon("undo", strong))
         self.redo_btn.setIcon(icons.icon("redo", strong))

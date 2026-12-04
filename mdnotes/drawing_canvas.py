@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QKeyEvent,
     QPainter,
@@ -21,6 +22,7 @@ from PySide6.QtGui import (
     QPixmap,
     QPointingDevice,
     QPolygonF,
+    QRadialGradient,
     QSurfaceFormat,
     QTabletEvent,
     QTransform,
@@ -64,6 +66,7 @@ from .theme import DARK, Palette
 TOOL_PEN = "pen"
 TOOL_ERASER = "eraser"
 TOOL_SELECT = "select"
+TOOL_LASER = "laser"
 
 MIN_SCALE = 0.25
 MAX_SCALE = 6.0
@@ -74,6 +77,12 @@ TABLET_MOUSE_GUARD_S = 0.15      # ignora mouse "fantasma" logo após eventos de
 DRAW_HOLD_DELAY_MS = 450         # tempo segurando parado para disparar Shape Snap
 DRAW_HOLD_TOLERANCE_PX = 3.0     # limiar de tremor em pixels de tela durante a espera
 SNAP_PULSE_DURATION_MS = 260     # duração do pulso visual sutil ao converter a forma
+LASER_TICK_MS = 16               # ~60 FPS para animação e fade-out suave do laser
+LASER_TRAIL_DURATION_S = 1.2     # duração do fade-out de cada segmento do rastro (1,2 s)
+LASER_DOT_FADE_DURATION_S = 0.28 # duração do fade-out do ponto principal após soltar
+LASER_MIN_DIST_PX = 3.0          # distância mínima em pixels de tela entre segmentos do rastro
+LASER_FALLBACK_LIGHT = "#0097b2" # ciano de alto contraste no papel claro quando a cor ativa é "ink"
+LASER_FALLBACK_DARK = "#22d3ee"  # ciano luminoso no papel escuro quando a cor ativa é "ink"
 PATTERN_SPACING = 42.0
 PAGE_GAP = 36.0                  # espaçamento vertical entre páginas consecutivas
 SCENE_MARGIN_X = 80.0
@@ -83,6 +92,8 @@ Z_PAGE = 0.0                     # container da página (filhos ficam acima orde
 Z_IMAGE = -10.0                  # imagens sempre atrás de marca-textos e tinta
 Z_HIGHLIGHTER = 1.0              # marca-texto sempre abaixo da tinta normal
 Z_PEN = 10.0                     # traços de caneta sempre acima do marca-texto
+Z_LASER = 100.0                  # rastro do laser sempre acima das páginas e traços
+Z_LASER_DOT = 101.0              # ponto brilhante do laser acima do rastro
 MIN_IMAGE_SIZE = 32.0            # dimensão mínima (em unidades de cena) ao redimensionar imagem
 HANDLE_SIZE_PX = 9.0             # tamanho visual das alças de redimensionamento em pixels de tela
 _EPS = 0.01  # QRectF nulo (largura/altura 0) é ignorado por united(); usa-se tamanho mínimo
@@ -668,6 +679,134 @@ class PageItem(QGraphicsItem):
         painter.drawRect(rect)
 
 
+def _blend_with_white(color: QColor, factor: float) -> QColor:
+    f = max(0.0, min(1.0, float(factor)))
+    inv = 1.0 - f
+    return QColor(
+        round(color.red() * inv + 255.0 * f),
+        round(color.green() * inv + 255.0 * f),
+        round(color.blue() * inv + 255.0 * f),
+        color.alpha(),
+    )
+
+
+def _laser_color_for(color_token: str, dark_surface: bool) -> QColor:
+    """Retorna uma cor luminosa de alto contraste para o laser baseada na paleta ativa."""
+    if color_token == DEFAULT_COLOR:
+        return QColor(LASER_FALLBACK_DARK if dark_surface else LASER_FALLBACK_LIGHT)
+    base = QColor(resolve_color(color_token, dark_surface))
+    h, s, v, _ = base.getHsvF()
+    if h < 0.0:
+        return QColor(LASER_FALLBACK_DARK if dark_surface else LASER_FALLBACK_LIGHT)
+    boosted_s = min(1.0, s * 1.35 + 0.15)
+    boosted_v = min(1.0, v * 1.15 + 0.08)
+    return QColor.fromHsvF(h, boosted_s, boosted_v, 1.0)
+
+
+class LaserSegmentItem(QGraphicsItem):
+    """Segmento efêmero do rastro da ponteira laser com brilho suave em camadas."""
+
+    def __init__(
+        self,
+        path: QPainterPath,
+        color: QColor,
+        base_width: float,
+        created_ts: float,
+        duration_s: float = LASER_TRAIL_DURATION_S,
+    ) -> None:
+        super().__init__()
+        self._path = path
+        self._color = QColor(color)
+        self._base_width = max(1.0, float(base_width))
+        self.created_ts = float(created_ts)
+        self.duration_s = max(0.05, float(duration_s))
+
+        outer_w = self._base_width * 3.4
+        mid_w = self._base_width * 2.0
+        core_w = self._base_width
+        hot_w = self._base_width * 0.42
+
+        outer_c = QColor(self._color)
+        outer_c.setAlphaF(0.16)
+        mid_c = QColor(self._color)
+        mid_c.setAlphaF(0.34)
+        core_c = QColor(self._color)
+        core_c.setAlphaF(0.88)
+        hot_c = _blend_with_white(self._color, 0.78)
+        hot_c.setAlphaF(0.96)
+
+        cap = Qt.PenCapStyle.FlatCap
+        join = Qt.PenJoinStyle.RoundJoin
+        self._pens = (
+            QPen(outer_c, outer_w, Qt.PenStyle.SolidLine, cap, join),
+            QPen(mid_c, mid_w, Qt.PenStyle.SolidLine, cap, join),
+            QPen(core_c, core_w, Qt.PenStyle.SolidLine, cap, join),
+            QPen(hot_c, hot_w, Qt.PenStyle.SolidLine, cap, join),
+        )
+        pad = outer_w / 2.0 + 2.0
+        self._bounds = path.boundingRect().adjusted(-pad, -pad, pad, pad)
+        self.setZValue(Z_LASER)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def boundingRect(self) -> QRectF:
+        return self._bounds
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for pen in self._pens:
+            painter.setPen(pen)
+            painter.drawPath(self._path)
+
+
+class LaserDotItem(QGraphicsItem):
+    """Ponto brilhante principal da ponteira laser na posição atual do cursor/caneta."""
+
+    def __init__(self, color: QColor, core_radius: float) -> None:
+        super().__init__()
+        self._color = QColor(color)
+        self._core_radius = max(1.5, float(core_radius))
+        self._outer_radius = self._core_radius * 3.2
+        self._brush = self._make_brush()
+        pad = self._outer_radius + 2.0
+        self._bounds = QRectF(-pad, -pad, 2.0 * pad, 2.0 * pad)
+        self.setZValue(Z_LASER_DOT)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def _make_brush(self) -> QBrush:
+        grad = QRadialGradient(QPointF(0.0, 0.0), self._outer_radius)
+        hot = _blend_with_white(self._color, 0.72)
+        hot.setAlpha(245)
+        mid = QColor(self._color)
+        mid.setAlpha(220)
+        soft = QColor(self._color)
+        soft.setAlpha(90)
+        edge = QColor(self._color)
+        edge.setAlpha(0)
+        grad.setColorAt(0.0, QColor(255, 255, 255, 255))
+        grad.setColorAt(0.20, hot)
+        grad.setColorAt(0.36, mid)
+        grad.setColorAt(0.62, soft)
+        grad.setColorAt(1.0, edge)
+        return QBrush(grad)
+
+    def set_color(self, color: QColor) -> None:
+        if color != self._color:
+            self._color = QColor(color)
+            self._brush = self._make_brush()
+            self.update()
+
+    def boundingRect(self) -> QRectF:
+        return self._bounds
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._brush)
+        r = self._outer_radius
+        painter.drawEllipse(QRectF(-r, -r, 2.0 * r, 2.0 * r))
+
+
 class DrawingCanvas(QGraphicsView):
     """Caderno vetorial multipágina (folhas em branco/pautadas + PDF), com caneta sensível à pressão, imagens, pan e zoom."""
 
@@ -777,6 +916,17 @@ class DrawingCanvas(QGraphicsView):
         self._pulse_timer.timeout.connect(self._tick_snap_pulse)
         self._pulse_item: StrokeItem | None = None
         self._pulse_started_ts = 0.0
+
+        # Estado efêmero da Ponteira Laser (nunca entra em _items, undo ou .taedraw)
+        self._laser_active = False
+        self._laser_last_pos: QPointF | None = None
+        self._laser_prev_mid: QPointF | None = None
+        self._laser_dot: LaserDotItem | None = None
+        self._laser_dot_release_ts: float | None = None
+        self._laser_segments: list[LaserSegmentItem] = []
+        self._laser_timer = QTimer(self)
+        self._laser_timer.setInterval(LASER_TICK_MS)
+        self._laser_timer.timeout.connect(self._tick_laser)
 
         self.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
         self._ensure_default_page()
@@ -1052,7 +1202,9 @@ class DrawingCanvas(QGraphicsView):
         return self._tool
 
     def set_tool(self, tool: str) -> None:
-        if tool in (TOOL_PEN, TOOL_ERASER, TOOL_SELECT):
+        if tool in (TOOL_PEN, TOOL_ERASER, TOOL_SELECT, TOOL_LASER):
+            if tool != TOOL_LASER and self._laser_active:
+                self.end_laser()
             self._tool = tool
             if tool != TOOL_SELECT:
                 self.select_image(None)
@@ -1271,6 +1423,7 @@ class DrawingCanvas(QGraphicsView):
     def clear_strokes(self, reset_pages: bool = True) -> None:
         self._hold_timer.stop()
         self._stop_snap_pulse()
+        self.clear_laser()
         self._current = None
         self._active_page = None
         self._ema_pos = None
@@ -1627,6 +1780,138 @@ class DrawingCanvas(QGraphicsView):
         return removed
 
     # ------------------------------------------------------------------ #
+    # Ponteira Laser (rastro luminoso efêmero, fora do histórico/disco)  #
+    # ------------------------------------------------------------------ #
+
+    @property
+    def laser_segment_count(self) -> int:
+        return len(self._laser_segments)
+
+    @property
+    def has_laser_dot(self) -> bool:
+        return self._laser_dot is not None
+
+    def _laser_color(self, scene_pos: QPointF | None = None) -> QColor:
+        dark_surface = self._dark
+        if scene_pos is not None and self._pages:
+            pi = self.page_for_scene_pos(scene_pos)
+            dark_surface = pi.is_dark_surface()
+        return _laser_color_for(self._color, dark_surface)
+
+    def clear_laser(self) -> None:
+        """Remove imediatamente todos os itens efêmeros do laser e para o timer."""
+        self._laser_timer.stop()
+        self._laser_active = False
+        self._laser_last_pos = None
+        self._laser_prev_mid = None
+        self._laser_dot_release_ts = None
+        for seg in self._laser_segments:
+            if seg.scene() is self._scene:
+                self._scene.removeItem(seg)
+        self._laser_segments.clear()
+        if self._laser_dot is not None:
+            if self._laser_dot.scene() is self._scene:
+                self._scene.removeItem(self._laser_dot)
+            self._laser_dot = None
+
+    def begin_laser(self, scene_pos: QPointF) -> None:
+        """Inicia a ponteira laser exibindo o ponto brilhante na posição atual."""
+        if self._laser_dot is not None:
+            if self._laser_dot.scene() is self._scene:
+                self._scene.removeItem(self._laser_dot)
+            self._laser_dot = None
+        self._laser_active = True
+        self._laser_dot_release_ts = None
+        self._laser_last_pos = QPointF(scene_pos)
+        self._laser_prev_mid = QPointF(scene_pos)
+        color = self._laser_color(scene_pos)
+        core_radius = 4.6 / max(self.scale_factor, 0.4)
+        dot = LaserDotItem(color, core_radius)
+        dot.setPos(scene_pos)
+        self._scene.addItem(dot)
+        self._laser_dot = dot
+        if not self._laser_timer.isActive():
+            self._laser_timer.start()
+
+    def extend_laser(self, scene_pos: QPointF) -> None:
+        """Move o ponto brilhante e adiciona um segmento suave ao rastro luminoso."""
+        if not self._laser_active or self._laser_last_pos is None or self._laser_prev_mid is None:
+            return
+        color = self._laser_color(scene_pos)
+        if self._laser_dot is not None:
+            self._laser_dot.set_color(color)
+            self._laser_dot.setPos(scene_pos)
+
+        last = self._laser_last_pos
+        min_dist = LASER_MIN_DIST_PX / max(self.scale_factor, 0.4)
+        if math.hypot(scene_pos.x() - last.x(), scene_pos.y() - last.y()) < min_dist:
+            return
+
+        mid = QPointF(0.5 * (last.x() + scene_pos.x()), 0.5 * (last.y() + scene_pos.y()))
+        path = QPainterPath(self._laser_prev_mid)
+        if self._laser_prev_mid == last:
+            path.lineTo(mid)
+        else:
+            path.quadTo(last, mid)
+
+        base_width = 4.2 / max(self.scale_factor, 0.4)
+        seg = LaserSegmentItem(path, color, base_width, created_ts=time.monotonic())
+        self._scene.addItem(seg)
+        self._laser_segments.append(seg)
+        self._laser_prev_mid = mid
+        self._laser_last_pos = QPointF(scene_pos)
+        if not self._laser_timer.isActive():
+            self._laser_timer.start()
+
+    def end_laser(self) -> None:
+        """Encerra o movimento do laser e inicia o fade-out do ponto principal."""
+        if not self._laser_active:
+            return
+        if self._laser_prev_mid is not None and self._laser_last_pos is not None:
+            prev_mid = self._laser_prev_mid
+            last = self._laser_last_pos
+            if math.hypot(last.x() - prev_mid.x(), last.y() - prev_mid.y()) > 0.25:
+                path = QPainterPath(prev_mid)
+                path.lineTo(last)
+                base_width = 4.2 / max(self.scale_factor, 0.4)
+                seg = LaserSegmentItem(path, self._laser_color(last), base_width, created_ts=time.monotonic())
+                self._scene.addItem(seg)
+                self._laser_segments.append(seg)
+        self._laser_active = False
+        self._laser_last_pos = None
+        self._laser_prev_mid = None
+        self._laser_dot_release_ts = time.monotonic()
+        if not self._laser_timer.isActive():
+            self._laser_timer.start()
+
+    def _tick_laser(self) -> None:
+        """Atualiza gradualmente a opacidade (~60 FPS) e remove itens invisíveis da QGraphicsScene."""
+        now = time.monotonic()
+        alive: list[LaserSegmentItem] = []
+        for seg in self._laser_segments:
+            remaining = 1.0 - (now - seg.created_ts) / seg.duration_s
+            if remaining <= 0.005:
+                if seg.scene() is self._scene:
+                    self._scene.removeItem(seg)
+            else:
+                seg.setOpacity(remaining ** 1.35)
+                alive.append(seg)
+        self._laser_segments = alive
+
+        if self._laser_dot is not None and not self._laser_active and self._laser_dot_release_ts is not None:
+            rem_dot = 1.0 - (now - self._laser_dot_release_ts) / LASER_DOT_FADE_DURATION_S
+            if rem_dot <= 0.005:
+                if self._laser_dot.scene() is self._scene:
+                    self._scene.removeItem(self._laser_dot)
+                self._laser_dot = None
+                self._laser_dot_release_ts = None
+            else:
+                self._laser_dot.setOpacity(rem_dot ** 1.2)
+
+        if not self._laser_active and not self._laser_segments and self._laser_dot is None:
+            self._laser_timer.stop()
+
+    # ------------------------------------------------------------------ #
     # Gestos (compartilhados entre caneta e mouse)                       #
     # ------------------------------------------------------------------ #
 
@@ -1768,6 +2053,8 @@ class DrawingCanvas(QGraphicsView):
             self._erased_pages_accum = {}
             self._last_erase_pos = None
             self.erase_at(scene_pos)
+        elif self._tool == TOOL_LASER:
+            self.begin_laser(scene_pos)
         else:
             self.begin_stroke(scene_pos, pressure, viewport_pos=pos)
 
@@ -1778,6 +2065,8 @@ class DrawingCanvas(QGraphicsView):
             self._do_image_drag(self._to_scene(pos))
         elif self._erasing:
             self.erase_at(self._to_scene(pos))
+        elif self._laser_active:
+            self.extend_laser(self._to_scene(pos))
         elif self._current is not None:
             self.extend_stroke(self._to_scene(pos), pressure, viewport_pos=pos)
 
@@ -1794,6 +2083,8 @@ class DrawingCanvas(QGraphicsView):
             if erased:
                 self._last_erased_pages = erased_pages
                 self.strokesErased.emit(erased)
+        elif self._laser_active:
+            self.end_laser()
         elif self._current is not None:
             self.end_stroke()
         self._temp_eraser = False
@@ -1829,7 +2120,9 @@ class DrawingCanvas(QGraphicsView):
             if self.is_tablet_active:
                 want_eraser = self._is_tablet_eraser(event)
                 if want_eraser and not self._temp_eraser and self._tool != TOOL_ERASER:
-                    if self._current is not None:
+                    if self._laser_active:
+                        self.end_laser()
+                    elif self._current is not None:
                         if len(self._current.stroke.points) <= 2:
                             self._hold_timer.stop()
                             self._scene.removeItem(self._current)
@@ -1977,6 +2270,9 @@ class DrawingCanvas(QGraphicsView):
 
     def focusOutEvent(self, event) -> None:
         self._space_down = False
+        if self._laser_active:
+            self._mouse_drawing = False
+            self.end_laser()
         if not self._panning:
             self._apply_cursor()
         super().focusOutEvent(event)
