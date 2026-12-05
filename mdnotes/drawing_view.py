@@ -19,7 +19,9 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QBrush,
     QColor,
+    QConicalGradient,
     QIcon,
     QImage,
     QKeySequence,
@@ -44,11 +46,13 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons, storage
+from .color_popover import ColorPickerPopover
 from .drawing_canvas import MIN_IMAGE_SIZE, TOOL_ERASER, TOOL_LASER, TOOL_PEN, TOOL_SELECT, DrawingCanvas
 from .drawing_model import (
     BACKGROUNDS,
     COLOR_TOKENS,
     DEFAULT_BLANK_PAGE_HEIGHT,
+    DEFAULT_PALETTE_SLOTS,
     HIGHLIGHTER_ALPHA,
     PAGE_TYPE_BLANK,
     PAGE_WIDTH,
@@ -59,10 +63,13 @@ from .drawing_model import (
     DrawingPage,
     PenSettings,
     Stroke,
+    dumps_color_palette,
     dumps_document,
+    loads_color_palette,
     loads_document,
     new_image_id,
     new_page_id,
+    normalize_palette_slot,
     resolve_color,
 )
 from .pdf_engine import PdfEngineError, export_annotated_pdf
@@ -71,6 +78,7 @@ from .theme import DARK, Palette
 
 AUTOSAVE_DEBOUNCE_MS = 700
 PEN_SETTINGS_KEY = "drawingPenSettings"
+COLOR_PALETTE_KEY = "drawingColorPalette"
 
 COLOR_LABELS = {
     "ink": "Preto / Branco (adapta ao tema)",
@@ -198,15 +206,53 @@ class _PageInsertCommand(QUndoCommand):
             self._index, self._page = removed
 
 
-def _swatch_icon(color_hex: str) -> QIcon:
+def _swatch_icon(color_hex: str, border_hex: str | None = None) -> QIcon:
     pm = QPixmap(32, 32)
     pm.setDevicePixelRatio(2.0)
     pm.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pm)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(Qt.PenStyle.NoPen)
+    if border_hex:
+        painter.setPen(QPen(QColor(border_hex), 0.9))
+    else:
+        painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(QColor(color_hex))
-    painter.drawEllipse(QRectF(2.0, 2.0, 12.0, 12.0))
+    painter.drawEllipse(QRectF(2.2, 2.2, 11.6, 11.6))
+    painter.end()
+    return QIcon(pm)
+
+
+def _color_wheel_icon(border_hex: str) -> QIcon:
+    """Ícone discreto em anel arco-íris para abrir o seletor de cores HSV."""
+    pm = QPixmap(32, 32)
+    pm.setDevicePixelRatio(2.0)
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    grad = QConicalGradient(8.0, 8.0, 90.0)
+    stops = (
+        (0.0, "#d46a6a"),
+        (1.0 / 6.0, "#d9a24e"),
+        (2.0 / 6.0, "#5ba87f"),
+        (3.0 / 6.0, "#4ca6b8"),
+        (4.0 / 6.0, "#5a82c2"),
+        (5.0 / 6.0, "#9672c4"),
+        (1.0, "#d46a6a"),
+    )
+    for pos, hx in stops:
+        grad.setColorAt(pos, QColor(hx))
+
+    painter.setPen(QPen(QBrush(grad), 2.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawEllipse(QRectF(2.8, 2.8, 10.4, 10.4))
+
+    # Contorno sutil no centro para destacar o anel em ambos os temas
+    border_col = QColor(border_hex)
+    border_col.setAlpha(150)
+    painter.setPen(QPen(border_col, 0.7))
+    painter.drawEllipse(QRectF(1.6, 1.6, 12.8, 12.8))
+
     painter.end()
     return QIcon(pm)
 
@@ -256,6 +302,19 @@ def _widget_contains_global(widget: QWidget, global_pos: QPoint) -> bool:
     return widget.rect().contains(widget.mapFromGlobal(global_pos))
 
 
+class _ColorSlotButton(QToolButton):
+    """Bolinha de cor da barra flutuante com suporte a duplo clique para editar o slot."""
+
+    doubleClicked = Signal()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.doubleClicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class DrawingView(QWidget):
     """Área central para arquivos .taedraw."""
 
@@ -280,6 +339,9 @@ class DrawingView(QWidget):
         self._needs_fit = False
         self._app_filter_installed = False
         self._pen_btn_arrow_clicked = False
+        self._color_slots: list[str] = self._load_color_palette()
+        self._active_color_slot: int = 0
+        self._editing_color_slot: int = 0
 
         self.canvas = DrawingCanvas(self, use_opengl=use_opengl)
         self._undo = QUndoStack(self)
@@ -295,6 +357,7 @@ class DrawingView(QWidget):
         self.canvas.zoomChanged.connect(self._update_zoom_label)
         self.canvas.currentPageChanged.connect(self._on_current_page_changed)
         self.canvas.interactionStarted.connect(self.hide_pen_popover)
+        self.canvas.interactionStarted.connect(self.hide_color_popover)
         self._undo.indexChanged.connect(self._on_stack_changed)
 
         layout = QVBoxLayout(self)
@@ -304,14 +367,17 @@ class DrawingView(QWidget):
 
         self._build_toolbar()
         self._build_pen_popover()
+        self._build_color_popover()
         self._build_shortcuts()
 
-        # Restaura preferências da caneta salvas pelo usuário
+        # Restaura preferências da caneta e paleta de cores salvas pelo usuário
         saved_pen = self._load_pen_settings()
         self.canvas.set_pen_settings(saved_pen)
+        self.canvas.set_color(self._color_slots[self._active_color_slot])
         self.pen_popover.set_pen_settings(saved_pen, emit=False)
         self.pen_popover.set_color(self.canvas.color)
 
+        self._refresh_all_color_slot_buttons()
         self._sync_toolbar_state()
         self._sync_pdf_controls()
         self._on_current_page_changed(1, max(1, self.canvas.page_count))
@@ -320,8 +386,13 @@ class DrawingView(QWidget):
     # Barra de ferramentas flutuante                                     #
     # ------------------------------------------------------------------ #
 
-    def _tool_button(self, tooltip: str, checkable: bool = True) -> QToolButton:
-        btn = QToolButton(self._toolbar)
+    def _tool_button(
+        self,
+        tooltip: str,
+        checkable: bool = True,
+        cls: type[QToolButton] = QToolButton,
+    ) -> QToolButton:
+        btn = cls(self._toolbar)
         btn.setObjectName("DrawToolBtn")
         btn.setAutoRaise(True)
         btn.setCheckable(checkable)
@@ -369,16 +440,27 @@ class DrawingView(QWidget):
         row.addWidget(self.laser_btn)
         row.addWidget(self._separator())
 
-        # Cores
+        # Cores (6 slots rápidos personalizáveis + botão discreto do seletor HSV)
         self.color_btns: dict[str, QToolButton] = {}
-        color_group = QButtonGroup(self)
-        color_group.setExclusive(True)
-        for token in COLOR_TOKENS:
-            btn = self._tool_button(f"Cor: {COLOR_LABELS[token]}")
-            color_group.addButton(btn)
-            btn.clicked.connect(lambda _=False, t=token: self.set_color(t))
-            self.color_btns[token] = btn
+        self.color_slot_buttons: list[_ColorSlotButton] = []
+        self._color_group = QButtonGroup(self)
+        self._color_group.setExclusive(True)
+        for idx, slot_key in enumerate(DEFAULT_PALETTE_SLOTS):
+            btn = self._tool_button("", checkable=True, cls=_ColorSlotButton)
+            assert isinstance(btn, _ColorSlotButton)
+            self._color_group.addButton(btn, idx)
+            btn.clicked.connect(lambda _=False, i=idx: self.select_color_slot(i))
+            btn.doubleClicked.connect(lambda i=idx, b=btn: self.open_color_popover(i, anchor=b))
+            self.color_btns[slot_key] = btn
+            self.color_slot_buttons.append(btn)
             row.addWidget(btn)
+
+        self.color_picker_btn = self._tool_button(
+            "Personalizar cor do slot ativo (ou dê duplo clique em qualquer cor)",
+            checkable=False,
+        )
+        self.color_picker_btn.clicked.connect(self._on_color_picker_button_clicked)
+        row.addWidget(self.color_picker_btn)
         row.addWidget(self._separator())
 
         # Espessuras: fina, média e marca-texto
@@ -464,6 +546,12 @@ class DrawingView(QWidget):
         self.pen_popover.hide()
         self.pen_popover.settingsChanged.connect(self._on_pen_settings_changed)
 
+    def _build_color_popover(self) -> None:
+        self.color_popover = ColorPickerPopover(self)
+        self.color_popover.hide()
+        self.color_popover.colorChanged.connect(self._on_popover_color_changed)
+        self.color_popover.resetRequested.connect(self._on_popover_color_reset)
+
     def _build_shortcuts(self) -> None:
         for keys, slot in (
             ("Ctrl+Z", self.undo),
@@ -493,6 +581,7 @@ class DrawingView(QWidget):
         self.pen_popover.raise_()
 
     def show_pen_popover(self) -> None:
+        self.hide_color_popover()
         self.pen_popover.set_pen_settings(self.canvas.pen_settings, emit=False)
         self.pen_popover.set_color(self.canvas.color)
         self._reposition_pen_popover()
@@ -517,6 +606,38 @@ class DrawingView(QWidget):
             self.hide_pen_popover()
         else:
             self.show_pen_popover()
+
+    def open_color_popover(self, slot_index: int | None = None, anchor: QWidget | None = None) -> None:
+        """Abre o seletor de cores HSV (Qt.Popup) ancorado abaixo da paleta para editar um slot."""
+        idx = self._active_color_slot if slot_index is None else int(slot_index)
+        if not (0 <= idx < len(self._color_slots)):
+            idx = 0
+        self.hide_pen_popover()
+        self.select_color_slot(idx)
+        self._editing_color_slot = idx
+
+        resolved = resolve_color(self._color_slots[idx], self._is_dark())
+        default_key = DEFAULT_PALETTE_SLOTS[idx]
+        self.color_popover.set_slot_title("Cor")
+        self.color_popover.reset_btn.setToolTip(
+            f"Restaurar cor padrão ({COLOR_LABELS[default_key]})"
+        )
+        self.color_popover.set_color(resolved, emit=False)
+
+        target_anchor = anchor if anchor is not None else self.color_slot_buttons[idx]
+        self.color_popover.popup_below(target_anchor, toolbar=self._toolbar)
+
+    def hide_color_popover(self) -> None:
+        if hasattr(self, "color_popover") and self.color_popover.isVisible():
+            self.color_popover.hide()
+
+    def _on_color_picker_button_clicked(self) -> None:
+        if self.color_popover.isVisible():
+            self.hide_color_popover()
+            return
+        if self.color_popover.closed_recently():
+            return
+        self.open_color_popover(self._active_color_slot, anchor=self.color_picker_btn)
 
     def eventFilter(self, obj, event) -> bool:
         etype = event.type()
@@ -559,11 +680,13 @@ class DrawingView(QWidget):
 
     def hideEvent(self, event) -> None:
         self.hide_pen_popover()
+        self.hide_color_popover()
         self.canvas.clear_laser()
         super().hideEvent(event)
 
     def closeEvent(self, event) -> None:
         self.hide_pen_popover()
+        self.hide_color_popover()
         self.canvas.clear_laser()
         super().closeEvent(event)
 
@@ -572,8 +695,24 @@ class DrawingView(QWidget):
         self.eraser_btn.setChecked(self.canvas.tool == TOOL_ERASER)
         self.select_btn.setChecked(self.canvas.tool == TOOL_SELECT)
         self.laser_btn.setChecked(self.canvas.tool == TOOL_LASER)
-        for token, btn in self.color_btns.items():
-            btn.setChecked(token == self.canvas.color)
+
+        matched_slot: int | None = None
+        if (
+            0 <= self._active_color_slot < len(self._color_slots)
+            and self._color_slots[self._active_color_slot] == self.canvas.color
+        ):
+            matched_slot = self._active_color_slot
+        else:
+            for idx, val in enumerate(self._color_slots):
+                if val == self.canvas.color:
+                    matched_slot = idx
+                    break
+
+        self._color_group.setExclusive(False)
+        for idx, btn in enumerate(self.color_slot_buttons):
+            btn.setChecked(idx == matched_slot)
+        self._color_group.setExclusive(True)
+
         if self.canvas.is_highlighter:
             key: str | None = "highlighter"
         elif abs(self.canvas.pen_width - WIDTH_THIN) < 0.05:
@@ -589,8 +728,51 @@ class DrawingView(QWidget):
         self._width_group.setExclusive(True)
 
     # ------------------------------------------------------------------ #
-    # Preferências da caneta (JSON em QSettings)                         #
+    # Preferências da caneta e paleta de cores (JSON em QSettings)       #
     # ------------------------------------------------------------------ #
+
+    @property
+    def color_slots(self) -> list[str]:
+        return list(self._color_slots)
+
+    def _is_dark(self) -> bool:
+        return self._palette is not None and self._palette.name == DARK
+
+    def _swatch_border_hex(self) -> str:
+        return self._palette.border if self._palette is not None else "#d8d7d2"
+
+    def _load_color_palette(self) -> list[str]:
+        raw = self._settings.value(COLOR_PALETTE_KEY, "", str)
+        return loads_color_palette(raw)
+
+    def _save_color_palette(self) -> None:
+        self._settings.setValue(COLOR_PALETTE_KEY, dumps_color_palette(self._color_slots))
+        self._settings.sync()
+
+    def _refresh_color_slot_button(self, slot_index: int) -> None:
+        slot_val = self._color_slots[slot_index]
+        resolved = resolve_color(slot_val, self._is_dark())
+        btn = self.color_slot_buttons[slot_index]
+        btn.setIcon(_swatch_icon(resolved, self._swatch_border_hex()))
+        if slot_val in COLOR_LABELS:
+            btn.setToolTip(f"Cor: {COLOR_LABELS[slot_val]}  (duplo clique para personalizar)")
+        else:
+            btn.setToolTip(f"Cor personalizada: {slot_val.upper()}  (duplo clique para editar)")
+
+    def _refresh_all_color_slot_buttons(self) -> None:
+        for idx in range(len(self._color_slots)):
+            self._refresh_color_slot_button(idx)
+
+    def _on_popover_color_changed(self, color_hex: str) -> None:
+        self.set_slot_color(self._editing_color_slot, color_hex)
+
+    def _on_popover_color_reset(self) -> None:
+        idx = self._editing_color_slot
+        if not (0 <= idx < len(self._color_slots)):
+            return
+        default_token = DEFAULT_PALETTE_SLOTS[idx]
+        self.set_slot_color(idx, default_token)
+        self.color_popover.set_color(resolve_color(default_token, self._is_dark()), emit=False)
 
     def _load_pen_settings(self) -> PenSettings:
         raw = self._settings.value(PEN_SETTINGS_KEY, "", str)
@@ -627,10 +809,47 @@ class DrawingView(QWidget):
     def set_tool(self, tool: str) -> None:
         if tool != TOOL_PEN:
             self.hide_pen_popover()
+        if tool not in (TOOL_PEN, TOOL_LASER):
+            self.hide_color_popover()
         self.canvas.set_tool(tool)
         self._sync_toolbar_state()
 
+    def select_color_slot(self, slot_index: int) -> None:
+        """Seleciona um dos 6 slots rápidos da paleta na toolbar."""
+        if not (0 <= slot_index < len(self._color_slots)):
+            return
+        self._active_color_slot = slot_index
+        color = self._color_slots[slot_index]
+        self.canvas.set_color(color)
+        if self.canvas.tool != TOOL_LASER:
+            self.canvas.set_tool(TOOL_PEN)
+        self.pen_popover.set_color(color)
+        self._sync_toolbar_state()
+
+    def set_slot_color(self, slot_index: int, color: str) -> None:
+        """Personaliza a cor de um slot da paleta, atualiza o canvas e persiste em QSettings."""
+        if not (0 <= slot_index < len(self._color_slots)):
+            return
+        normalized = normalize_palette_slot(color, DEFAULT_PALETTE_SLOTS[slot_index])
+        self._color_slots[slot_index] = normalized
+        self._refresh_color_slot_button(slot_index)
+        self._save_color_palette()
+        if slot_index == self._active_color_slot:
+            self.canvas.set_color(normalized)
+            if self.canvas.tool != TOOL_LASER:
+                self.canvas.set_tool(TOOL_PEN)
+            self.pen_popover.set_color(normalized)
+            self._sync_toolbar_state()
+
     def set_color(self, token: str) -> None:
+        if (
+            0 <= self._active_color_slot < len(self._color_slots)
+            and self._color_slots[self._active_color_slot] != token
+        ):
+            for idx, val in enumerate(self._color_slots):
+                if val == token:
+                    self._active_color_slot = idx
+                    break
         self.canvas.set_color(token)
         if self.canvas.tool != TOOL_LASER:
             self.canvas.set_tool(TOOL_PEN)
@@ -768,6 +987,7 @@ class DrawingView(QWidget):
         if self._path is None:
             return
         self.hide_pen_popover()
+        self.hide_color_popover()
         file_str, _ = QFileDialog.getOpenFileName(
             self,
             "Inserir imagem no desenho",
@@ -808,6 +1028,7 @@ class DrawingView(QWidget):
     def insert_blank_page_after_current(self) -> DrawingPage:
         """Insere uma nova folha em branco/pautada logo após a página atual (com suporte a Ctrl+Z)."""
         self.hide_pen_popover()
+        self.hide_color_popover()
         insert_idx = self.canvas.current_page_index + 1
         page = DrawingPage(
             page_id=new_page_id(),
@@ -839,6 +1060,7 @@ class DrawingView(QWidget):
         if self._path is None:
             return None
         self.hide_pen_popover()
+        self.hide_color_popover()
         self.flush()
         stem = suggested_stem
         if not stem:
@@ -1001,11 +1223,15 @@ class DrawingView(QWidget):
         self.invert_pdf_btn.setIcon(icons.icon("contrast", strong))
         self.export_pdf_btn.setIcon(icons.icon("download", strong))
         self.reset_zoom_btn.setIcon(icons.icon("rotate_ccw", p.muted))
-        for token, btn in self.color_btns.items():
-            btn.setIcon(_swatch_icon(resolve_color(token, dark)))
+        self._refresh_all_color_slot_buttons()
+        self.color_picker_btn.setIcon(_color_wheel_icon(p.border))
         self.width_btns["thin"].setIcon(_width_icon(strong, 1.4, False))
         self.width_btns["medium"].setIcon(_width_icon(strong, 3.2, False))
         self.width_btns["highlighter"].setIcon(_width_icon(strong, 9.0, True))
         self.pen_popover.apply_theme(p)
+        self.color_popover.apply_theme(p)
+        if self.color_popover.isVisible() and 0 <= self._editing_color_slot < len(self._color_slots):
+            resolved = resolve_color(self._color_slots[self._editing_color_slot], dark)
+            self.color_popover.set_color(resolved, emit=False)
         self._update_bg_tooltip()
         self._reposition_toolbar()

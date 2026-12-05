@@ -37,7 +37,7 @@ from mdnotes.drawing_canvas import (
     LaserSegmentItem,
     StrokeItem,
 )
-from mdnotes.drawing_view import PEN_SETTINGS_KEY, DrawingView
+from mdnotes.drawing_view import COLOR_PALETTE_KEY, PEN_SETTINGS_KEY, DrawingView
 from mdnotes.shape_recognition import EllipseShape, LineShape, PolygonShape, is_scribble_erase, recognize_shape
 from mdnotes.sidebar import PATH_ROLE, Sidebar
 from mdnotes.drawing_model import (
@@ -1364,6 +1364,89 @@ class DrawingViewTests(unittest.TestCase):
         self.assertEqual(c.stroke_count, 0)
         v.redo()
         self.assertEqual(c.stroke_count, 1)
+
+    def test_custom_color_popover_slots_laser_reset_and_persistence(self) -> None:
+        path = storage.create_drawing(self.root, "PaletaCustom")
+        v = self.view
+        v.load_file(path)
+
+        # Botão discreto de arco-íris existe e abre o popover logo abaixo da toolbar
+        self.assertFalse(v.color_picker_btn.icon().isNull())
+        v.pen_btn.click()
+        self.assertTrue(v.pen_popover.isVisible())
+        v.color_picker_btn.click()
+        self._app.processEvents()
+        self.assertFalse(v.pen_popover.isVisible())
+        self.assertTrue(v.color_popover.isVisible())
+        toolbar_bottom_global = v._toolbar.mapToGlobal(QPoint(0, v._toolbar.height())).y()
+        self.assertGreaterEqual(v.color_popover.y(), toolbar_bottom_global)
+
+        # Duplo clique no slot 2 (verde padrão) seleciona o slot e permite editar via HEX
+        v.hide_color_popover()
+        slot_btn = v.color_slot_buttons[2]
+        QTest.mouseDClick(slot_btn, Qt.MouseButton.LeftButton)
+        self._app.processEvents()
+        self.assertTrue(v.color_popover.isVisible())
+        self.assertTrue(slot_btn.isChecked())
+
+        v.color_popover.hex_input.setText("#0e7c86")
+        v.color_popover.hex_input.textEdited.emit("#0e7c86")
+        self.assertEqual(v.color_slots[2], "#0e7c86")
+        self.assertEqual(v.canvas.color, "#0e7c86")
+        self.assertIn("#0E7C86", slot_btn.toolTip())
+
+        # Desenhar com a cor personalizada grava o HEX exato no .taedraw
+        v.hide_color_popover()
+        self._draw(160)
+        self.assertTrue(v.flush())
+        saved_doc = loads_document(storage.read_note(path))
+        self.assertEqual(saved_doc.strokes[0].color, "#0e7c86")
+
+        # Trocar com 1 clique para outro slot e voltar para o slot customizado
+        v.color_slot_buttons[1].click()
+        self.assertEqual(v.canvas.color, "blue")
+        v.color_slot_buttons[2].click()
+        self.assertEqual(v.canvas.color, "#0e7c86")
+
+        # Compatibilidade com a Ponteira Laser: personalizar cor mantém o Laser ativo e aplica a cor
+        v.laser_btn.click()
+        self.assertEqual(v.canvas.tool, TOOL_LASER)
+        v.open_color_popover(3, anchor=v.color_slot_buttons[3])
+        v.color_popover.set_color("#2d7d63", emit=True)
+        self.assertEqual(v.canvas.tool, TOOL_LASER)
+        self.assertEqual(v.canvas.color, "#2d7d63")
+        self.assertNotEqual(v.canvas._laser_color().name().lower(), LASER_FALLBACK_LIGHT)
+        v.hide_color_popover()
+
+        # Personalizar slot 0 e verificar restauração via botão "Padrão" no slot 3
+        v.open_color_popover(0, anchor=v.color_slot_buttons[0])
+        v.color_popover.set_color("#6f52a3", emit=True)
+        self.assertEqual(v.color_slots[0], "#6f52a3")
+        v.open_color_popover(3, anchor=v.color_slot_buttons[3])
+        v.color_popover.reset_btn.click()
+        self.assertEqual(v.color_slots[3], "orange")
+        v.hide_color_popover()
+
+        # Persistência em QSettings: nova instância restaura slots customizados automaticamente
+        raw_saved = self.settings.value(COLOR_PALETTE_KEY, "", str)
+        self.assertEqual(json.loads(raw_saved)[0], "#6f52a3")
+        self.assertEqual(json.loads(raw_saved)[2], "#0e7c86")
+        self.assertEqual(json.loads(raw_saved)[3], "orange")
+
+        v_reloaded = DrawingView(use_opengl=False, settings=self.settings)
+        try:
+            for name in (theme.LIGHT, theme.DARK):
+                v_reloaded.apply_theme(theme.palette(name))
+                self.assertFalse(v_reloaded.color_picker_btn.icon().isNull())
+            self.assertEqual(v_reloaded.color_slots[0], "#6f52a3")
+            self.assertEqual(v_reloaded.color_slots[2], "#0e7c86")
+            self.assertEqual(v_reloaded.color_slots[3], "orange")
+            self.assertEqual(v_reloaded.canvas.color, "#6f52a3")
+            v_reloaded.color_slot_buttons[2].click()
+            self.assertEqual(v_reloaded.canvas.color, "#0e7c86")
+        finally:
+            v_reloaded.close()
+            v_reloaded.deleteLater()
 
 
 class ShapeRecognitionTests(unittest.TestCase):
