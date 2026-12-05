@@ -79,7 +79,10 @@ class ColorPickerWidgetTests(unittest.TestCase):
         self.host.show()
         self.popover = ColorPickerPopover(self.host)
         self.popover.apply_theme(theme.palette(theme.LIGHT))
-        self.popover.popup_below(self.host)
+        self.popover.adjustSize()
+        self.popover.move(40, 48)
+        self.popover.show()
+        self.popover.raise_()
         self._app.processEvents()
 
     def tearDown(self) -> None:
@@ -89,9 +92,12 @@ class ColorPickerWidgetTests(unittest.TestCase):
         self.host.deleteLater()
         self._app.processEvents()
 
-    def test_popup_flags_and_rendering_in_both_themes(self) -> None:
+    def test_embedded_overlay_flags_and_rendering_in_both_themes(self) -> None:
         flags = self.popover.windowFlags()
-        self.assertTrue(bool(flags & Qt.WindowType.Popup))
+        # Nunca deve usar Qt.Popup nem janela separada (evita freeze no Wayland + QOpenGLWidget)
+        self.assertFalse(bool(flags & Qt.WindowType.Popup))
+        self.assertFalse(self.popover.isWindow())
+        self.assertIs(self.popover.parentWidget(), self.host)
         self.assertIsInstance(self.popover.sat_val_picker, SatValPicker)
         self.assertIsInstance(self.popover.hue_slider, HueSlider)
         self.assertGreaterEqual(len(self.popover.preset_buttons), 6)
@@ -105,32 +111,66 @@ class ColorPickerWidgetTests(unittest.TestCase):
             self._app.processEvents()
             self.assertFalse(self.popover.grab().isNull())
 
-    def test_sat_val_mouse_and_tablet_drag_updates_hex_and_emits(self) -> None:
+    def test_sat_val_pixmap_cache_reused_during_drag_and_rebuilt_on_hue_or_resize(self) -> None:
+        sv = self.popover.sat_val_picker
+        self.popover.set_color("#2e5fa1", emit=False)
+        sv.grab()
+        builds_initial = sv._cache_builds
+        self.assertGreaterEqual(builds_initial, 1)
+
+        # Arrastar Saturação/Brilho NÃO regenera o QPixmap em cache
+        w, h = sv.width(), sv.height()
+        QTest.mousePress(sv, Qt.MouseButton.LeftButton, pos=QPoint(w // 3, h // 3))
+        for step in range(1, 6):
+            QTest.mouseMove(sv, QPoint(min(w - 2, w // 3 + step * 12), min(h - 2, h // 3 + step * 8)))
+            sv.grab()
+        QTest.mouseRelease(sv, Qt.MouseButton.LeftButton, pos=QPoint(w - 10, h - 10))
+        self.assertEqual(sv._cache_builds, builds_initial)
+
+        # Alterar Matiz regenera o cache exatamente uma vez
+        sv.set_hue((sv.hue() + 75.0) % 360.0)
+        sv.grab()
+        self.assertEqual(sv._cache_builds, builds_initial + 1)
+
+        # Redimensionar o widget regenera o cache
+        sv.resize(w + 20, h)
+        sv.grab()
+        self.assertEqual(sv._cache_builds, builds_initial + 2)
+
+    def test_sat_val_mouse_and_tablet_drag_updates_hex_and_commits_on_release(self) -> None:
         emitted: list[str] = []
+        committed: list[str] = []
         self.popover.colorChanged.connect(emitted.append)
+        self.popover.colorCommitted.connect(committed.append)
         self.popover.set_color("#2e5fa1", emit=False)
 
         sv = self.popover.sat_val_picker
         w, h = sv.width(), sv.height()
 
-        # Clique no canto superior direito -> alta saturação e alto brilho
+        # Press + Move atualiza cor em tempo real sem commitar ainda
         QTest.mousePress(sv, Qt.MouseButton.LeftButton, pos=QPoint(w - 3, 3))
+        self.assertTrue(emitted)
+        self.assertEqual(committed, [])
         QTest.mouseRelease(sv, Qt.MouseButton.LeftButton, pos=QPoint(w - 3, 3))
         self.assertGreater(sv.saturation(), 0.9)
         self.assertGreater(sv.value(), 0.9)
-        self.assertTrue(emitted)
+        self.assertEqual(len(committed), 1)
         self.assertEqual(self.popover.hex_input.text().lower(), emitted[-1])
 
-        # Arraste com caneta (tabletEvent) para o canto inferior esquerdo -> próximo de preto
+        # Arraste com caneta (tabletEvent): commita somente no TabletRelease
         sv.tabletEvent(_tablet_event(QEvent.Type.TabletPress, w * 0.5, h * 0.5))
         sv.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 2.0, float(h - 2)))
+        self.assertEqual(len(committed), 1)
         sv.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 2.0, float(h - 2), 0.0))
+        self.assertEqual(len(committed), 2)
         self.assertLess(sv.value(), 0.05)
         self.assertEqual(self.popover.preview_swatch.color().name().lower(), self.popover.current_color())
 
-    def test_hue_slider_drag_changes_hue_across_spectrum(self) -> None:
+    def test_hue_slider_drag_changes_hue_and_commits_on_release(self) -> None:
         emitted: list[str] = []
+        committed: list[str] = []
         self.popover.colorChanged.connect(emitted.append)
+        self.popover.colorCommitted.connect(committed.append)
         self.popover.set_color("#ff0000", emit=False)
 
         slider = self.popover.hue_slider
@@ -138,7 +178,9 @@ class ColorPickerWidgetTests(unittest.TestCase):
         mid_y = slider.height() // 2
 
         QTest.mousePress(slider, Qt.MouseButton.LeftButton, pos=QPoint(mid_x, mid_y))
+        self.assertEqual(committed, [])
         QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=QPoint(mid_x, mid_y))
+        self.assertEqual(len(committed), 1)
         self.assertGreater(slider.hue(), 150.0)
         self.assertLess(slider.hue(), 210.0)
         self.assertTrue(emitted)
@@ -149,7 +191,9 @@ class ColorPickerWidgetTests(unittest.TestCase):
 
         # Suporte a tablet no slider de matiz
         slider.tabletEvent(_tablet_event(QEvent.Type.TabletPress, slider.width() * 0.72, float(mid_y)))
+        self.assertEqual(len(committed), 1)
         slider.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, slider.width() * 0.72, float(mid_y), 0.0))
+        self.assertEqual(len(committed), 2)
         self.assertGreater(slider.hue(), 220.0)
 
     def test_hex_input_typing_pasting_and_invalid_revert(self) -> None:

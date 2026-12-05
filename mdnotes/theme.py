@@ -778,14 +778,10 @@ QLabel#DrawPageLabel {{
     padding: 0 4px;
     background: transparent;
 }}
-QFrame#PenPopover, QFrame#ColorPopoverCard {{
+QFrame#PenPopover, QFrame#ColorPopover {{
     background: {p.input_bg};
     border: 1px solid {p.border};
     border-radius: 12px;
-}}
-QFrame#ColorPopover {{
-    background: transparent;
-    border: none;
 }}
 QLabel#PenPopoverTitle, QLabel#ColorPopoverTitle {{
     color: {p.text_strong};

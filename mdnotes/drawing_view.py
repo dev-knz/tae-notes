@@ -342,6 +342,8 @@ class DrawingView(QWidget):
         self._color_slots: list[str] = self._load_color_palette()
         self._active_color_slot: int = 0
         self._editing_color_slot: int = 0
+        self._color_popover_anchor: QWidget | None = None
+        self._palette_dirty: bool = False
 
         self.canvas = DrawingCanvas(self, use_opengl=use_opengl)
         self._undo = QUndoStack(self)
@@ -550,6 +552,7 @@ class DrawingView(QWidget):
         self.color_popover = ColorPickerPopover(self)
         self.color_popover.hide()
         self.color_popover.colorChanged.connect(self._on_popover_color_changed)
+        self.color_popover.colorCommitted.connect(self._on_popover_color_committed)
         self.color_popover.resetRequested.connect(self._on_popover_color_reset)
 
     def _build_shortcuts(self) -> None:
@@ -570,6 +573,8 @@ class DrawingView(QWidget):
         self._toolbar.raise_()
         if hasattr(self, "pen_popover") and self.pen_popover.isVisible():
             self._reposition_pen_popover()
+        if hasattr(self, "color_popover") and self.color_popover.isVisible():
+            self._reposition_color_popover()
 
     def _reposition_pen_popover(self) -> None:
         self.pen_popover.adjustSize()
@@ -580,6 +585,35 @@ class DrawingView(QWidget):
         self.pen_popover.move(x, y)
         self.pen_popover.raise_()
 
+    def _reposition_color_popover(self) -> None:
+        self.color_popover.adjustSize()
+        anchor = self._color_popover_anchor
+        if anchor is None and 0 <= self._editing_color_slot < len(self.color_slot_buttons):
+            anchor = self.color_slot_buttons[self._editing_color_slot]
+        if anchor is None:
+            anchor = self.color_picker_btn
+        anchor_center = anchor.mapTo(self, QPoint(anchor.width() // 2, anchor.height()))
+        max_x = max(8, self.width() - self.color_popover.width() - 8)
+        x = max(8, min(anchor_center.x() - self.color_popover.width() // 2, max_x))
+        y = self._toolbar.y() + self._toolbar.height() + 6
+        self.color_popover.move(x, y)
+        self.color_popover.raise_()
+
+    def _sync_app_event_filter(self) -> None:
+        app = QApplication.instance()
+        if app is None:
+            return
+        need_filter = (
+            (hasattr(self, "pen_popover") and self.pen_popover.isVisible())
+            or (hasattr(self, "color_popover") and self.color_popover.isVisible())
+        )
+        if need_filter and not self._app_filter_installed:
+            app.installEventFilter(self)
+            self._app_filter_installed = True
+        elif not need_filter and self._app_filter_installed:
+            app.removeEventFilter(self)
+            self._app_filter_installed = False
+
     def show_pen_popover(self) -> None:
         self.hide_color_popover()
         self.pen_popover.set_pen_settings(self.canvas.pen_settings, emit=False)
@@ -587,19 +621,12 @@ class DrawingView(QWidget):
         self._reposition_pen_popover()
         self.pen_popover.show()
         self.pen_popover.raise_()
-        app = QApplication.instance()
-        if app is not None and not self._app_filter_installed:
-            app.installEventFilter(self)
-            self._app_filter_installed = True
+        self._sync_app_event_filter()
 
     def hide_pen_popover(self) -> None:
         if self.pen_popover.isVisible():
             self.pen_popover.hide()
-        if self._app_filter_installed:
-            app = QApplication.instance()
-            if app is not None:
-                app.removeEventFilter(self)
-            self._app_filter_installed = False
+        self._sync_app_event_filter()
 
     def toggle_pen_popover(self) -> None:
         if self.pen_popover.isVisible():
@@ -608,7 +635,7 @@ class DrawingView(QWidget):
             self.show_pen_popover()
 
     def open_color_popover(self, slot_index: int | None = None, anchor: QWidget | None = None) -> None:
-        """Abre o seletor de cores HSV (Qt.Popup) ancorado abaixo da paleta para editar um slot."""
+        """Abre o seletor de cores HSV embutido (QFrame filho) logo abaixo da paleta."""
         idx = self._active_color_slot if slot_index is None else int(slot_index)
         if not (0 <= idx < len(self._color_slots)):
             idx = 0
@@ -624,20 +651,29 @@ class DrawingView(QWidget):
         )
         self.color_popover.set_color(resolved, emit=False)
 
-        target_anchor = anchor if anchor is not None else self.color_slot_buttons[idx]
-        self.color_popover.popup_below(target_anchor, toolbar=self._toolbar)
+        self._color_popover_anchor = anchor if anchor is not None else self.color_slot_buttons[idx]
+        self._reposition_color_popover()
+        self.color_popover.show()
+        self.color_popover.raise_()
+        self._sync_app_event_filter()
 
     def hide_color_popover(self) -> None:
         if hasattr(self, "color_popover") and self.color_popover.isVisible():
+            self.color_popover.hex_input.clearFocus()
             self.color_popover.hide()
+        self._flush_color_palette()
+        self._sync_app_event_filter()
 
     def _on_color_picker_button_clicked(self) -> None:
         if self.color_popover.isVisible():
             self.hide_color_popover()
             return
-        if self.color_popover.closed_recently():
-            return
         self.open_color_popover(self._active_color_slot, anchor=self.color_picker_btn)
+
+    def _is_inside_palette_trigger(self, global_pos: QPoint) -> bool:
+        if _widget_contains_global(self.color_picker_btn, global_pos):
+            return True
+        return any(_widget_contains_global(btn, global_pos) for btn in self.color_slot_buttons)
 
     def eventFilter(self, obj, event) -> bool:
         etype = event.type()
@@ -645,11 +681,11 @@ class DrawingView(QWidget):
             self._pen_btn_arrow_clicked = event.position().x() >= (self.pen_btn.width() - 12)
             return False
 
-        popover = getattr(self, "pen_popover", None)
-        if popover is not None and popover.isVisible():
+        pen_popover = getattr(self, "pen_popover", None)
+        if pen_popover is not None and pen_popover.isVisible():
             if etype in (QEvent.Type.MouseButtonPress, QEvent.Type.TabletPress):
                 global_pos = event.globalPosition().toPoint()
-                if _widget_contains_global(popover, global_pos):
+                if _widget_contains_global(pen_popover, global_pos):
                     return False
                 if _widget_contains_global(self.pen_btn, global_pos):
                     return False
@@ -660,6 +696,22 @@ class DrawingView(QWidget):
                 return True
             if etype == QEvent.Type.WindowDeactivate:
                 self.hide_pen_popover()
+
+        color_popover = getattr(self, "color_popover", None)
+        if color_popover is not None and color_popover.isVisible():
+            if etype in (QEvent.Type.MouseButtonPress, QEvent.Type.TabletPress):
+                global_pos = event.globalPosition().toPoint()
+                if _widget_contains_global(color_popover, global_pos):
+                    return False
+                if self._is_inside_palette_trigger(global_pos):
+                    return False
+                self.hide_color_popover()
+                return False
+            if etype == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self.hide_color_popover()
+                return True
+            if etype == QEvent.Type.WindowDeactivate:
+                self.hide_color_popover()
 
         return super().eventFilter(obj, event)
 
@@ -749,6 +801,11 @@ class DrawingView(QWidget):
         self._settings.setValue(COLOR_PALETTE_KEY, dumps_color_palette(self._color_slots))
         self._settings.sync()
 
+    def _flush_color_palette(self) -> None:
+        if self._palette_dirty:
+            self._save_color_palette()
+            self._palette_dirty = False
+
     def _refresh_color_slot_button(self, slot_index: int) -> None:
         slot_val = self._color_slots[slot_index]
         resolved = resolve_color(slot_val, self._is_dark())
@@ -764,14 +821,18 @@ class DrawingView(QWidget):
             self._refresh_color_slot_button(idx)
 
     def _on_popover_color_changed(self, color_hex: str) -> None:
-        self.set_slot_color(self._editing_color_slot, color_hex)
+        # Atualiza em tempo real apenas em memória; persiste ao soltar mouse/caneta ou fechar o painel.
+        self.set_slot_color(self._editing_color_slot, color_hex, persist=False)
+
+    def _on_popover_color_committed(self, _color_hex: str) -> None:
+        self._flush_color_palette()
 
     def _on_popover_color_reset(self) -> None:
         idx = self._editing_color_slot
         if not (0 <= idx < len(self._color_slots)):
             return
         default_token = DEFAULT_PALETTE_SLOTS[idx]
-        self.set_slot_color(idx, default_token)
+        self.set_slot_color(idx, default_token, persist=True)
         self.color_popover.set_color(resolve_color(default_token, self._is_dark()), emit=False)
 
     def _load_pen_settings(self) -> PenSettings:
@@ -826,14 +887,18 @@ class DrawingView(QWidget):
         self.pen_popover.set_color(color)
         self._sync_toolbar_state()
 
-    def set_slot_color(self, slot_index: int, color: str) -> None:
-        """Personaliza a cor de um slot da paleta, atualiza o canvas e persiste em QSettings."""
+    def set_slot_color(self, slot_index: int, color: str, *, persist: bool = True) -> None:
+        """Personaliza a cor de um slot da paleta, atualiza o canvas e (opcionalmente) persiste."""
         if not (0 <= slot_index < len(self._color_slots)):
             return
         normalized = normalize_palette_slot(color, DEFAULT_PALETTE_SLOTS[slot_index])
         self._color_slots[slot_index] = normalized
         self._refresh_color_slot_button(slot_index)
-        self._save_color_palette()
+        if persist:
+            self._save_color_palette()
+            self._palette_dirty = False
+        else:
+            self._palette_dirty = True
         if slot_index == self._active_color_slot:
             self.canvas.set_color(normalized)
             if self.canvas.tool != TOOL_LASER:

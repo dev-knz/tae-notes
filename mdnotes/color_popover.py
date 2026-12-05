@@ -1,10 +1,8 @@
-"""Popover flutuante de seleção de cor personalizada (Gradiente HSV 2D + Matiz + HEX + Swatches)."""
+"""Painel flutuante embutido de seleção de cor personalizada (Gradiente HSV em cache + Matiz + HEX + Swatches)."""
 
 from __future__ import annotations
 
-import time
-
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QLinearGradient,
@@ -12,10 +10,10 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QTabletEvent,
 )
 from PySide6.QtWidgets import (
-    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -67,9 +65,10 @@ def _hsv_to_qcolor(hue_deg: float, sat: float, val: float) -> QColor:
 
 
 class SatValPicker(QWidget):
-    """Área 2D de Saturação (eixo X) e Valor/Brilho (eixo Y) pintada com QLinearGradient sobreposto."""
+    """Área 2D de Saturação (eixo X) e Valor/Brilho (eixo Y) com gradiente em cache QPixmap."""
 
     satValChanged = Signal(float, float)
+    interactionFinished = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -85,6 +84,9 @@ class SatValPicker(QWidget):
         self._val: float = 0.65
         self._dragging = False
         self._palette = get_palette(LIGHT)
+        self._gradient_cache: QPixmap | None = None
+        self._cache_key: tuple[int, int, float, float] | None = None
+        self._cache_builds: int = 0
 
     def hue(self) -> float:
         return self._hue
@@ -99,6 +101,7 @@ class SatValPicker(QWidget):
         clamped = _clamp_hue(hue_deg)
         if abs(clamped - self._hue) > 1e-6:
             self._hue = clamped
+            self._invalidate_cache()
             self.update()
 
     def set_sat_val(self, sat: float, val: float) -> None:
@@ -113,8 +116,55 @@ class SatValPicker(QWidget):
         self._palette = p
         self.update()
 
+    def _invalidate_cache(self) -> None:
+        self._gradient_cache = None
+        self._cache_key = None
+
     def _canvas_rect(self) -> QRectF:
         return QRectF(1.0, 1.0, max(1.0, self.width() - 2.0), max(1.0, self.height() - 2.0))
+
+    def _ensure_gradient_cache(self) -> QPixmap:
+        w = max(1, self.width())
+        h = max(1, self.height())
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        key = (w, h, round(dpr, 2), round(self._hue, 3))
+        if self._gradient_cache is not None and self._cache_key == key:
+            return self._gradient_cache
+
+        pm = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+
+        rect = self._canvas_rect()
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 8.0, 8.0)
+
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setClipPath(clip)
+
+        # Camada 1: gradiente horizontal branco -> matiz puro (Saturação 0 -> 1)
+        pure_hue = _hsv_to_qcolor(self._hue, 1.0, 1.0)
+        sat_grad = QLinearGradient(rect.left(), rect.top(), rect.right(), rect.top())
+        sat_grad.setColorAt(0.0, QColor(255, 255, 255))
+        sat_grad.setColorAt(1.0, pure_hue)
+        p.fillRect(rect, sat_grad)
+
+        # Camada 2: gradiente vertical transparente -> preto (Brilho/Valor 1 -> 0)
+        val_grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+        val_grad.setColorAt(0.0, QColor(0, 0, 0, 0))
+        val_grad.setColorAt(1.0, QColor(0, 0, 0, 255))
+        p.fillRect(rect, val_grad)
+        p.end()
+
+        self._gradient_cache = pm
+        self._cache_key = key
+        self._cache_builds += 1
+        return pm
+
+    def resizeEvent(self, event) -> None:
+        self._invalidate_cache()
+        super().resizeEvent(event)
 
     def _update_from_pos(self, pos: QPointF) -> None:
         rect = self._canvas_rect()
@@ -145,6 +195,7 @@ class SatValPicker(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and self._dragging:
             self._dragging = False
             self._update_from_pos(event.position())
+            self.interactionFinished.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -163,6 +214,7 @@ class SatValPicker(QWidget):
         if etype == QEvent.Type.TabletRelease and self._dragging:
             self._dragging = False
             self._update_from_pos(event.position())
+            self.interactionFinished.emit()
             event.accept()
             return
         super().tabletEvent(event)
@@ -173,26 +225,16 @@ class SatValPicker(QWidget):
 
         rect = self._canvas_rect()
         radius = 8.0
+
+        # Blit direto do QPixmap em cache (zero recálculo de gradiente ao arrastar S/V)
+        painter.drawPixmap(0, 0, self._ensure_gradient_cache())
+
+        # Cursor circular duplo recortado dentro do retângulo arredondado
         clip = QPainterPath()
         clip.addRoundedRect(rect, radius, radius)
-
         painter.save()
         painter.setClipPath(clip)
 
-        # Camada 1: gradiente horizontal branco -> matiz puro (Saturação 0 -> 1)
-        pure_hue = _hsv_to_qcolor(self._hue, 1.0, 1.0)
-        sat_grad = QLinearGradient(rect.left(), rect.top(), rect.right(), rect.top())
-        sat_grad.setColorAt(0.0, QColor(255, 255, 255))
-        sat_grad.setColorAt(1.0, pure_hue)
-        painter.fillRect(rect, sat_grad)
-
-        # Camada 2: gradiente vertical transparente -> preto (Brilho/Valor 1 -> 0)
-        val_grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        val_grad.setColorAt(0.0, QColor(0, 0, 0, 0))
-        val_grad.setColorAt(1.0, QColor(0, 0, 0, 255))
-        painter.fillRect(rect, val_grad)
-
-        # Cursor circular duplo (contraste garantido em áreas claras e escuras)
         cx = rect.left() + self._sat * rect.width()
         cy = rect.top() + (1.0 - self._val) * rect.height()
         selected = _hsv_to_qcolor(self._hue, self._sat, self._val)
@@ -204,7 +246,6 @@ class SatValPicker(QWidget):
         painter.setPen(QPen(QColor(255, 255, 255), 2.0))
         painter.setBrush(selected)
         painter.drawEllipse(QPointF(cx, cy), 5.5, 5.5)
-
         painter.restore()
 
         # Borda sutil sobreposta respeitando o tema
@@ -214,9 +255,10 @@ class SatValPicker(QWidget):
 
 
 class HueSlider(QWidget):
-    """Barra horizontal contínua de matiz (0° a 360°) com suporte a mouse e caneta."""
+    """Barra horizontal contínua de matiz (0° a 360°) com trilha em cache QPixmap e suporte a caneta."""
 
     hueChanged = Signal(float)
+    interactionFinished = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -230,6 +272,8 @@ class HueSlider(QWidget):
         self._hue: float = _DEFAULT_HUE
         self._dragging = False
         self._palette = get_palette(LIGHT)
+        self._track_cache: QPixmap | None = None
+        self._track_cache_key: tuple[int, int, float, str] | None = None
 
     def hue(self) -> float:
         return self._hue
@@ -242,12 +286,49 @@ class HueSlider(QWidget):
 
     def apply_theme(self, p: Palette) -> None:
         self._palette = p
+        self._track_cache = None
+        self._track_cache_key = None
         self.update()
 
     def _track_rect(self) -> QRectF:
         pad = _HUE_HANDLE_RADIUS + 1.0
         cy = self.height() / 2.0
         return QRectF(pad, cy - _HUE_TRACK_HEIGHT / 2.0, max(1.0, self.width() - 2.0 * pad), _HUE_TRACK_HEIGHT)
+
+    def _ensure_track_cache(self) -> QPixmap:
+        w = max(1, self.width())
+        h = max(1, self.height())
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        key = (w, h, round(dpr, 2), self._palette.border)
+        if self._track_cache is not None and self._track_cache_key == key:
+            return self._track_cache
+
+        pm = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+
+        track = self._track_rect()
+        radius = track.height() / 2.0
+
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        grad = QLinearGradient(track.left(), track.top(), track.right(), track.top())
+        for idx, hue_stop in enumerate((0.0, 60.0, 120.0, 180.0, 240.0, 300.0, 360.0)):
+            grad.setColorAt(idx / 6.0, _hsv_to_qcolor(hue_stop, 1.0, 1.0))
+
+        p.setPen(QPen(QColor(self._palette.border), 0.9))
+        p.setBrush(grad)
+        p.drawRoundedRect(track, radius, radius)
+        p.end()
+
+        self._track_cache = pm
+        self._track_cache_key = key
+        return pm
+
+    def resizeEvent(self, event) -> None:
+        self._track_cache = None
+        self._track_cache_key = None
+        super().resizeEvent(event)
 
     def _update_from_x(self, x: float) -> None:
         track = self._track_rect()
@@ -277,6 +358,7 @@ class HueSlider(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and self._dragging:
             self._dragging = False
             self._update_from_x(event.position().x())
+            self.interactionFinished.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -295,6 +377,7 @@ class HueSlider(QWidget):
         if etype == QEvent.Type.TabletRelease and self._dragging:
             self._dragging = False
             self._update_from_x(event.position().x())
+            self.interactionFinished.emit()
             event.accept()
             return
         super().tabletEvent(event)
@@ -303,19 +386,9 @@ class HueSlider(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
+        painter.drawPixmap(0, 0, self._ensure_track_cache())
+
         track = self._track_rect()
-        radius = track.height() / 2.0
-
-        # Espectro contínuo de 0° a 360° (6 paradas equidistantes)
-        grad = QLinearGradient(track.left(), track.top(), track.right(), track.top())
-        for idx, hue_stop in enumerate((0.0, 60.0, 120.0, 180.0, 240.0, 300.0, 360.0)):
-            grad.setColorAt(idx / 6.0, _hsv_to_qcolor(hue_stop, 1.0, 1.0))
-
-        painter.setPen(QPen(QColor(self._palette.border), 0.9))
-        painter.setBrush(grad)
-        painter.drawRoundedRect(track, radius, radius)
-
-        # Indicador circular do matiz selecionado
         hx = track.left() + (_clamp_hue(self._hue) / 360.0) * track.width()
         hy = track.center().y()
         pure = _hsv_to_qcolor(self._hue, 1.0, 1.0)
@@ -400,18 +473,15 @@ class PresetSwatchButton(QToolButton):
 
 
 class ColorPickerPopover(QFrame):
-    """Popover flutuante (Qt.Popup) com gradiente HSV, slider de matiz, HEX e presets sóbrios."""
+    """Painel overlay filho (sem Qt.Popup) com gradiente HSV em cache, matiz, HEX e presets sóbrios."""
 
-    colorChanged = Signal(str)     # '#rrggbb' normalizado
+    colorChanged = Signal(str)     # '#rrggbb' em tempo real (memória)
+    colorCommitted = Signal(str)   # '#rrggbb' ao soltar mouse/caneta, finalizar HEX ou escolher preset
     resetRequested = Signal()
 
     def __init__(self, parent=None) -> None:
-        super().__init__(
-            parent,
-            Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint,
-        )
+        super().__init__(parent)
         self.setObjectName("ColorPopover")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFixedWidth(_POPOVER_WIDTH)
 
         self._palette = get_palette(LIGHT)
@@ -419,17 +489,8 @@ class ColorPickerPopover(QFrame):
         self._sat: float = 0.60
         self._val: float = 0.62
         self._syncing = False
-        self._last_hide_ts: float = 0.0
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-
-        self._card = QFrame(self)
-        self._card.setObjectName("ColorPopoverCard")
-        outer.addWidget(self._card)
-
-        layout = QVBoxLayout(self._card)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(9)
 
@@ -438,10 +499,10 @@ class ColorPickerPopover(QFrame):
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
 
-        self.title_label = QLabel("Cor", self._card)
+        self.title_label = QLabel("Cor", self)
         self.title_label.setObjectName("ColorPopoverTitle")
 
-        self.reset_btn = QToolButton(self._card)
+        self.reset_btn = QToolButton(self)
         self.reset_btn.setObjectName("PenPopoverResetBtn")
         self.reset_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.reset_btn.setIconSize(QSize(12, 12))
@@ -457,13 +518,15 @@ class ColorPickerPopover(QFrame):
         layout.addLayout(header)
 
         # Área 2D Saturação x Valor
-        self.sat_val_picker = SatValPicker(self._card)
+        self.sat_val_picker = SatValPicker(self)
         self.sat_val_picker.satValChanged.connect(self._on_sat_val_changed)
+        self.sat_val_picker.interactionFinished.connect(self._on_interaction_finished)
         layout.addWidget(self.sat_val_picker)
 
         # Barra de matiz (0° a 360°)
-        self.hue_slider = HueSlider(self._card)
+        self.hue_slider = HueSlider(self)
         self.hue_slider.hueChanged.connect(self._on_hue_changed)
+        self.hue_slider.interactionFinished.connect(self._on_interaction_finished)
         layout.addWidget(self.hue_slider)
 
         # Preview + Campo HEX monoespaçado
@@ -471,10 +534,10 @@ class ColorPickerPopover(QFrame):
         hex_row.setContentsMargins(0, 0, 0, 0)
         hex_row.setSpacing(8)
 
-        self.preview_swatch = ColorPreviewSwatch(self._card)
+        self.preview_swatch = ColorPreviewSwatch(self)
         hex_row.addWidget(self.preview_swatch)
 
-        self.hex_input = QLineEdit(self._card)
+        self.hex_input = QLineEdit(self)
         self.hex_input.setObjectName("ColorHexInput")
         self.hex_input.setPlaceholderText("#3F6F9F")
         self.hex_input.setMaxLength(10)
@@ -485,7 +548,7 @@ class ColorPickerPopover(QFrame):
         layout.addLayout(hex_row)
 
         # Divisor + fileira discreta de swatches rápidos
-        divider = QFrame(self._card)
+        divider = QFrame(self)
         divider.setObjectName("PenPopoverDivider")
         layout.addWidget(divider)
 
@@ -496,7 +559,7 @@ class ColorPickerPopover(QFrame):
         for idx, (label, color_hex) in enumerate(PRESET_SWATCHES):
             if idx > 0:
                 presets_row.addStretch(1)
-            btn = PresetSwatchButton(label, color_hex, self._card)
+            btn = PresetSwatchButton(label, color_hex, self)
             btn.clicked.connect(lambda _=False, hx=btn.color_hex: self._on_preset_clicked(hx))
             self.preset_buttons.append(btn)
             presets_row.addWidget(btn)
@@ -516,7 +579,7 @@ class ColorPickerPopover(QFrame):
     def set_slot_title(self, title: str) -> None:
         self.title_label.setText(title)
 
-    def set_color(self, color_hex: str, *, emit: bool = False) -> None:
+    def set_color(self, color_hex: str, *, emit: bool = False, commit: bool = False) -> None:
         """Atualiza controles HSV, HEX, preview e seleção de presets para `color_hex`."""
         normalized = normalize_hex_color(color_hex, allow_short=True)
         if normalized is None:
@@ -532,7 +595,10 @@ class ColorPickerPopover(QFrame):
         self._val = _clamp01(v_f)
         self._sync_controls(update_hex_input=True)
         if emit:
-            self.colorChanged.emit(self.current_color())
+            cur = self.current_color()
+            self.colorChanged.emit(cur)
+            if commit:
+                self.colorCommitted.emit(cur)
 
     def apply_theme(self, p: Palette) -> None:
         self._palette = p
@@ -543,48 +609,6 @@ class ColorPickerPopover(QFrame):
         for btn in self.preset_buttons:
             btn.apply_theme(p)
         self.update()
-
-    # ------------------------------------------------------------------ #
-    # Posicionamento e ciclo de vida do Qt.Popup                         #
-    # ------------------------------------------------------------------ #
-
-    def closed_recently(self, window_s: float = 0.18) -> bool:
-        return (time.monotonic() - self._last_hide_ts) < window_s
-
-    def popup_below(self, anchor: QWidget, toolbar: QWidget | None = None) -> None:
-        """Exibe o popover posicionado logo abaixo da paleta/âncora, dentro dos limites da tela."""
-        self.adjustSize()
-        anchor_center = anchor.mapToGlobal(QPoint(anchor.width() // 2, anchor.height()))
-        if toolbar is not None:
-            bottom_y = toolbar.mapToGlobal(QPoint(0, toolbar.height())).y() + 6
-        else:
-            bottom_y = anchor_center.y() + 6
-
-        x = anchor_center.x() - self.width() // 2
-        y = bottom_y
-
-        screen = QApplication.screenAt(anchor_center) or QApplication.primaryScreen()
-        if screen is not None:
-            avail = screen.availableGeometry()
-            if avail.width() > 0 and avail.height() > 0:
-                margin = 8
-                max_x = max(avail.left() + margin, avail.right() - self.width() - margin)
-                max_y = max(avail.top() + margin, avail.bottom() - self.height() - margin)
-                x = max(avail.left() + margin, min(x, max_x))
-                y = max(avail.top() + margin, min(y, max_y))
-
-        self.move(x, y)
-        parent_win = anchor.window().windowHandle() if anchor.window() is not None else None
-        if parent_win is not None:
-            self.winId()
-            if self.windowHandle() is not None:
-                self.windowHandle().setTransientParent(parent_win)
-        self.show()
-        self.raise_()
-
-    def hideEvent(self, event) -> None:
-        self._last_hide_ts = time.monotonic()
-        super().hideEvent(event)
 
     # ------------------------------------------------------------------ #
     # Sincronização interna                                              #
@@ -620,6 +644,11 @@ class ColorPickerPopover(QFrame):
         self._sync_controls(update_hex_input=True)
         self.colorChanged.emit(self.current_color())
 
+    def _on_interaction_finished(self) -> None:
+        if self._syncing:
+            return
+        self.colorCommitted.emit(self.current_color())
+
     def _on_hex_edited(self, text: str) -> None:
         if self._syncing:
             return
@@ -643,9 +672,9 @@ class ColorPickerPopover(QFrame):
             return
         parsed = normalize_hex_color(self.hex_input.text(), allow_short=True)
         if parsed is not None:
-            self.set_color(parsed, emit=True)
+            self.set_color(parsed, emit=True, commit=True)
         else:
             self._sync_controls(update_hex_input=True)
 
     def _on_preset_clicked(self, color_hex: str) -> None:
-        self.set_color(color_hex, emit=True)
+        self.set_color(color_hex, emit=True, commit=True)

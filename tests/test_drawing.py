@@ -1370,7 +1370,12 @@ class DrawingViewTests(unittest.TestCase):
         v = self.view
         v.load_file(path)
 
-        # Botão discreto de arco-íris existe e abre o popover logo abaixo da toolbar
+        # Painel embutido como QFrame filho do DrawingView (sem Qt.Popup / sem janela separada)
+        self.assertIs(v.color_popover.parentWidget(), v)
+        self.assertFalse(v.color_popover.isWindow())
+        self.assertFalse(bool(v.color_popover.windowFlags() & Qt.WindowType.Popup))
+
+        # Botão discreto de arco-íris existe e abre o painel logo abaixo da toolbar
         self.assertFalse(v.color_picker_btn.icon().isNull())
         v.pen_btn.click()
         self.assertTrue(v.pen_popover.isVisible())
@@ -1378,8 +1383,19 @@ class DrawingViewTests(unittest.TestCase):
         self._app.processEvents()
         self.assertFalse(v.pen_popover.isVisible())
         self.assertTrue(v.color_popover.isVisible())
-        toolbar_bottom_global = v._toolbar.mapToGlobal(QPoint(0, v._toolbar.height())).y()
-        self.assertGreaterEqual(v.color_popover.y(), toolbar_bottom_global)
+        self.assertGreaterEqual(v.color_popover.y(), v._toolbar.y() + v._toolbar.height())
+
+        # Arrastar o seletor HSV atualiza em memória em tempo real e só grava em QSettings ao soltar
+        sv = v.color_popover.sat_val_picker
+        w, h = sv.width(), sv.height()
+        self.assertEqual(self.settings.value(COLOR_PALETTE_KEY, "", str), "")
+        QTest.mousePress(sv, Qt.MouseButton.LeftButton, pos=QPoint(w // 2, h // 3))
+        QTest.mouseMove(sv, QPoint(w - 6, h // 4))
+        self.assertTrue(v.color_slots[0].startswith("#"))
+        self.assertEqual(v.canvas.color, v.color_slots[0])
+        self.assertEqual(self.settings.value(COLOR_PALETTE_KEY, "", str), "")  # ainda não gravou durante o arraste
+        QTest.mouseRelease(sv, Qt.MouseButton.LeftButton, pos=QPoint(w - 6, h // 4))
+        self.assertNotEqual(self.settings.value(COLOR_PALETTE_KEY, "", str), "")  # gravado ao soltar
 
         # Duplo clique no slot 2 (verde padrão) seleciona o slot e permite editar via HEX
         v.hide_color_popover()
@@ -1395,9 +1411,10 @@ class DrawingViewTests(unittest.TestCase):
         self.assertEqual(v.canvas.color, "#0e7c86")
         self.assertIn("#0E7C86", slot_btn.toolTip())
 
-        # Desenhar com a cor personalizada grava o HEX exato no .taedraw
-        v.hide_color_popover()
+        # Iniciar um traço diretamente no canvas fecha o painel automaticamente, persiste a cor e desenha sem travar
         self._draw(160)
+        self.assertFalse(v.color_popover.isVisible())
+        self.assertEqual(json.loads(self.settings.value(COLOR_PALETTE_KEY, "", str))[2], "#0e7c86")
         self.assertTrue(v.flush())
         saved_doc = loads_document(storage.read_note(path))
         self.assertEqual(saved_doc.strokes[0].color, "#0e7c86")
