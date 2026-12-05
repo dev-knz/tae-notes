@@ -778,16 +778,37 @@ QLabel#DrawPageLabel {{
     padding: 0 4px;
     background: transparent;
 }}
-QFrame#PenPopover {{
+QFrame#PenPopover, QFrame#ColorPopoverCard {{
     background: {p.input_bg};
     border: 1px solid {p.border};
     border-radius: 12px;
 }}
-QLabel#PenPopoverTitle {{
+QFrame#ColorPopover {{
+    background: transparent;
+    border: none;
+}}
+QLabel#PenPopoverTitle, QLabel#ColorPopoverTitle {{
     color: {p.text_strong};
     font-size: 12.5px;
     font-weight: 600;
     background: transparent;
+}}
+QLineEdit#ColorHexInput {{
+    background: {p.sidebar_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.border};
+    border-radius: 7px;
+    padding: 4px 8px;
+    font-family: {MONO_FONT};
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    selection-background-color: {p.selected};
+    selection-color: {p.text_strong};
+}}
+QLineEdit#ColorHexInput:focus {{
+    background: {p.input_bg};
+    border: 1px solid {p.accent};
 }}
 QLabel#PenPopoverLabel {{
     color: {p.text};

@@ -28,6 +28,7 @@ COLOR_TOKENS: dict[str, tuple[str, str]] = {
     "purple": ("#7c59a8", "#a887d4"),
 }
 DEFAULT_COLOR = "ink"
+DEFAULT_PALETTE_SLOTS: tuple[str, ...] = tuple(COLOR_TOKENS.keys())
 
 WIDTH_THIN = 1.6
 WIDTH_MEDIUM = 3.4
@@ -49,6 +50,7 @@ BACKGROUNDS: tuple[str, ...] = ("plain", "dots", "lines")
 DEFAULT_BACKGROUND = "dots"
 
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_HEX_SHORT_RE = re.compile(r"^#[0-9a-fA-F]{3}$")
 
 
 class DrawingFormatError(Exception):
@@ -57,6 +59,61 @@ class DrawingFormatError(Exception):
 
 def new_stroke_id() -> str:
     return uuid.uuid4().hex[:12]
+
+
+def normalize_hex_color(value: object, *, allow_short: bool = True) -> str | None:
+    """Normaliza uma cor hexadecimal ('#RRGGBB', 'RRGGBB', ou '#RGB'/'RGB') para '#rrggbb'."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not cleaned.startswith("#"):
+        cleaned = f"#{cleaned}"
+    if _HEX_RE.match(cleaned):
+        return cleaned.lower()
+    if allow_short and _HEX_SHORT_RE.match(cleaned):
+        r, g, b = cleaned[1], cleaned[2], cleaned[3]
+        return f"#{r}{r}{g}{g}{b}{b}".lower()
+    return None
+
+
+def normalize_palette_slot(value: object, fallback: str) -> str:
+    """Valida um slot da paleta (token nomeado de COLOR_TOKENS ou '#rrggbb')."""
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned in COLOR_TOKENS:
+            return cleaned
+        hex_val = normalize_hex_color(cleaned, allow_short=False)
+        if hex_val is not None:
+            return hex_val
+    return fallback
+
+
+def dumps_color_palette(slots: list[str] | tuple[str, ...]) -> str:
+    """Serializa os slots de cor da barra flutuante em JSON normalizado."""
+    normalized = [
+        normalize_palette_slot(slots[i] if i < len(slots) else default, default)
+        for i, default in enumerate(DEFAULT_PALETTE_SLOTS)
+    ]
+    return json.dumps(normalized, ensure_ascii=False)
+
+
+def loads_color_palette(raw: str) -> list[str]:
+    """Restaura a lista de slots de cor da barra flutuante a partir de JSON salvo."""
+    defaults = list(DEFAULT_PALETTE_SLOTS)
+    if not raw or not raw.strip():
+        return defaults
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return defaults
+    if not isinstance(parsed, list):
+        return defaults
+    return [
+        normalize_palette_slot(parsed[i] if i < len(parsed) else default, default)
+        for i, default in enumerate(defaults)
+    ]
 
 
 def resolve_color(color: str, dark: bool) -> str:
