@@ -11,12 +11,14 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QPointF, QSettings
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mdnotes import storage, theme
 from mdnotes.drawing_model import (
     DEFAULT_BLANK_PAGE_HEIGHT,
+    MODE_INFINITE,
+    MODE_PAGED,
     ORIENTATION_LANDSCAPE,
     ORIENTATION_PORTRAIT,
     PAGE_SIZE_A3,
@@ -25,10 +27,12 @@ from mdnotes.drawing_model import (
     PAGE_WIDTH,
     Stroke,
     detect_page_size_and_orientation,
+    dumps_document,
     loads_document,
     page_dimensions_for,
 )
 from mdnotes.drawing_view import DrawingView
+from mdnotes.sidebar import Sidebar
 
 
 class PageSizeOrientationAndDeleteTests(unittest.TestCase):
@@ -177,6 +181,147 @@ class PageSizeOrientationAndDeleteTests(unittest.TestCase):
         self.view.undo()
         self.assertEqual(self.view.canvas.page_count, 2)
         self.assertEqual(self.view.canvas.page_stroke_count(p2_id), 1)
+
+
+class InfiniteCanvasTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.settings = QSettings(str(self.root / "settings.ini"), QSettings.Format.IniFormat)
+        self.view = DrawingView(use_opengl=False, autosave_ms=20, settings=self.settings)
+        self.view.resize(960, 720)
+        self.view.apply_theme(theme.palette(theme.LIGHT))
+        self.view.show()
+        self._app.processEvents()
+
+    def tearDown(self) -> None:
+        import gc
+
+        self.view.close()
+        self.view.deleteLater()
+        self._app.processEvents()
+        gc.collect()
+        self._tmp.cleanup()
+
+    def test_infinite_mode_json_roundtrip_and_storage_detection(self) -> None:
+        raw_inf = dumps_document([], mode=MODE_INFINITE)
+        parsed = json.loads(raw_inf)
+        self.assertEqual(parsed.get("mode"), MODE_INFINITE)
+        doc_inf = loads_document(raw_inf)
+        self.assertEqual(doc_inf.mode, MODE_INFINITE)
+
+        # Padrão / legado continua "paged"
+        raw_paged = dumps_document([])
+        self.assertNotIn("mode", json.loads(raw_paged))
+        self.assertEqual(loads_document(raw_paged).mode, MODE_PAGED)
+
+        # Storage cria e detecta quadro infinito vs. paginado
+        p_inf = storage.create_drawing(self.root, "Livre", mode=MODE_INFINITE)
+        p_paged = storage.create_drawing(self.root, "Caderno")
+        self.assertTrue(storage.is_infinite_drawing(p_inf))
+        self.assertFalse(storage.is_infinite_drawing(p_paged))
+
+    def test_sidebar_creates_infinite_board_and_renders_distinct_icon(self) -> None:
+        p_inf = storage.create_drawing(self.root, "MapaMental", mode=MODE_INFINITE)
+        p_paged = storage.create_drawing(self.root, "NotasAula")
+
+        sidebar = Sidebar()
+        sidebar.apply_theme(theme.palette(theme.LIGHT), is_dark=False)
+        sidebar.set_folder(self.root)
+        sidebar.set_notes([p_inf, p_paged], p_inf)
+
+        requested: list[Path] = []
+        sidebar.newInfiniteDrawingRequested.connect(requested.append)
+        sidebar.new_infinite_btn.click()
+        self.assertEqual(requested, [self.root])
+
+        item_inf = sidebar._item_for(p_inf)
+        item_paged = sidebar._item_for(p_paged)
+        assert item_inf is not None and item_paged is not None
+        pm_inf = item_inf.icon(0).pixmap(16, 16).toImage()
+        pm_paged = item_paged.icon(0).pixmap(16, 16).toImage()
+        self.assertNotEqual(pm_inf, pm_paged)
+
+        sidebar.close()
+        sidebar.deleteLater()
+        self._app.processEvents()
+
+    def test_toggle_paged_and_infinite_via_popover_and_toolbar_visibility(self) -> None:
+        path = storage.create_drawing(self.root, "Alternavel")
+        self.view.load_file(path)
+
+        # Começa paginado com controles de paginação visíveis
+        self.assertFalse(self.view.canvas.is_infinite)
+        self.assertTrue(self.view.add_page_btn.isVisible())
+        self.assertTrue(self.view.remove_page_btn.isVisible())
+        self.assertTrue(self.view.page_label.isVisible())
+
+        # Alterna para Quadro Infinito pelo menu de página
+        modes_emitted: list[tuple[Path, str]] = []
+        self.view.modeChanged.connect(lambda p, m: modes_emitted.append((p, m)))
+        self.view.show_page_popover()
+        self.assertTrue(self.view.page_popover.mode_btns[MODE_INFINITE].isEnabled())
+        self.view.page_popover.mode_btns[MODE_INFINITE].click()
+
+        self.assertTrue(self.view.canvas.is_infinite)
+        self.assertFalse(self.view.add_page_btn.isVisible())
+        self.assertFalse(self.view.remove_page_btn.isVisible())
+        self.assertFalse(self.view.page_label.isVisible())
+        self.assertFalse(self.view.page_popover.size_section.isVisible())
+        self.assertEqual(modes_emitted, [(path, MODE_INFINITE)])
+
+        # Persistência no arquivo .taedraw
+        self.assertTrue(self.view.flush())
+        self.assertTrue(storage.is_infinite_drawing(path))
+        self.assertEqual(loads_document(storage.read_note(path)).mode, MODE_INFINITE)
+
+        # Volta para Paginado e adiciona uma 2ª página -> Quadro Infinito fica desabilitado
+        self.view.page_popover.mode_btns[MODE_PAGED].click()
+        self.assertFalse(self.view.canvas.is_infinite)
+        self.assertTrue(self.view.add_page_btn.isVisible())
+
+        self.view.insert_blank_page_after_current()
+        self.assertFalse(self.view.canvas.can_toggle_infinite)
+        self.view.show_page_popover()
+        self.assertFalse(self.view.page_popover.mode_btns[MODE_INFINITE].isEnabled())
+        self.assertFalse(self.view.set_canvas_mode(MODE_INFINITE))
+
+    def test_infinite_canvas_negative_coordinates_reset_view_and_rendering(self) -> None:
+        path = storage.create_drawing(self.root, "InfinitoCoords", mode=MODE_INFINITE, background_color="#f8f7e9")
+        self.view.load_file(path)
+        c = self.view.canvas
+        self.assertTrue(c.is_infinite)
+
+        # Quadro vazio: reset_view centraliza na origem (0, 0) com escala 100%
+        c.reset_view()
+        vp = c.viewport()
+        center_empty = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+        self.assertAlmostEqual(center_empty.x(), 0.0, delta=4.0)
+        self.assertAlmostEqual(center_empty.y(), 0.0, delta=4.0)
+
+        # Desenhar em coordenadas negativas (-600, -400) não é limitado a >= 0
+        c.begin_stroke(QPointF(-650.0, -420.0), 0.6)
+        c.extend_stroke(QPointF(-550.0, -380.0), 0.6)
+        stroke = c.end_stroke()
+        assert stroke is not None
+        self.assertTrue(all(x < 0.0 and y < 0.0 for x, y, _ in stroke.points))
+
+        # Clicar em 100% / Centralizar enquadra o centro dos traços existentes
+        self.view.reset_zoom_btn.click()
+        center_filled = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+        self.assertAlmostEqual(center_filled.x(), -600.0, delta=20.0)
+        self.assertAlmostEqual(center_filled.y(), -400.0, delta=20.0)
+
+        # Renderização de fundo infinito funciona em todos os padrões e temas
+        for bg in ("plain", "dots", "lines", "grid"):
+            self.view.set_background(bg)
+            for tname in (theme.LIGHT, theme.DARK):
+                self.view.apply_theme(theme.palette(tname))
+                self.assertFalse(self.view.grab().isNull())
 
 
 if __name__ == "__main__":

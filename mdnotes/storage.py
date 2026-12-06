@@ -264,12 +264,45 @@ def create_drawing(
     name: str | None = None,
     *,
     background_color: str | None = None,
+    mode: str = "paged",
 ) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
-    base = validate_name(name) if name else DEFAULT_DRAWING_NAME
+    default_name = "Quadro infinito" if mode == "infinite" else DEFAULT_DRAWING_NAME
+    base = validate_name(name) if name else default_name
     path = unique_path(folder, base, DRAW_SUFFIX)
-    path.write_text(dumps_document([], background_color=background_color), encoding="utf-8")
+    path.write_text(
+        dumps_document([], background_color=background_color, mode=mode),
+        encoding="utf-8",
+    )
     return path
+
+
+_INFINITE_CACHE: dict[Path, tuple[int, bool]] = {}
+
+
+def is_infinite_drawing(path: Path) -> bool:
+    """Retorna True se o arquivo `.taedraw` estiver configurado com `mode: "infinite"`."""
+    if not is_drawing(path):
+        return False
+    try:
+        mtime_ns = path.stat().st_mtime_ns
+    except OSError:
+        return False
+    cached = _INFINITE_CACHE.get(path)
+    if cached is not None and cached[0] == mtime_ns:
+        return cached[1]
+    result = False
+    try:
+        raw = path.read_text(encoding="utf-8")
+        if '"infinite"' in raw:
+            import json as _json
+
+            parsed = _json.loads(raw)
+            result = isinstance(parsed, dict) and parsed.get("mode") == "infinite"
+    except (OSError, ValueError):
+        result = False
+    _INFINITE_CACHE[path] = (mtime_ns, result)
+    return result
 
 
 def create_subfolder(parent: Path, name: str | None = None) -> Path:

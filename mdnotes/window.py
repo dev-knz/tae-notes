@@ -113,6 +113,7 @@ class MainWindow(QMainWindow):
         self.sidebar.renameRequested.connect(self.rename_note)
         self.sidebar.renameFinished.connect(self._after_rename_editing)
         self.sidebar.deleteRequested.connect(self.delete_note)
+        self.sidebar.newInfiniteDrawingRequested.connect(self.new_infinite_drawing)
         self.sidebar.moveRequested.connect(self.move_item)
         self.sidebar.pinToggleRequested.connect(self.toggle_pin)
         self.sidebar.sortOrderChanged.connect(self._on_sort_order_changed)
@@ -269,6 +270,7 @@ class MainWindow(QMainWindow):
         self.drawing_view.metaChanged.connect(self._on_drawing_meta)
         self.drawing_view.aboutToSave.connect(self._on_drawing_about_to_save)
         self.drawing_view.saveFailed.connect(self._on_drawing_save_failed)
+        self.drawing_view.modeChanged.connect(self._on_drawing_mode_changed)
 
         self.central_stack = QStackedWidget()
         self.central_stack.addWidget(self.editor)
@@ -1058,7 +1060,7 @@ class MainWindow(QMainWindow):
 
         self._flush_then(create)
 
-    def new_drawing(self, target_dir: Path | None = None) -> None:
+    def new_drawing(self, target_dir: Path | None = None, *, mode: str = "paged") -> None:
         if not self.folder:
             return
         directory = (
@@ -1072,6 +1074,7 @@ class MainWindow(QMainWindow):
                 path = storage.create_drawing(
                     directory,
                     background_color=self.drawing_view.default_paper_color,
+                    mode=mode,
                 )
             except OSError as exc:
                 QMessageBox.warning(self, __app_name__, f"Não foi possível criar o desenho:\n{exc}")
@@ -1087,6 +1090,12 @@ class MainWindow(QMainWindow):
             self.sidebar.start_rename(path)
 
         self._flush_then(create)
+
+    def new_infinite_drawing(self, target_dir: Path | None = None) -> None:
+        self.new_drawing(target_dir, mode="infinite")
+
+    def _on_drawing_mode_changed(self, path: Path, mode: str) -> None:
+        self.sidebar.refresh_item_icon(path, is_infinite=(mode == "infinite"))
 
     def new_subfolder(self, target_dir: Path | None = None) -> None:
         if not self.folder:

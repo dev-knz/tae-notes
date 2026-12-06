@@ -18,6 +18,10 @@ PAGE_TYPE_BLANK = "blank"
 PAGE_TYPE_PDF = "pdf"
 PAGE_TYPES: tuple[str, ...] = (PAGE_TYPE_BLANK, PAGE_TYPE_PDF)
 
+MODE_PAGED = "paged"
+MODE_INFINITE = "infinite"
+DRAWING_MODES: tuple[str, ...] = (MODE_PAGED, MODE_INFINITE)
+
 PAGE_SIZE_A4 = "a4"
 PAGE_SIZE_A3 = "a3"
 PAGE_SIZE_WIDESCREEN = "widescreen"
@@ -431,6 +435,7 @@ class Drawing:
     images: list[DrawingImage] = field(default_factory=list)
     pages: list[DrawingPage] = field(default_factory=list)
     background_color: str | None = None
+    mode: str = MODE_PAGED
 
 
 def dumps_document(
@@ -439,9 +444,11 @@ def dumps_document(
     images: list[DrawingImage] | None = None,
     pages: list[DrawingPage] | None = None,
     background_color: str | None = None,
+    mode: str = MODE_PAGED,
 ) -> str:
     bg = background if background in BACKGROUNDS else DEFAULT_BACKGROUND
     bg_color = normalize_background_color(background_color)
+    doc_mode = mode if mode in DRAWING_MODES else MODE_PAGED
     if pages is not None and len(pages) > 0:
         page_list = list(pages)
     else:
@@ -467,6 +474,8 @@ def dumps_document(
     }
     if bg_color is not None:
         doc["background_color"] = bg_color
+    if doc_mode == MODE_INFINITE:
+        doc["mode"] = MODE_INFINITE
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -485,6 +494,8 @@ def loads_document(text: str) -> Drawing:
     if background not in BACKGROUNDS:
         background = DEFAULT_BACKGROUND
     background_color = normalize_background_color(doc.get("background_color"))
+    raw_mode = doc.get("mode", MODE_PAGED)
+    doc_mode = raw_mode if raw_mode in DRAWING_MODES else MODE_PAGED
 
     if "pages" in doc:
         raw_pages = doc["pages"]
@@ -493,6 +504,9 @@ def loads_document(text: str) -> Drawing:
         pages = [DrawingPage.from_dict(p) for p in raw_pages]
         if not pages:
             pages = [DrawingPage(page_id="page-1", type=PAGE_TYPE_BLANK, background_color=background_color)]
+        # Modo infinito só é válido com página única em branco (sem PDF vinculado)
+        if doc_mode == MODE_INFINITE and (len(pages) != 1 or pages[0].type == PAGE_TYPE_PDF):
+            doc_mode = MODE_PAGED
         all_strokes = [s for p in pages for s in p.strokes]
         all_images = [img for p in pages for img in p.images]
         return Drawing(
@@ -501,6 +515,7 @@ def loads_document(text: str) -> Drawing:
             images=all_images,
             pages=pages,
             background_color=background_color,
+            mode=doc_mode,
         )
 
     # Migração automática do formato legado v1 (página única com "tracos" e "imagens")

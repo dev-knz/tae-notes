@@ -42,7 +42,10 @@ from .drawing_model import (
     DEFAULT_BACKGROUND,
     DEFAULT_BLANK_PAGE_HEIGHT,
     DEFAULT_COLOR,
+    DRAWING_MODES,
     HIGHLIGHTER_ALPHA,
+    MODE_INFINITE,
+    MODE_PAGED,
     PAGE_TYPE_BLANK,
     PAGE_TYPE_PDF,
     PAGE_WIDTH,
@@ -584,6 +587,7 @@ class PageItem(QGraphicsItem):
         self._grid = grid
         self._muted = muted
         self._invert_pdf = invert_pdf
+        self._infinite = False
         self.setZValue(Z_PAGE)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption, True)
@@ -650,6 +654,12 @@ class PageItem(QGraphicsItem):
             if self.is_pdf:
                 self.update()
 
+    def set_infinite_mode(self, flag: bool) -> None:
+        val = bool(flag)
+        if val != self._infinite:
+            self._infinite = val
+            self.update()
+
     def set_height(self, height: float) -> None:
         h = max(200.0, float(height))
         if abs(h - self.page.height) > 0.5:
@@ -670,6 +680,8 @@ class PageItem(QGraphicsItem):
         return QRectF(0.0, 0.0, self.page.width, self.page.height)
 
     def paint(self, painter: QPainter, option, widget=None) -> None:
+        if self._infinite:
+            return
         rect = QRectF(0.0, 0.0, self.page.width, self.page.height)
         exposed = option.exposedRect.intersected(rect)
         if exposed.isEmpty():
@@ -1121,6 +1133,7 @@ class DrawingCanvas(QGraphicsView):
         self._highlighter = False
         self._background = DEFAULT_BACKGROUND
         self._background_color: str | None = None
+        self._mode: str = MODE_PAGED
         self._base_dir: Path | None = None
         self._invert_pdf_colors = False
 
@@ -1255,15 +1268,37 @@ class DrawingCanvas(QGraphicsView):
             y = min(y, height)
         return QPointF(min(max(p.x(), 0.0), width), y)
 
+    def content_bounding_rect(self) -> QRectF | None:
+        """Retorna o retângulo delimitador em cena de todos os traços e imagens (ou None se vazio)."""
+        bounds: QRectF | None = None
+        for item in self._items.values():
+            if not item.stroke.points:
+                continue
+            r = item.mapRectToScene(item.boundingRect())
+            bounds = r if bounds is None else bounds.united(r)
+        for img in self._image_items.values():
+            r = img.mapRectToScene(img.rect())
+            bounds = r if bounds is None else bounds.united(r)
+        return bounds
+
     def _update_scene_rect(self) -> None:
-        max_w = max((pi.page.width for pi in self._pages), default=PAGE_WIDTH)
-        height = max(SCENE_MIN_HEIGHT, self._content_bottom + SCENE_EXTRA_BELOW)
-        rect = QRectF(-SCENE_MARGIN_X, -80.0, max_w + 2 * SCENE_MARGIN_X, height + 80.0)
+        if self.is_infinite:
+            base = QRectF(-10000.0, -10000.0, 20000.0, 20000.0)
+            bounds = self.content_bounding_rect()
+            if bounds is not None and not bounds.isNull():
+                padded = bounds.adjusted(-4000.0, -4000.0, 4000.0, 4000.0)
+                rect = base.united(padded)
+            else:
+                rect = base
+        else:
+            max_w = max((pi.page.width for pi in self._pages), default=PAGE_WIDTH)
+            height = max(SCENE_MIN_HEIGHT, self._content_bottom + SCENE_EXTRA_BELOW)
+            rect = QRectF(-SCENE_MARGIN_X, -80.0, max_w + 2 * SCENE_MARGIN_X, height + 80.0)
         if rect != self._scene.sceneRect():
             self._scene.setSceneRect(rect)
 
     def _make_page_item(self, page: DrawingPage) -> PageItem:
-        return PageItem(
+        pi = PageItem(
             page=page,
             pdf_cache=self._pdf_cache,
             base_dir=self._base_dir,
@@ -1275,6 +1310,36 @@ class DrawingCanvas(QGraphicsView):
             invert_pdf=self._invert_pdf_colors,
             default_bg_color=self._background_color,
         )
+        pi.set_infinite_mode(self.is_infinite)
+        return pi
+
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    @property
+    def is_infinite(self) -> bool:
+        return self._mode == MODE_INFINITE
+
+    @property
+    def can_toggle_infinite(self) -> bool:
+        return len(self._pages) == 1 and not self._pages[0].is_pdf
+
+    def set_mode(self, mode: str) -> bool:
+        """Alterna o canvas entre modo paginado ('paged') e quadro infinito ('infinite')."""
+        if mode not in DRAWING_MODES:
+            return False
+        if mode == MODE_INFINITE and not self.can_toggle_infinite:
+            return False
+        if mode == self._mode:
+            return True
+        self._mode = mode
+        for pi in self._pages:
+            pi.set_infinite_mode(self.is_infinite)
+        self._update_scene_rect()
+        self.resetCachedContent()
+        self.viewport().update()
+        return True
 
     def _ensure_default_page(self) -> PageItem:
         if self._pages:
@@ -1635,6 +1700,9 @@ class DrawingCanvas(QGraphicsView):
 
     def _maybe_grow_single_blank_page(self, pi: PageItem, local_bottom: float) -> None:
         """Em caderno de página única em branco, expande a altura suavemente ao escrever para baixo."""
+        if self.is_infinite:
+            self._update_scene_rect()
+            return
         if len(self._pages) == 1 and not pi.is_pdf and local_bottom + 120.0 > pi.page.height:
             pi.set_height(max(pi.page.height + 600.0, local_bottom + 240.0))
             self._relayout_pages()
@@ -1765,12 +1833,16 @@ class DrawingCanvas(QGraphicsView):
     def visible_center_scene(self) -> QPointF:
         vp = self.viewport()
         center = self._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+        if self.is_infinite:
+            return center
         return QPointF(min(max(center.x(), 0.0), PAGE_WIDTH), max(center.y(), 0.0))
 
     def scene_pos_to_page_local(self, scene_pos: QPointF) -> tuple[str, QPointF, float, float]:
         """Converte uma coordenada de cena para `(page_id, pos_local, page_w, page_h)`."""
         pi = self.page_for_scene_pos(scene_pos)
-        local = self._clamp_to_page(pi.mapFromScene(scene_pos), pi.page.width, pi.page.height)
+        local = pi.mapFromScene(scene_pos)
+        if not self.is_infinite:
+            local = self._clamp_to_page(local, pi.page.width, pi.page.height)
         return pi.page_id, local, pi.page.width, pi.page.height
 
     def clear_strokes(self, reset_pages: bool = True) -> None:
@@ -1818,6 +1890,7 @@ class DrawingCanvas(QGraphicsView):
         self._content_bottom = 0.0
         self._pdf_cache.close_all()
         if reset_pages:
+            self._mode = MODE_PAGED
             self._ensure_default_page()
         else:
             self._update_scene_rect()
@@ -1840,6 +1913,11 @@ class DrawingCanvas(QGraphicsView):
                 images=list(doc.images),
             )
         ]
+        self._mode = (
+            MODE_INFINITE
+            if (doc.mode == MODE_INFINITE and len(pages) == 1 and pages[0].type != PAGE_TYPE_PDF)
+            else MODE_PAGED
+        )
         # Se o documento não tiver background_color no topo mas a 1ª página blank tiver, adota como padrão do caderno
         if self._background_color is None:
             for page in pages:
@@ -2021,6 +2099,8 @@ class DrawingCanvas(QGraphicsView):
 
     def _scene_to_active_local(self, scene_pos: QPointF, page_item: PageItem) -> QPointF:
         local = page_item.mapFromScene(scene_pos)
+        if self.is_infinite:
+            return local
         max_h = None if (len(self._pages) == 1 and not page_item.is_pdf) else page_item.page.height
         return self._clamp_to_page(local, page_item.page.width, max_h)
 
@@ -2360,10 +2440,13 @@ class DrawingCanvas(QGraphicsView):
         if mode == "move":
             dx = local_pos.x() - self._img_drag_start_local.x()
             dy = local_pos.y() - self._img_drag_start_local.y()
-            nx = min(max(ox + dx, 0.0), max(0.0, page_w - ow))
-            ny = max(0.0, oy + dy)
-            if clamp_h is not None:
-                ny = min(ny, max(0.0, clamp_h - oh))
+            if self.is_infinite:
+                nx, ny = ox + dx, oy + dy
+            else:
+                nx = min(max(ox + dx, 0.0), max(0.0, page_w - ow))
+                ny = max(0.0, oy + dy)
+                if clamp_h is not None:
+                    ny = min(ny, max(0.0, clamp_h - oh))
             item.set_rect(QRectF(nx, ny, ow, oh))
         else:
             anchors = {
@@ -2376,17 +2459,21 @@ class DrawingCanvas(QGraphicsView):
             raw_w = sx * (local_pos.x() - ax)
             raw_h = sy * (local_pos.y() - ay)
             min_scale = max(MIN_IMAGE_SIZE / max(ow, 1.0), MIN_IMAGE_SIZE / max(oh, 1.0))
-            max_scale = page_w / max(ow, 1.0)
-            if clamp_h is not None:
-                max_scale = min(max_scale, clamp_h / max(oh, 1.0))
-            scale = min(max(max(raw_w / max(ow, 1.0), raw_h / max(oh, 1.0)), min_scale), max_scale)
+            if self.is_infinite:
+                scale = max(max(raw_w / max(ow, 1.0), raw_h / max(oh, 1.0)), min_scale)
+            else:
+                max_scale = page_w / max(ow, 1.0)
+                if clamp_h is not None:
+                    max_scale = min(max_scale, clamp_h / max(oh, 1.0))
+                scale = min(max(max(raw_w / max(ow, 1.0), raw_h / max(oh, 1.0)), min_scale), max_scale)
             nw, nh = ow * scale, oh * scale
             nx = ax if sx > 0 else ax - nw
             ny = ay if sy > 0 else ay - nh
-            nx = min(max(nx, 0.0), max(0.0, page_w - nw))
-            ny = max(0.0, ny)
-            if clamp_h is not None:
-                ny = min(ny, max(0.0, clamp_h - nh))
+            if not self.is_infinite:
+                nx = min(max(nx, 0.0), max(0.0, page_w - nw))
+                ny = max(0.0, ny)
+                if clamp_h is not None:
+                    ny = min(ny, max(0.0, clamp_h - nh))
             item.set_rect(QRectF(nx, ny, nw, nh))
 
         if pi is not None:
@@ -2674,13 +2761,14 @@ class DrawingCanvas(QGraphicsView):
         if mode == "move":
             dx = local_pos.x() - self._lasso_drag_start_local.x()
             dy = local_pos.y() - self._lasso_drag_start_local.y()
-            if orig.width() <= page_w:
-                dx = min(max(dx, -orig.left()), page_w - orig.right())
-            else:
-                dx = max(dx, -orig.left())
-            dy = max(dy, -orig.top())
-            if clamp_h is not None and orig.height() <= clamp_h:
-                dy = min(dy, clamp_h - orig.bottom())
+            if not self.is_infinite:
+                if orig.width() <= page_w:
+                    dx = min(max(dx, -orig.left()), page_w - orig.right())
+                else:
+                    dx = max(dx, -orig.left())
+                dy = max(dy, -orig.top())
+                if clamp_h is not None and orig.height() <= clamp_h:
+                    dy = min(dy, clamp_h - orig.bottom())
             self._lasso_drag_delta = QPointF(dx, dy)
             for sid in self._selected_stroke_ids:
                 it = self._items.get(sid)
@@ -2839,7 +2927,9 @@ class DrawingCanvas(QGraphicsView):
         raw_dy = local_pos.y() - self._space_start_y
         can_grow = len(self._pages) == 1 and not pi.is_pdf
 
-        if self._space_affected_ids:
+        if self.is_infinite:
+            dy = raw_dy
+        elif self._space_affected_ids:
             dy = max(raw_dy, -self._space_min_top)
             if not can_grow:
                 max_down = max(0.0, pi.page.height - self._space_max_bottom)
@@ -3141,7 +3231,8 @@ class DrawingCanvas(QGraphicsView):
         paths = self._dropped_image_paths(event.mimeData())
         if paths:
             event.acceptProposedAction()
-            scene_pos = self._clamp_to_page(self._to_scene(event.position()))
+            raw_pos = self._to_scene(event.position())
+            scene_pos = raw_pos if self.is_infinite else self._clamp_to_page(raw_pos)
             self.imageFilesDropped.emit(paths, scene_pos)
             return
         super().dropEvent(event)
@@ -3222,6 +3313,8 @@ class DrawingCanvas(QGraphicsView):
     # ------------------------------------------------------------------ #
 
     def fit_scale(self) -> float:
+        if self.is_infinite:
+            return 1.0
         available = max(200.0, self.viewport().width() - 48.0)
         cur = self.current_page_item()
         page_w = cur.page.width if cur is not None else PAGE_WIDTH
@@ -3233,7 +3326,7 @@ class DrawingCanvas(QGraphicsView):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if not self._manual_zoom and self._pages:
+        if not self._manual_zoom and self._pages and not self.is_infinite:
             self.reset_view(scroll_to_top=False)
 
     def zoom_by(self, factor: float, anchor_pos: QPointF | None = None) -> None:
@@ -3260,8 +3353,19 @@ class DrawingCanvas(QGraphicsView):
         self._emit_current_page(force=False)
 
     def reset_view(self, scroll_to_top: bool = True) -> None:
-        """Ajusta a página à largura visível, centraliza na horizontal e (opcionalmente) volta ao topo."""
+        """Ajusta a visualização: no modo paginado ajusta à largura; no infinito centraliza conteúdo ou (0, 0)."""
         self._manual_zoom = False
+        if self.is_infinite:
+            self._update_scene_rect()
+            self.resetTransform()
+            self.scale(1.0, 1.0)
+            bounds = self.content_bounding_rect()
+            center = bounds.center() if (bounds is not None and not bounds.isNull()) else QPointF(0.0, 0.0)
+            self.centerOn(center)
+            self.zoomChanged.emit(self.scale_factor)
+            self._emit_current_page(force=True)
+            return
+
         cur = self.current_page_item()
         page_w = cur.page.width if cur is not None else PAGE_WIDTH
         scale = self.fit_scale()
@@ -3285,8 +3389,58 @@ class DrawingCanvas(QGraphicsView):
         self._emit_current_page(force=True)
 
     # ------------------------------------------------------------------ #
-    # Fundo (área externa ao redor das páginas)                          #
+    # Fundo (área externa ou papel infinito com pauta dinâmica)          #
     # ------------------------------------------------------------------ #
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
-        painter.fillRect(rect, QColor(self._gutter))
+        if not self.is_infinite:
+            painter.fillRect(rect, QColor(self._gutter))
+            return
+
+        pi = self._pages[0] if self._pages else None
+        if pi is not None:
+            paper_hex = pi.effective_paper_color()
+            grid_hex = pi.effective_grid_color()
+            bg = pi.effective_background()
+        else:
+            paper_hex = self._background_color if self._background_color is not None else self._paper
+            grid_hex = adaptive_pattern_color(self._background_color) if self._background_color is not None else self._grid
+            bg = self._background
+
+        painter.fillRect(rect, QColor(paper_hex))
+        if bg == "plain":
+            return
+
+        grid = QColor(grid_hex)
+        step = float(PATTERN_SPACING)
+        first_x = math.floor(rect.left() / step) * step
+        first_y = math.floor(rect.top() / step) * step
+
+        if bg == "dots":
+            points = QPolygonF()
+            x = first_x
+            while x <= rect.right():
+                y = first_y
+                while y <= rect.bottom():
+                    points.append(QPointF(x, y))
+                    y += step
+                x += step
+            if not points.isEmpty():
+                painter.setPen(QPen(grid, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawPoints(points)
+        elif bg == "lines":
+            painter.setPen(QPen(grid, 0))
+            y = first_y
+            while y <= rect.bottom():
+                painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
+                y += step
+        elif bg == "grid":
+            painter.setPen(QPen(grid, 0))
+            y = first_y
+            while y <= rect.bottom():
+                painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
+                y += step
+            x = first_x
+            while x <= rect.right():
+                painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
+                x += step

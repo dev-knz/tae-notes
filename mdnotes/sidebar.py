@@ -106,9 +106,10 @@ class _NoteTreeWidget(QTreeWidget):
 
 class Sidebar(QFrame):
     noteActivated = Signal(Path)
-    newNoteRequested = Signal(Path)       # diretório onde criar a nota
-    newDrawingRequested = Signal(Path)    # diretório onde criar o desenho (.taedraw)
-    newFolderRequested = Signal(Path)     # diretório onde criar a subpasta
+    newNoteRequested = Signal(Path)            # diretório onde criar a nota
+    newDrawingRequested = Signal(Path)         # diretório onde criar o desenho (.taedraw)
+    newInfiniteDrawingRequested = Signal(Path) # diretório onde criar um quadro infinito (.taedraw)
+    newFolderRequested = Signal(Path)          # diretório onde criar a subpasta
     renameRequested = Signal(Path, str)
     renameFinished = Signal()
     deleteRequested = Signal(Path)
@@ -188,6 +189,14 @@ class Sidebar(QFrame):
             lambda: self.newDrawingRequested.emit(self.target_directory())
         )
 
+        self.new_infinite_btn = QToolButton()
+        self.new_infinite_btn.setToolTip("Novo quadro infinito (tela livre sem limites)")
+        self.new_infinite_btn.setIconSize(QSize(15, 15))
+        self.new_infinite_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_infinite_btn.clicked.connect(
+            lambda: self.newInfiniteDrawingRequested.emit(self.target_directory())
+        )
+
         self.new_folder_btn = QToolButton()
         self.new_folder_btn.setToolTip("Nova subpasta  (Ctrl+Shift+N)")
         self.new_folder_btn.setIconSize(QSize(15, 15))
@@ -213,6 +222,7 @@ class Sidebar(QFrame):
         new_row.setSpacing(2)
         new_row.addWidget(self.new_btn, 1)
         new_row.addWidget(self.new_drawing_btn, 1)
+        new_row.addWidget(self.new_infinite_btn)
 
         tools_row = QHBoxLayout()
         tools_row.setContentsMargins(8, 0, 8, 6)
@@ -322,6 +332,8 @@ class Sidebar(QFrame):
         pin_icon = self._icon("pin")
         if storage.is_pdf(path):
             file_icon = self._icon("file_pdf")
+        elif storage.is_infinite_drawing(path):
+            file_icon = self._icon("infinity")
         elif storage.is_drawing(path):
             file_icon = self._icon("pen")
         else:
@@ -516,6 +528,7 @@ class Sidebar(QFrame):
         self.folder_btn.setIcon(icons.icon("folder", p.muted))
         self.new_btn.setIcon(icons.icon("plus", p.muted))
         self.new_drawing_btn.setIcon(icons.icon("pen", p.muted))
+        self.new_infinite_btn.setIcon(icons.icon("infinity", p.muted))
         self.new_folder_btn.setIcon(icons.icon("folder_plus", p.muted))
         self.rename_btn.setIcon(icons.icon("pencil", p.muted))
         self.delete_btn.setIcon(icons.icon("trash", p.muted))
@@ -527,6 +540,23 @@ class Sidebar(QFrame):
             self.theme_btn.setIcon(icons.icon("moon", p.muted))
             self.theme_btn.setText("Tema escuro")
         self._refresh_tree_icons(self.tree.invisibleRootItem())
+
+    def refresh_item_icon(self, path: Path, *, is_infinite: bool | None = None) -> None:
+        """Atualiza o ícone de um item específico na árvore (ex.: alternância Paginado <-> Infinito)."""
+        item = self._item_for(path)
+        if item is None or bool(item.data(0, IS_DIR_ROLE)):
+            return
+        if path in self._pinned:
+            item.setIcon(0, self._icon("pin"))
+            return
+        if storage.is_pdf(path):
+            item.setIcon(0, self._icon("file_pdf"))
+        elif is_infinite if is_infinite is not None else storage.is_infinite_drawing(path):
+            item.setIcon(0, self._icon("infinity"))
+        elif storage.is_drawing(path):
+            item.setIcon(0, self._icon("pen"))
+        else:
+            item.setIcon(0, self._icon("file"))
 
     # ------------------------------------------------------------------ #
     # Internos                                                           #
@@ -552,6 +582,8 @@ class Sidebar(QFrame):
         file_icon = self._icon("file")
         pin_icon = self._icon("pin")
         draw_icon = self._icon("pen")
+        inf_icon = self._icon("infinity")
+        pdf_icon = self._icon("file_pdf")
         for i in range(parent.childCount()):
             child = parent.child(i)
             path = Path(child.data(0, PATH_ROLE))
@@ -562,8 +594,14 @@ class Sidebar(QFrame):
             else:
                 if path in self._pinned:
                     child.setIcon(0, pin_icon)
+                elif storage.is_pdf(path):
+                    child.setIcon(0, pdf_icon)
+                elif storage.is_infinite_drawing(path):
+                    child.setIcon(0, inf_icon)
+                elif storage.is_drawing(path):
+                    child.setIcon(0, draw_icon)
                 else:
-                    child.setIcon(0, draw_icon if storage.is_drawing(path) else file_icon)
+                    child.setIcon(0, file_icon)
 
     def _on_search_changed(self, text: str = "") -> None:
         if not text.strip():
@@ -683,6 +721,9 @@ class Sidebar(QFrame):
 
         new_draw = menu.addAction(self._icon("pen"), "Novo desenho aqui")
         new_draw.triggered.connect(lambda: self.newDrawingRequested.emit(target_dir))
+
+        new_inf = menu.addAction(self._icon("infinity"), "Novo quadro infinito aqui")
+        new_inf.triggered.connect(lambda: self.newInfiniteDrawingRequested.emit(target_dir))
 
         new_sub = menu.addAction(self._icon("folder_plus"), "Nova subpasta")
         new_sub.triggered.connect(lambda: self.newFolderRequested.emit(target_dir))
