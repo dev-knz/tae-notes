@@ -9,7 +9,7 @@ from PySide6.QtGui import QUndoCommand
 from ..drawing_model import DrawingImage, DrawingPage, Stroke
 
 if TYPE_CHECKING:
-    from ..drawing_canvas import DrawingCanvas
+    from .canvas import DrawingCanvas
 
 
 class _StrokeChangeCommand(QUndoCommand):

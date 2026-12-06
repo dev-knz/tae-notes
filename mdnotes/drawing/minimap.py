@@ -12,7 +12,7 @@ from ..drawing_model import is_dark_color, resolve_color
 from ..theme import DARK, Palette
 
 if TYPE_CHECKING:
-    from ..drawing_canvas import DrawingCanvas
+    from .canvas import DrawingCanvas
 
 
 class InfiniteMinimap(QFrame):
