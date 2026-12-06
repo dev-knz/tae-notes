@@ -778,12 +778,12 @@ QLabel#DrawPageLabel {{
     padding: 0 4px;
     background: transparent;
 }}
-QFrame#PenPopover, QFrame#ColorPopover {{
+QFrame#PenPopover, QFrame#ColorPopover, QFrame#PagePopover {{
     background: {p.input_bg};
     border: 1px solid {p.border};
     border-radius: 12px;
 }}
-QLabel#PenPopoverTitle, QLabel#ColorPopoverTitle {{
+QLabel#PenPopoverTitle, QLabel#ColorPopoverTitle, QLabel#PagePopoverTitle {{
     color: {p.text_strong};
     font-size: 12.5px;
     font-weight: 600;

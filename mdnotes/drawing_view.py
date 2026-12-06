@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -67,6 +68,10 @@ from .drawing_model import (
     HIGHLIGHTER_ALPHA,
     PAGE_TYPE_BLANK,
     PAGE_WIDTH,
+    PAPER_COLOR_PRESETS,
+    PAPER_CREAM_GOODNOTES,
+    PAPER_DARK_DEFAULT,
+    PAPER_LIGHT_DEFAULT,
     WIDTH_HIGHLIGHTER,
     WIDTH_MEDIUM,
     WIDTH_THIN,
@@ -82,6 +87,7 @@ from .drawing_model import (
     new_image_id,
     new_page_id,
     new_stroke_id,
+    normalize_background_color,
     normalize_palette_slot,
     resolve_color,
 )
@@ -92,6 +98,7 @@ from .theme import DARK, Palette
 AUTOSAVE_DEBOUNCE_MS = 700
 PEN_SETTINGS_KEY = "drawingPenSettings"
 COLOR_PALETTE_KEY = "drawingColorPalette"
+DEFAULT_PAPER_COLOR_KEY = "drawingDefaultPaperColor"
 STROKES_CLIPBOARD_MIME = "application/x-taenotes-strokes"
 
 COLOR_LABELS = {
@@ -384,6 +391,169 @@ class _ColorSlotButton(QToolButton):
         super().mouseDoubleClickEvent(event)
 
 
+def _theme_paper_swatch_icon(border_hex: str) -> QIcon:
+    """Ícone de amostra dividida (claro/escuro) para o preset 'Padrão do Tema'."""
+    pm = QPixmap(32, 32)
+    pm.setDevicePixelRatio(2.0)
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    rect = QRectF(2.2, 2.2, 11.6, 11.6)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(PAPER_LIGHT_DEFAULT))
+    painter.drawPie(rect, 90 * 16, 180 * 16)
+    painter.setBrush(QColor(PAPER_DARK_DEFAULT))
+    painter.drawPie(rect, -90 * 16, 180 * 16)
+    painter.setPen(QPen(QColor(border_hex), 0.9))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawEllipse(rect)
+    painter.end()
+    return QIcon(pm)
+
+
+class PageStylePopover(QFrame):
+    """Menu flutuante embutido (QFrame filho, sem Qt.Popup) para padrão da folha e cor do papel."""
+
+    patternSelected = Signal(str)       # "plain", "dots", "lines", "grid"
+    paperColorSelected = Signal(object) # str | None (None = padrão do tema)
+    customColorRequested = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("PagePopover")
+        self.setFixedWidth(236)
+        self._border_hex = "#d8d7d2"
+        self._current_pattern = "dots"
+        self._current_paper_color: str | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(8)
+
+        title = QLabel("Página", self)
+        title.setObjectName("PagePopoverTitle")
+        layout.addWidget(title)
+
+        pat_label = QLabel("Estilo da folha", self)
+        pat_label.setObjectName("PenPopoverLabel")
+        layout.addWidget(pat_label)
+
+        pat_grid = QGridLayout()
+        pat_grid.setContentsMargins(0, 0, 0, 0)
+        pat_grid.setSpacing(4)
+        self.pattern_btns: dict[str, QToolButton] = {}
+        pat_items = (
+            ("plain", "Lisa"),
+            ("dots", "Pontilhada"),
+            ("lines", "Pautada"),
+            ("grid", "Quadriculada"),
+        )
+        for idx, (key, text) in enumerate(pat_items):
+            btn = QToolButton(self)
+            btn.setObjectName("PenPresetBtn")
+            btn.setText(text)
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.clicked.connect(lambda _=False, k=key: self.patternSelected.emit(k))
+            self.pattern_btns[key] = btn
+            pat_grid.addWidget(btn, idx // 2, idx % 2)
+        layout.addLayout(pat_grid)
+
+        divider = QFrame(self)
+        divider.setObjectName("PenPopoverDivider")
+        layout.addWidget(divider)
+
+        color_hdr = QHBoxLayout()
+        color_hdr.setContentsMargins(0, 0, 0, 0)
+        color_hdr.setSpacing(6)
+        color_lbl = QLabel("Cor do papel", self)
+        color_lbl.setObjectName("PenPopoverLabel")
+        self.paper_color_value_label = QLabel("Tema", self)
+        self.paper_color_value_label.setObjectName("PenPopoverValue")
+        self.paper_color_value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        color_hdr.addWidget(color_lbl)
+        color_hdr.addStretch(1)
+        color_hdr.addWidget(self.paper_color_value_label)
+        layout.addLayout(color_hdr)
+
+        swatch_row = QHBoxLayout()
+        swatch_row.setContentsMargins(0, 0, 0, 0)
+        swatch_row.setSpacing(4)
+        self.paper_preset_btns: dict[str, QToolButton] = {}
+        preset_tips = {
+            "Tema": "Padrão do tema (acompanha claro / escuro)",
+            "Creme": "Creme GoodNotes (#F8F7E9)",
+            "Branco": "Branco puro (#FFFFFF)",
+            "Escuro": "Papel escuro (#1E1E1E)",
+        }
+        for label, color_val in PAPER_COLOR_PRESETS:
+            btn = QToolButton(self)
+            btn.setObjectName("DrawToolBtn")
+            btn.setAutoRaise(True)
+            btn.setCheckable(True)
+            btn.setIconSize(QSize(16, 16))
+            btn.setToolTip(preset_tips[label])
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.clicked.connect(lambda _=False, c=color_val: self.paperColorSelected.emit(c))
+            self.paper_preset_btns[label] = btn
+            swatch_row.addWidget(btn)
+
+        self.custom_color_btn = QToolButton(self)
+        self.custom_color_btn.setObjectName("DrawToolBtn")
+        self.custom_color_btn.setAutoRaise(True)
+        self.custom_color_btn.setCheckable(True)
+        self.custom_color_btn.setIconSize(QSize(16, 16))
+        self.custom_color_btn.setToolTip("Cor personalizada (#HEX / seletor)")
+        self.custom_color_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.custom_color_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.custom_color_btn.clicked.connect(self.customColorRequested.emit)
+        swatch_row.addWidget(self.custom_color_btn)
+        swatch_row.addStretch(1)
+        layout.addLayout(swatch_row)
+
+        self._refresh_icons()
+        self.sync_state(self._current_pattern, self._current_paper_color)
+
+    def _refresh_icons(self) -> None:
+        b = self._border_hex
+        for label, color_val in PAPER_COLOR_PRESETS:
+            btn = self.paper_preset_btns[label]
+            if color_val is None:
+                btn.setIcon(_theme_paper_swatch_icon(b))
+            else:
+                btn.setIcon(_swatch_icon(color_val, b))
+        self.custom_color_btn.setIcon(_color_wheel_icon(b))
+
+    def apply_theme(self, p: Palette) -> None:
+        self._border_hex = p.border
+        self._refresh_icons()
+        self.update()
+
+    def sync_state(self, pattern: str, paper_color: str | None) -> None:
+        self._current_pattern = pattern
+        self._current_paper_color = normalize_background_color(paper_color)
+        for key, btn in self.pattern_btns.items():
+            btn.setChecked(key == pattern)
+
+        matched_label: str | None = None
+        for label, val in PAPER_COLOR_PRESETS:
+            is_match = val == self._current_paper_color
+            self.paper_preset_btns[label].setChecked(is_match)
+            if is_match:
+                matched_label = label
+
+        is_custom = self._current_paper_color is not None and matched_label is None
+        self.custom_color_btn.setChecked(is_custom)
+        if matched_label is not None:
+            self.paper_color_value_label.setText(matched_label)
+        elif self._current_paper_color is not None:
+            self.paper_color_value_label.setText(self._current_paper_color.upper())
+        else:
+            self.paper_color_value_label.setText("Tema")
+
+
 class DrawingView(QWidget):
     """Área central para arquivos .taedraw."""
 
@@ -411,8 +581,11 @@ class DrawingView(QWidget):
         self._color_slots: list[str] = self._load_color_palette()
         self._active_color_slot: int = 0
         self._editing_color_slot: int = 0
+        self._color_popover_mode: str = "slot"  # "slot" ou "paper"
         self._color_popover_anchor: QWidget | None = None
         self._palette_dirty: bool = False
+        self._default_paper_color: str | None = self._load_default_paper_color()
+        self._paper_pref_dirty: bool = False
         self._paste_repeat_count: int = 0
         self._last_copied_page_id: str | None = None
 
@@ -436,6 +609,7 @@ class DrawingView(QWidget):
         self.canvas.currentPageChanged.connect(self._on_current_page_changed)
         self.canvas.interactionStarted.connect(self.hide_pen_popover)
         self.canvas.interactionStarted.connect(self.hide_color_popover)
+        self.canvas.interactionStarted.connect(self.hide_page_popover)
         self._undo.indexChanged.connect(self._on_stack_changed)
 
         layout = QVBoxLayout(self)
@@ -447,6 +621,7 @@ class DrawingView(QWidget):
         self._build_selection_bar()
         self._build_pen_popover()
         self._build_color_popover()
+        self._build_page_popover()
         self._build_shortcuts()
 
         # Restaura preferências da caneta e paleta de cores salvas pelo usuário
@@ -584,8 +759,8 @@ class DrawingView(QWidget):
         self.page_label = QLabel("Página 1 de 1", self._toolbar)
         self.page_label.setObjectName("DrawPageLabel")
 
-        self.bg_btn = self._tool_button("Alternar fundo (liso / pontilhado / pautado)", checkable=False)
-        self.bg_btn.clicked.connect(self.cycle_background)
+        self.bg_btn = self._tool_button("Estilo e cor do papel (lisa / pontilhada / pautada / quadriculada)", checkable=False)
+        self.bg_btn.clicked.connect(self.toggle_page_popover)
 
         self.invert_pdf_btn = self._tool_button(
             "Inverter cores do PDF (leitura noturna no tema escuro)",
@@ -730,6 +905,13 @@ class DrawingView(QWidget):
         self.color_popover.colorCommitted.connect(self._on_popover_color_committed)
         self.color_popover.resetRequested.connect(self._on_popover_color_reset)
 
+    def _build_page_popover(self) -> None:
+        self.page_popover = PageStylePopover(self)
+        self.page_popover.hide()
+        self.page_popover.patternSelected.connect(self.set_background)
+        self.page_popover.paperColorSelected.connect(self._on_paper_preset_selected)
+        self.page_popover.customColorRequested.connect(self.open_paper_color_popover)
+
     def _build_shortcuts(self) -> None:
         for keys, slot in (
             ("Ctrl+Z", self.undo),
@@ -752,6 +934,8 @@ class DrawingView(QWidget):
             self._reposition_pen_popover()
         if hasattr(self, "color_popover") and self.color_popover.isVisible():
             self._reposition_color_popover()
+        if hasattr(self, "page_popover") and self.page_popover.isVisible():
+            self._reposition_page_popover()
         self._update_selection_bar()
 
     def _reposition_pen_popover(self) -> None:
@@ -766,6 +950,8 @@ class DrawingView(QWidget):
     def _reposition_color_popover(self) -> None:
         self.color_popover.adjustSize()
         anchor = self._color_popover_anchor
+        if anchor is None and self._color_popover_mode == "paper":
+            anchor = self.bg_btn
         if anchor is None and 0 <= self._editing_color_slot < len(self.color_slot_buttons):
             anchor = self.color_slot_buttons[self._editing_color_slot]
         if anchor is None:
@@ -777,6 +963,15 @@ class DrawingView(QWidget):
         self.color_popover.move(x, y)
         self.color_popover.raise_()
 
+    def _reposition_page_popover(self) -> None:
+        self.page_popover.adjustSize()
+        anchor = self.bg_btn.mapTo(self, QPoint(self.bg_btn.width() // 2, self.bg_btn.height()))
+        max_x = max(8, self.width() - self.page_popover.width() - 8)
+        x = max(8, min(anchor.x() - self.page_popover.width() // 2, max_x))
+        y = self._toolbar.y() + self._toolbar.height() + 6
+        self.page_popover.move(x, y)
+        self.page_popover.raise_()
+
     def _sync_app_event_filter(self) -> None:
         app = QApplication.instance()
         if app is None:
@@ -784,6 +979,7 @@ class DrawingView(QWidget):
         need_filter = (
             (hasattr(self, "pen_popover") and self.pen_popover.isVisible())
             or (hasattr(self, "color_popover") and self.color_popover.isVisible())
+            or (hasattr(self, "page_popover") and self.page_popover.isVisible())
         )
         if need_filter and not self._app_filter_installed:
             app.installEventFilter(self)
@@ -794,6 +990,7 @@ class DrawingView(QWidget):
 
     def show_pen_popover(self) -> None:
         self.hide_color_popover()
+        self.hide_page_popover()
         self.pen_popover.set_pen_settings(self.canvas.pen_settings, emit=False)
         self.pen_popover.set_color(self.canvas.color)
         self._reposition_pen_popover()
@@ -812,13 +1009,35 @@ class DrawingView(QWidget):
         else:
             self.show_pen_popover()
 
+    def show_page_popover(self) -> None:
+        self.hide_pen_popover()
+        self.hide_color_popover()
+        self.page_popover.sync_state(self.canvas.background, self.canvas.background_color)
+        self._reposition_page_popover()
+        self.page_popover.show()
+        self.page_popover.raise_()
+        self._sync_app_event_filter()
+
+    def hide_page_popover(self) -> None:
+        if hasattr(self, "page_popover") and self.page_popover.isVisible():
+            self.page_popover.hide()
+        self._sync_app_event_filter()
+
+    def toggle_page_popover(self) -> None:
+        if self.page_popover.isVisible():
+            self.hide_page_popover()
+        else:
+            self.show_page_popover()
+
     def open_color_popover(self, slot_index: int | None = None, anchor: QWidget | None = None) -> None:
         """Abre o seletor de cores HSV embutido (QFrame filho) logo abaixo da paleta."""
         idx = self._active_color_slot if slot_index is None else int(slot_index)
         if not (0 <= idx < len(self._color_slots)):
             idx = 0
         self.hide_pen_popover()
+        self.hide_page_popover()
         self.select_color_slot(idx)
+        self._color_popover_mode = "slot"
         self._editing_color_slot = idx
 
         resolved = resolve_color(self._color_slots[idx], self._is_dark())
@@ -835,21 +1054,43 @@ class DrawingView(QWidget):
         self.color_popover.raise_()
         self._sync_app_event_filter()
 
+    def open_paper_color_popover(self) -> None:
+        """Abre o seletor HSV embutido (QFrame filho) para escolher/colar cor #HEX do papel."""
+        self.hide_pen_popover()
+        self.hide_page_popover()
+        self._color_popover_mode = "paper"
+
+        current_hex = self.canvas.background_color or (
+            PAPER_DARK_DEFAULT if self._is_dark() else PAPER_LIGHT_DEFAULT
+        )
+        self.color_popover.set_slot_title("Cor do papel")
+        self.color_popover.reset_btn.setToolTip("Restaurar padrão do tema")
+        self.color_popover.set_color(current_hex, emit=False)
+
+        self._color_popover_anchor = self.bg_btn
+        self._reposition_color_popover()
+        self.color_popover.show()
+        self.color_popover.raise_()
+        self._sync_app_event_filter()
+
     def hide_color_popover(self) -> None:
         if hasattr(self, "color_popover") and self.color_popover.isVisible():
             self.color_popover.hex_input.clearFocus()
             self.color_popover.hide()
         self._flush_color_palette()
+        self._flush_paper_color_pref()
         self._sync_app_event_filter()
 
     def _on_color_picker_button_clicked(self) -> None:
-        if self.color_popover.isVisible():
+        if self.color_popover.isVisible() and self._color_popover_mode == "slot":
             self.hide_color_popover()
             return
         self.open_color_popover(self._active_color_slot, anchor=self.color_picker_btn)
 
     def _is_inside_palette_trigger(self, global_pos: QPoint) -> bool:
         if _widget_contains_global(self.color_picker_btn, global_pos):
+            return True
+        if self._color_popover_mode == "paper" and _widget_contains_global(self.bg_btn, global_pos):
             return True
         return any(_widget_contains_global(btn, global_pos) for btn in self.color_slot_buttons)
 
@@ -874,6 +1115,22 @@ class DrawingView(QWidget):
                 return True
             if etype == QEvent.Type.WindowDeactivate:
                 self.hide_pen_popover()
+
+        page_popover = getattr(self, "page_popover", None)
+        if page_popover is not None and page_popover.isVisible():
+            if etype in (QEvent.Type.MouseButtonPress, QEvent.Type.TabletPress):
+                global_pos = event.globalPosition().toPoint()
+                if _widget_contains_global(page_popover, global_pos):
+                    return False
+                if _widget_contains_global(self.bg_btn, global_pos):
+                    return False
+                self.hide_page_popover()
+                return False
+            if etype == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self.hide_page_popover()
+                return True
+            if etype == QEvent.Type.WindowDeactivate:
+                self.hide_page_popover()
 
         color_popover = getattr(self, "color_popover", None)
         if color_popover is not None and color_popover.isVisible():
@@ -911,6 +1168,7 @@ class DrawingView(QWidget):
     def hideEvent(self, event) -> None:
         self.hide_pen_popover()
         self.hide_color_popover()
+        self.hide_page_popover()
         self.selection_bar.hide()
         self.canvas.clear_laser()
         super().hideEvent(event)
@@ -918,6 +1176,7 @@ class DrawingView(QWidget):
     def closeEvent(self, event) -> None:
         self.hide_pen_popover()
         self.hide_color_popover()
+        self.hide_page_popover()
         self.selection_bar.hide()
         self.canvas.clear_laser()
         super().closeEvent(event)
@@ -969,6 +1228,10 @@ class DrawingView(QWidget):
     def color_slots(self) -> list[str]:
         return list(self._color_slots)
 
+    @property
+    def default_paper_color(self) -> str | None:
+        return self._default_paper_color
+
     def _is_dark(self) -> bool:
         return self._palette is not None and self._palette.name == DARK
 
@@ -987,6 +1250,19 @@ class DrawingView(QWidget):
         if self._palette_dirty:
             self._save_color_palette()
             self._palette_dirty = False
+
+    def _load_default_paper_color(self) -> str | None:
+        raw = self._settings.value(DEFAULT_PAPER_COLOR_KEY, "", str)
+        return normalize_background_color(raw)
+
+    def _save_default_paper_color(self) -> None:
+        self._settings.setValue(DEFAULT_PAPER_COLOR_KEY, self._default_paper_color or "")
+        self._settings.sync()
+
+    def _flush_paper_color_pref(self) -> None:
+        if self._paper_pref_dirty:
+            self._save_default_paper_color()
+            self._paper_pref_dirty = False
 
     def _refresh_color_slot_button(self, slot_index: int) -> None:
         slot_val = self._color_slots[slot_index]
@@ -1010,13 +1286,24 @@ class DrawingView(QWidget):
             self._refresh_color_slot_button(idx)
 
     def _on_popover_color_changed(self, color_hex: str) -> None:
+        if self._color_popover_mode == "paper":
+            self.set_paper_color(color_hex, persist=False)
+            return
         # Atualiza em tempo real apenas em memória; persiste ao soltar mouse/caneta ou fechar o painel.
         self.set_slot_color(self._editing_color_slot, color_hex, persist=False)
 
     def _on_popover_color_committed(self, _color_hex: str) -> None:
+        if self._color_popover_mode == "paper":
+            self._flush_paper_color_pref()
+            return
         self._flush_color_palette()
 
     def _on_popover_color_reset(self) -> None:
+        if self._color_popover_mode == "paper":
+            self.set_paper_color(None, persist=True)
+            fallback_hex = PAPER_DARK_DEFAULT if self._is_dark() else PAPER_LIGHT_DEFAULT
+            self.color_popover.set_color(fallback_hex, emit=False)
+            return
         idx = self._editing_color_slot
         if not (0 <= idx < len(self._color_slots)):
             return
@@ -1124,17 +1411,54 @@ class DrawingView(QWidget):
             self._save_pen_settings(self.canvas.pen_settings)
         self._sync_toolbar_state()
 
-    def cycle_background(self) -> None:
-        idx = BACKGROUNDS.index(self.canvas.background)
-        self.canvas.set_background(BACKGROUNDS[(idx + 1) % len(BACKGROUNDS)])
-        self._extra_dirty = True
-        self._after_change()
+    def set_background(self, background: str) -> None:
+        if background not in BACKGROUNDS:
+            return
+        if background != self.canvas.background:
+            self.canvas.set_background(background)
+            self._extra_dirty = True
+            self._after_change()
+        if hasattr(self, "page_popover"):
+            self.page_popover.sync_state(self.canvas.background, self.canvas.background_color)
         self._update_bg_tooltip()
 
+    def set_paper_color(self, color: str | None, *, persist: bool = True) -> None:
+        """Define a cor do papel do caderno atual e atualiza a preferência padrão global."""
+        norm = normalize_background_color(color)
+        self.canvas.set_background_color(norm)
+        self._default_paper_color = norm
+        if persist:
+            self._save_default_paper_color()
+            self._paper_pref_dirty = False
+        else:
+            self._paper_pref_dirty = True
+        self._extra_dirty = True
+        self._after_change()
+        if hasattr(self, "page_popover"):
+            self.page_popover.sync_state(self.canvas.background, self.canvas.background_color)
+        self._update_bg_tooltip()
+
+    def _on_paper_preset_selected(self, color: object) -> None:
+        self.set_paper_color(color if isinstance(color, str) else None, persist=True)
+
+    def cycle_background(self) -> None:
+        idx = BACKGROUNDS.index(self.canvas.background)
+        self.set_background(BACKGROUNDS[(idx + 1) % len(BACKGROUNDS)])
+
     def _update_bg_tooltip(self) -> None:
-        self.bg_btn.setToolTip(
-            f"{BACKGROUND_LABELS[self.canvas.background]} — clique para alternar (liso / pontilhado / pautado)"
-        )
+        bg_label = BACKGROUND_LABELS.get(self.canvas.background, "Fundo")
+        paper = self.canvas.background_color
+        if paper == PAPER_CREAM_GOODNOTES:
+            paper_label = "Creme GoodNotes"
+        elif paper == PAPER_LIGHT_DEFAULT:
+            paper_label = "Branco puro"
+        elif paper == PAPER_DARK_DEFAULT:
+            paper_label = "Papel escuro"
+        elif paper is not None:
+            paper_label = paper.upper()
+        else:
+            paper_label = "Padrão do tema"
+        self.bg_btn.setToolTip(f"{bg_label} · Papel: {paper_label} — clique para personalizar")
 
     def undo(self) -> None:
         self._undo.undo()
@@ -1451,12 +1775,19 @@ class DrawingView(QWidget):
         """Insere uma nova folha em branco/pautada logo após a página atual (com suporte a Ctrl+Z)."""
         self.hide_pen_popover()
         self.hide_color_popover()
+        self.hide_page_popover()
         insert_idx = self.canvas.current_page_index + 1
+        paper_color = (
+            self.canvas.background_color
+            if self.canvas.background_color is not None
+            else self._default_paper_color
+        )
         page = DrawingPage(
             page_id=new_page_id(),
             type=PAGE_TYPE_BLANK,
             width=PAGE_WIDTH,
             height=DEFAULT_BLANK_PAGE_HEIGHT,
+            background_color=paper_color,
         )
         self._undo.push(_PageInsertCommand(self.canvas, insert_idx, page))
         self._sync_pdf_controls()
@@ -1590,6 +1921,7 @@ class DrawingView(QWidget):
         self._undo.setClean()
         self._extra_dirty = False
         self._last_text = text
+        self.page_popover.sync_state(self.canvas.background, self.canvas.background_color)
         self._update_bg_tooltip()
         self._sync_toolbar_state()
         self._sync_pdf_controls()
@@ -1668,8 +2000,15 @@ class DrawingView(QWidget):
         self.width_btns["highlighter"].setIcon(_width_icon(strong, 9.0, True))
         self.pen_popover.apply_theme(p)
         self.color_popover.apply_theme(p)
-        if self.color_popover.isVisible() and 0 <= self._editing_color_slot < len(self._color_slots):
-            resolved = resolve_color(self._color_slots[self._editing_color_slot], dark)
-            self.color_popover.set_color(resolved, emit=False)
+        self.page_popover.apply_theme(p)
+        if self.color_popover.isVisible():
+            if self._color_popover_mode == "paper":
+                cur_paper = self.canvas.background_color or (
+                    PAPER_DARK_DEFAULT if dark else PAPER_LIGHT_DEFAULT
+                )
+                self.color_popover.set_color(cur_paper, emit=False)
+            elif 0 <= self._editing_color_slot < len(self._color_slots):
+                resolved = resolve_color(self._color_slots[self._editing_color_slot], dark)
+                self.color_popover.set_color(resolved, emit=False)
         self._update_bg_tooltip()
         self._reposition_toolbar()

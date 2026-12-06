@@ -1069,7 +1069,10 @@ class MainWindow(QMainWindow):
 
         def create() -> None:
             try:
-                path = storage.create_drawing(directory)
+                path = storage.create_drawing(
+                    directory,
+                    background_color=self.drawing_view.default_paper_color,
+                )
             except OSError as exc:
                 QMessageBox.warning(self, __app_name__, f"Não foi possível criar o desenho:\n{exc}")
                 return

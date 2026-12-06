@@ -10,6 +10,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
@@ -27,6 +28,7 @@ from mdnotes.drawing_model import (
     loads_document,
     relative_luminance,
 )
+from mdnotes.drawing_view import DEFAULT_PAPER_COLOR_KEY, DrawingView
 
 
 class PaperColorModelAndCanvasTests(unittest.TestCase):
@@ -113,6 +115,76 @@ class PaperColorModelAndCanvasTests(unittest.TestCase):
             doc = loads_document(storage.read_note(path))
             self.assertEqual(doc.background_color, PAPER_CREAM_GOODNOTES)
             self.assertEqual(doc.pages[0].background_color, PAPER_CREAM_GOODNOTES)
+
+
+class PaperColorPopoverAndPersistenceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._app = QApplication.instance() or QApplication([])
+
+    def test_page_popover_presets_custom_hex_new_page_and_global_pref(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings_file = str(root / "prefs.ini")
+            settings = QSettings(settings_file, QSettings.Format.IniFormat)
+            drawing_path = storage.create_drawing(root, "PapelTeste")
+
+            view = DrawingView(autosave_ms=50, settings=settings)
+            view.resize(900, 700)
+            view.apply_theme(theme.palette(theme.LIGHT))
+            view.load_file(drawing_path)
+
+            # Overlay embutido (nunca Qt.Popup)
+            self.assertIs(view.page_popover.parent(), view)
+            self.assertFalse(bool(view.page_popover.windowFlags() & Qt.WindowType.Popup))
+
+            # Abre popover via botão de fundo e escolhe quadriculado + Creme GoodNotes
+            view.bg_btn.click()
+            self.assertFalse(view.page_popover.isHidden())
+            view.page_popover.pattern_btns["grid"].click()
+            view.page_popover.paper_preset_btns["Creme"].click()
+
+            self.assertEqual(view.canvas.background, "grid")
+            self.assertEqual(view.canvas.background_color, PAPER_CREAM_GOODNOTES)
+            self.assertEqual(view.default_paper_color, PAPER_CREAM_GOODNOTES)
+            self.assertEqual(settings.value(DEFAULT_PAPER_COLOR_KEY, "", str), PAPER_CREAM_GOODNOTES)
+
+            # Nova página (+ Página) já nasce com o papel Creme GoodNotes
+            new_page = view.insert_blank_page_after_current()
+            self.assertEqual(new_page.background_color, PAPER_CREAM_GOODNOTES)
+
+            # Salva e verifica no arquivo .taedraw
+            self.assertTrue(view.flush())
+            reloaded = loads_document(storage.read_note(drawing_path))
+            self.assertEqual(reloaded.background, "grid")
+            self.assertEqual(reloaded.background_color, PAPER_CREAM_GOODNOTES)
+            self.assertEqual(reloaded.pages[1].background_color, PAPER_CREAM_GOODNOTES)
+
+            # Cor customizada via seletor HSV embutido em modo "paper"
+            view.page_popover.custom_color_btn.click()
+            self.assertFalse(view.color_popover.isHidden())
+            self.assertEqual(view._color_popover_mode, "paper")
+            view.color_popover.set_color("#e8f0fe", emit=True)
+            view.hide_color_popover()
+            self.assertEqual(view.canvas.background_color, "#e8f0fe")
+            self.assertEqual(view.default_paper_color, "#e8f0fe")
+
+            # Reset no seletor volta para Padrão do Tema (None)
+            view.open_paper_color_popover()
+            view.color_popover.reset_btn.click()
+            self.assertIsNone(view.canvas.background_color)
+            self.assertIsNone(view.default_paper_color)
+
+            # Define novamente Creme e confirma restauração em nova instância de DrawingView
+            view.set_paper_color(PAPER_CREAM_GOODNOTES, persist=True)
+            view.close()
+            view.deleteLater()
+
+            settings2 = QSettings(settings_file, QSettings.Format.IniFormat)
+            view2 = DrawingView(autosave_ms=50, settings=settings2)
+            self.assertEqual(view2.default_paper_color, PAPER_CREAM_GOODNOTES)
+            view2.close()
+            view2.deleteLater()
 
 
 if __name__ == "__main__":
