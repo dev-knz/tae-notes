@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -190,15 +191,21 @@ def read_note(path: Path) -> str:
         return path.read_text(encoding="latin-1")
 
 
+_CACHE_LOCK = threading.Lock()
+
+
 def write_note(path: Path, text: str) -> bool:
-    """Grava de forma atômica. Retorna False se o conteúdo já era igual."""
+    """Grava de forma atômica (arquivo temporário no mesmo diretório + flush + fsync + os.replace).
+
+    Retorna False se o conteúdo já era idêntico. Thread-safe para uso em workers de background.
+    """
     try:
         if path.exists() and path.read_text(encoding="utf-8") == text:
             return False
     except (OSError, UnicodeDecodeError):
         pass
 
-    fd, tmp = tempfile.mkstemp(prefix=".", suffix=".tmp", dir=path.parent)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
@@ -209,9 +216,13 @@ def write_note(path: Path, text: str) -> bool:
         os.replace(tmp, path)
         try:
             st = path.stat()
-            _SEARCH_CACHE[path] = (st.st_mtime_ns, st.st_size, text.casefold())
+            with _CACHE_LOCK:
+                _SEARCH_CACHE[path] = (st.st_mtime_ns, st.st_size, text.casefold())
+                _INFINITE_CACHE.pop(path, None)
         except OSError:
-            _SEARCH_CACHE.pop(path, None)
+            with _CACHE_LOCK:
+                _SEARCH_CACHE.pop(path, None)
+                _INFINITE_CACHE.pop(path, None)
     except BaseException:
         try:
             os.unlink(tmp)
