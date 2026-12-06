@@ -62,6 +62,7 @@ from .drawing_model import (
     new_stroke_id,
     normalize_background_color,
     resolve_color,
+    resolve_portable_path,
     segment_width_for_pressure,
 )
 from .pdf_engine import PDF_RENDER_SCALE, PdfDocumentCache, resolve_pdf_path
@@ -1836,12 +1837,8 @@ class DrawingCanvas(QGraphicsView):
         return len(self._items)
 
     def _load_pixmap(self, src: str) -> QPixmap:
-        if not src:
-            return QPixmap()
-        candidate = Path(src)
-        if not candidate.is_absolute() and self._base_dir is not None:
-            candidate = self._base_dir / candidate
-        if candidate.is_file():
+        candidate = resolve_portable_path(src, base_dir=self._base_dir)
+        if candidate is not None and candidate.is_file():
             return QPixmap(str(candidate))
         return QPixmap()
 

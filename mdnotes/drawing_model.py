@@ -7,6 +7,7 @@ import math
 import re
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 FORMAT_NAME = "taedraw"
 FORMAT_VERSION = 2
@@ -233,6 +234,105 @@ class Stroke:
             raise DrawingFormatError(f"Traço inválido: {exc}") from exc
 
 
+def is_windows_absolute_path(raw: str) -> bool:
+    """Retorna True para caminhos absolutos Windows (letra de unidade `C:\\...`/`C:/...` ou UNC `\\\\srv\\share`)."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return False
+    win = PureWindowsPath(cleaned)
+    return bool(win.drive) or cleaned.startswith("\\\\")
+
+
+def normalize_portable_path(raw_path: str | PurePath | None, base_dir: PurePath | None = None) -> str:
+    """Normaliza um caminho (PDF ou asset) para armazenamento portável em formato POSIX no `.taedraw`.
+
+    - Se `raw_path` estiver dentro da árvore de `base_dir`, grava sempre como relativo POSIX (`.as_posix()`).
+    - Converte separadores Windows (`\\`) e mistos para POSIX (`/`) via `PureWindowsPath`/`PurePosixPath`.
+    """
+    if raw_path is None:
+        return ""
+    raw_str = str(raw_path).strip()
+    if not raw_str:
+        return ""
+
+    # Simulação pura ou caminho explícito Windows quando base_dir também é PureWindowsPath
+    if isinstance(base_dir, PureWindowsPath):
+        win_target = raw_path if isinstance(raw_path, PureWindowsPath) else PureWindowsPath(raw_str)
+        if win_target.is_absolute():
+            try:
+                return win_target.relative_to(base_dir).as_posix()
+            except ValueError:
+                return win_target.as_posix()
+        return win_target.as_posix()
+
+    if is_windows_absolute_path(raw_str):
+        local = Path(raw_str)
+        if isinstance(base_dir, Path) and local.is_absolute():
+            try:
+                return local.resolve().relative_to(base_dir.resolve()).as_posix()
+            except (ValueError, OSError):
+                return local.resolve().as_posix()
+        return PureWindowsPath(raw_str).as_posix()
+
+    if raw_str.startswith("/"):
+        local = Path(raw_str)
+        if isinstance(base_dir, Path) and local.is_absolute():
+            try:
+                return local.resolve().relative_to(base_dir.resolve()).as_posix()
+            except (ValueError, OSError):
+                return local.resolve().as_posix()
+        return PurePosixPath(raw_str).as_posix()
+
+    # Caminho relativo (POSIX, Windows com `\` ou misto) -> normaliza partes via PureWindowsPath
+    rel_parts = PureWindowsPath(raw_str).parts
+    if not rel_parts:
+        return ""
+    return PurePosixPath(*rel_parts).as_posix()
+
+
+def resolve_portable_path(raw_path: str | PurePath | None, base_dir: Path | None = None) -> Path | None:
+    """Resolve um caminho salvo no `.taedraw` (POSIX `/`, Windows `\\` ou misto) em `Path` local.
+
+    Suporta pastas sincronizadas entre Linux e Windows: resolve caminhos relativos independente
+    do separador usado ao salvar e, para caminhos absolutos de outro SO, tenta localizar o arquivo
+    pelo nome em `base_dir`.
+    """
+    if raw_path is None:
+        return None
+    raw_str = str(raw_path).strip()
+    if not raw_str:
+        return None
+
+    if is_windows_absolute_path(raw_str):
+        win = PureWindowsPath(raw_str)
+        local = Path(raw_str)
+        if local.is_absolute() and local.is_file():
+            return local
+        if base_dir is not None and win.name:
+            sibling = base_dir / win.name
+            if sibling.is_file():
+                return sibling
+        return local if local.is_absolute() else Path(win.as_posix())
+
+    if raw_str.startswith("/"):
+        local = Path(raw_str)
+        if local.is_file():
+            return local
+        if base_dir is not None:
+            posix_name = PurePosixPath(raw_str).name
+            if posix_name:
+                sibling = base_dir / posix_name
+                if sibling.is_file():
+                    return sibling
+        return local
+
+    rel_parts = PureWindowsPath(raw_str).parts
+    rel = Path(*rel_parts) if rel_parts else Path(raw_str)
+    if base_dir is not None:
+        return base_dir / rel
+    return rel
+
+
 def new_image_id() -> str:
     return uuid.uuid4().hex[:12]
 
@@ -246,10 +346,10 @@ class DrawingImage:
     width: float
     height: float
 
-    def to_dict(self) -> dict:
+    def to_dict(self, base_dir: PurePath | None = None) -> dict:
         return {
             "id": self.id,
-            "src": self.src,
+            "src": normalize_portable_path(self.src, base_dir=base_dir),
             "x": round(float(self.x), 2),
             "y": round(float(self.y), 2),
             "largura": round(float(self.width), 2),
@@ -318,7 +418,7 @@ class DrawingPage:
     strokes: list[Stroke] = field(default_factory=list)
     images: list[DrawingImage] = field(default_factory=list)
 
-    def to_dict(self) -> dict:
+    def to_dict(self, base_dir: PurePath | None = None) -> dict:
         page_type = self.type if self.type in PAGE_TYPES else PAGE_TYPE_BLANK
         out: dict = {
             "page_id": self.page_id,
@@ -328,7 +428,7 @@ class DrawingPage:
             "strokes": [s.to_dict() for s in self.strokes],
         }
         if page_type == PAGE_TYPE_PDF:
-            out["pdf_path"] = str(self.pdf_path or "")
+            out["pdf_path"] = normalize_portable_path(self.pdf_path, base_dir=base_dir)
             out["pdf_page_index"] = int(self.pdf_page_index or 0)
         if self.background in BACKGROUNDS:
             out["background"] = self.background
@@ -336,7 +436,7 @@ class DrawingPage:
         if page_type != PAGE_TYPE_PDF and bg_color is not None:
             out["background_color"] = bg_color
         if self.images:
-            out["images"] = [img.to_dict() for img in self.images]
+            out["images"] = [img.to_dict(base_dir=base_dir) for img in self.images]
         return out
 
     @classmethod
@@ -411,6 +511,7 @@ def dumps_document(
     pages: list[DrawingPage] | None = None,
     background_color: str | None = None,
     mode: str = MODE_PAGED,
+    base_dir: PurePath | None = None,
 ) -> str:
     bg = background if background in BACKGROUNDS else DEFAULT_BACKGROUND
     bg_color = normalize_background_color(background_color)
@@ -436,7 +537,7 @@ def dumps_document(
         "formato": FORMAT_NAME,
         "versao": FORMAT_VERSION,
         "fundo": bg,
-        "pages": [p.to_dict() for p in page_list],
+        "pages": [p.to_dict(base_dir=base_dir) for p in page_list],
     }
     if bg_color is not None:
         doc["background_color"] = bg_color

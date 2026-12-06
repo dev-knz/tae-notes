@@ -989,6 +989,7 @@ class _AsyncSaveWorker(QRunnable):
                     pages=list(snap.pages),
                     background_color=snap.background_color,
                     mode=snap.mode,
+                    base_dir=snap.path.parent,
                 )
                 # Checa novamente antes do I/O: revisão mais nova prevalece e evita sobrescrever dados recentes
                 if not self._tracker.is_current(snap.doc_token, snap.revision):
@@ -2678,6 +2679,7 @@ class DrawingView(QWidget):
             pages=self.canvas.export_pages(),
             background_color=self.canvas.background_color,
             mode=self.canvas.mode,
+            base_dir=path.parent,
         )
         self.aboutToSave.emit()
         try:

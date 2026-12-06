@@ -18,7 +18,9 @@ from .drawing_model import (
     PAGE_WIDTH,
     DrawingPage,
     new_page_id,
+    normalize_portable_path,
     resolve_color,
+    resolve_portable_path,
     segment_width_for_pressure,
 )
 
@@ -49,13 +51,8 @@ def _require_fitz():
 
 
 def resolve_pdf_path(raw_path: str | None, base_dir: Path | None = None) -> Path | None:
-    """Resolve `pdf_path` (relativo ao diretório do `.taedraw` ou absoluto)."""
-    if not raw_path:
-        return None
-    candidate = Path(raw_path)
-    if not candidate.is_absolute() and base_dir is not None:
-        candidate = base_dir / candidate
-    return candidate
+    """Resolve `pdf_path` (POSIX `/`, Windows `\\` ou misto; relativo ao `.taedraw` ou absoluto)."""
+    return resolve_portable_path(raw_path, base_dir=base_dir)
 
 
 def _hex_to_rgb_unit(hex_color: str) -> tuple[float, float, float]:
@@ -157,12 +154,7 @@ def create_pdf_notebook_pages(pdf_path: Path, base_dir: Path | None = None) -> l
     if not resolved.is_file():
         raise PdfEngineError(f"Arquivo PDF não encontrado: {pdf_path}")
 
-    stored_path = str(resolved)
-    if base_dir is not None:
-        try:
-            stored_path = resolved.relative_to(base_dir.resolve()).as_posix()
-        except ValueError:
-            stored_path = str(resolved)
+    stored_path = normalize_portable_path(resolved, base_dir=base_dir)
 
     try:
         doc = mod.open(str(resolved))
@@ -358,10 +350,8 @@ def export_annotated_pdf(
 
             # Imagens coladas ficam abaixo dos traços (mesma ordenação do canvas)
             for img in page.images:
-                img_path = Path(img.src)
-                if not img_path.is_absolute() and base_dir is not None:
-                    img_path = base_dir / img_path
-                if img_path.is_file():
+                img_path = resolve_portable_path(img.src, base_dir=base_dir)
+                if img_path is not None and img_path.is_file():
                     rect = mod.Rect(
                         img.x * sx,
                         img.y * sy,
@@ -379,12 +369,13 @@ def export_annotated_pdf(
         # Gravação atômica via arquivo temporário na mesma pasta
         fd, tmp_name = tempfile.mkstemp(prefix=".", suffix=".pdf.tmp", dir=out_path.parent)
         os.close(fd)
+        tmp_path = Path(tmp_name)
         try:
-            out_doc.save(tmp_name, deflate=True, garbage=3)
-            os.replace(tmp_name, out_path)
+            out_doc.save(str(tmp_path), deflate=True, garbage=3)
+            os.replace(tmp_path, out_path)
         except BaseException:
             try:
-                os.unlink(tmp_name)
+                tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
             raise
