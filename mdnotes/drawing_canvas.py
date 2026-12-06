@@ -71,6 +71,7 @@ from .theme import DARK, Palette
 TOOL_PEN = "pen"
 TOOL_ERASER = "eraser"
 TOOL_SELECT = "select"
+TOOL_HAND = "hand"
 TOOL_LASSO = "lasso"
 TOOL_INSERT_SPACE = "insert_space"
 TOOL_LASER = "laser"
@@ -1179,6 +1180,10 @@ class DrawingCanvas(QGraphicsView):
         self._panning = False
         self._pan_last = QPointF()
         self._pan_by_middle = False
+        self._pan_by_right = False
+        self._right_press_pos = QPointF()
+        self._right_pan_moved = False
+        self._temp_pan = False
         self._space_down = False
 
         # Estado de Draw-and-Hold (Desenhar e Segurar)
@@ -1571,7 +1576,7 @@ class DrawingCanvas(QGraphicsView):
         return self._tool
 
     def set_tool(self, tool: str) -> None:
-        if tool in (TOOL_PEN, TOOL_ERASER, TOOL_SELECT, TOOL_LASSO, TOOL_INSERT_SPACE, TOOL_LASER):
+        if tool in (TOOL_PEN, TOOL_ERASER, TOOL_SELECT, TOOL_HAND, TOOL_LASSO, TOOL_INSERT_SPACE, TOOL_LASER):
             if tool != TOOL_LASER and self._laser_active:
                 self.end_laser()
             if tool != TOOL_LASSO:
@@ -2376,10 +2381,25 @@ class DrawingCanvas(QGraphicsView):
         hbar, vbar = self.horizontalScrollBar(), self.verticalScrollBar()
         hbar.setValue(hbar.value() - round(delta.x()))
         vbar.setValue(vbar.value() - round(delta.y()))
+        if self.is_infinite:
+            vp = self.viewport()
+            vis = self.mapToScene(vp.rect()).boundingRect()
+            sr = self._scene.sceneRect()
+            margin = 2000.0
+            if (
+                vis.left() < sr.left() + margin
+                or vis.right() > sr.right() - margin
+                or vis.top() < sr.top() + margin
+                or vis.bottom() > sr.bottom() - margin
+            ):
+                expanded = sr.united(vis.adjusted(-6000.0, -6000.0, 6000.0, 6000.0))
+                self._scene.setSceneRect(expanded)
 
     def _end_pan(self) -> None:
         self._panning = False
         self._pan_by_middle = False
+        self._pan_by_right = False
+        self._temp_pan = False
         self._apply_cursor()
 
     def _image_at(self, scene_pos: QPointF) -> CanvasImageItem | None:
@@ -2971,7 +2991,7 @@ class DrawingCanvas(QGraphicsView):
 
     def _begin_interaction(self, pos: QPointF, pressure: float) -> None:
         self.interactionStarted.emit()
-        if self._space_down:
+        if self._space_down or self._temp_pan or (self._tool == TOOL_HAND and not self._temp_eraser):
             self._begin_pan(pos)
             return
         scene_pos = self._to_scene(pos)
@@ -3072,6 +3092,7 @@ class DrawingCanvas(QGraphicsView):
         elif self._current is not None:
             self.end_stroke()
         self._temp_eraser = False
+        self._temp_pan = False
 
     # ------------------------------------------------------------------ #
     # Eventos: caneta (prioridade), mouse (fallback) e drag-and-drop     #
@@ -3089,6 +3110,16 @@ class DrawingCanvas(QGraphicsView):
             Qt.MouseButton.MiddleButton,
         )
 
+    def _is_tablet_side_pan(self, event: QTabletEvent) -> bool:
+        """Retorna True para arraste de tela com botão lateral (direito/meio) da caneta."""
+        if self._is_tablet_eraser(event):
+            return False
+        side_buttons = Qt.MouseButton.RightButton | Qt.MouseButton.MiddleButton
+        return bool(event.buttons() & side_buttons) or event.button() in (
+            Qt.MouseButton.RightButton,
+            Qt.MouseButton.MiddleButton,
+        )
+
     def tabletEvent(self, event: QTabletEvent) -> None:
         # Aceitar impede que o Qt sintetize eventos de mouse (duplicação em Wayland/Linux).
         event.accept()
@@ -3099,38 +3130,40 @@ class DrawingCanvas(QGraphicsView):
             self.is_tablet_active = True
             self.setFocus()
             self._temp_eraser = self._is_tablet_eraser(event)
+            self._temp_pan = self._is_tablet_side_pan(event)
             self._begin_interaction(pos, event.pressure())
         elif etype == QTabletEvent.Type.TabletMove:
             if self.is_tablet_active:
-                want_eraser = self._is_tablet_eraser(event)
-                if want_eraser and not self._temp_eraser and self._tool != TOOL_ERASER:
-                    if self._laser_active:
-                        self.end_laser()
-                    elif self._current is not None:
-                        if len(self._current.stroke.points) <= 2:
-                            self._hold_timer.stop()
-                            self._scene.removeItem(self._current)
-                            self._current = None
-                            self._active_page = None
-                            self._one_euro = None
-                            self._raw_points = []
-                        else:
-                            self.end_stroke()
-                    self._temp_eraser = True
-                    self._erasing = True
-                    self._erased = []
-                    self._erased_pages_accum = {}
-                    self._last_erase_pos = None
-                elif not want_eraser and self._temp_eraser and self._tool != TOOL_ERASER:
-                    self._temp_eraser = False
-                    if self._erasing:
-                        self._erasing = False
+                if not self._temp_pan:
+                    want_eraser = self._is_tablet_eraser(event)
+                    if want_eraser and not self._temp_eraser and self._tool != TOOL_ERASER:
+                        if self._laser_active:
+                            self.end_laser()
+                        elif self._current is not None:
+                            if len(self._current.stroke.points) <= 2:
+                                self._hold_timer.stop()
+                                self._scene.removeItem(self._current)
+                                self._current = None
+                                self._active_page = None
+                                self._one_euro = None
+                                self._raw_points = []
+                            else:
+                                self.end_stroke()
+                        self._temp_eraser = True
+                        self._erasing = True
+                        self._erased = []
+                        self._erased_pages_accum = {}
                         self._last_erase_pos = None
-                        erased, self._erased = self._erased, []
-                        erased_pages, self._erased_pages_accum = self._erased_pages_accum, {}
-                        if erased:
-                            self._last_erased_pages = erased_pages
-                            self.strokesErased.emit(erased)
+                    elif not want_eraser and self._temp_eraser and self._tool != TOOL_ERASER:
+                        self._temp_eraser = False
+                        if self._erasing:
+                            self._erasing = False
+                            self._last_erase_pos = None
+                            erased, self._erased = self._erased, []
+                            erased_pages, self._erased_pages_accum = self._erased_pages_accum, {}
+                            if erased:
+                                self._last_erased_pages = erased_pages
+                                self.strokesErased.emit(erased)
                 self._continue_interaction(pos, event.pressure())
         elif etype == QTabletEvent.Type.TabletRelease:
             if self.is_tablet_active:
@@ -3159,9 +3192,10 @@ class DrawingCanvas(QGraphicsView):
             self._pan_by_middle = True
             self._begin_pan(event.position())
         elif event.button() == Qt.MouseButton.RightButton:
-            hit = self._image_at(self._to_scene(event.position()))
-            if hit is not None:
-                self._show_image_context_menu(hit, event.globalPosition().toPoint())
+            self._pan_by_right = True
+            self._right_press_pos = QPointF(event.position())
+            self._right_pan_moved = False
+            self._begin_pan(event.position())
         elif event.button() == Qt.MouseButton.LeftButton:
             self.setFocus()
             self._mouse_drawing = True
@@ -3171,6 +3205,10 @@ class DrawingCanvas(QGraphicsView):
         event.accept()
         if self._mouse_blocked():
             return
+        if self._pan_by_right and not self._right_pan_moved:
+            d = event.position() - self._right_press_pos
+            if math.hypot(d.x(), d.y()) >= 4.0:
+                self._right_pan_moved = True
         if self._panning or self._mouse_drawing:
             self._continue_interaction(event.position(), 1.0)
 
@@ -3178,6 +3216,13 @@ class DrawingCanvas(QGraphicsView):
         event.accept()
         if event.button() == Qt.MouseButton.MiddleButton and self._pan_by_middle:
             self._end_pan()
+        elif event.button() == Qt.MouseButton.RightButton and self._pan_by_right:
+            moved = self._right_pan_moved
+            self._end_pan()
+            if not moved:
+                hit = self._image_at(self._to_scene(event.position()))
+                if hit is not None:
+                    self._show_image_context_menu(hit, event.globalPosition().toPoint())
         elif event.button() == Qt.MouseButton.LeftButton and self._mouse_drawing:
             self._mouse_drawing = False
             self._end_interaction()
@@ -3282,6 +3327,8 @@ class DrawingCanvas(QGraphicsView):
     def _apply_cursor(self) -> None:
         if self._tool == TOOL_SELECT:
             self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        elif self._tool == TOOL_HAND:
+            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
         elif self._tool == TOOL_INSERT_SPACE:
             self.viewport().setCursor(Qt.CursorShape.SizeVerCursor)
         else:

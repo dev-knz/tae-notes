@@ -53,6 +53,7 @@ from .color_popover import ColorPickerPopover
 from .drawing_canvas import (
     MIN_IMAGE_SIZE,
     TOOL_ERASER,
+    TOOL_HAND,
     TOOL_INSERT_SPACE,
     TOOL_LASER,
     TOOL_LASSO,
@@ -711,6 +712,7 @@ class DrawingView(QWidget):
         self.lasso_btn = self._tool_button("Laço — selecionar, mover, redimensionar ou editar traços")
         self.insert_space_btn = self._tool_button("Abrir / fechar espaço vertical (arraste para baixo ou para cima)")
         self.select_btn = self._tool_button("Selecionar / mover imagens  (Delete para remover)")
+        self.hand_btn = self._tool_button("Mão — arrastar a tela (ou segure botão lateral / Espaço)")
         self.laser_btn = self._tool_button("Ponteira laser (rastro luminoso temporário)")
         tool_group = QButtonGroup(self)
         tool_group.setExclusive(True)
@@ -719,18 +721,21 @@ class DrawingView(QWidget):
         tool_group.addButton(self.lasso_btn)
         tool_group.addButton(self.insert_space_btn)
         tool_group.addButton(self.select_btn)
+        tool_group.addButton(self.hand_btn)
         tool_group.addButton(self.laser_btn)
         self.pen_btn.clicked.connect(self._on_pen_button_clicked)
         self.eraser_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_ERASER))
         self.lasso_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_LASSO))
         self.insert_space_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_INSERT_SPACE))
         self.select_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_SELECT))
+        self.hand_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_HAND))
         self.laser_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_LASER))
         row.addWidget(self.pen_btn)
         row.addWidget(self.eraser_btn)
         row.addWidget(self.lasso_btn)
         row.addWidget(self.insert_space_btn)
         row.addWidget(self.select_btn)
+        row.addWidget(self.hand_btn)
         row.addWidget(self.laser_btn)
         row.addWidget(self._separator())
 
@@ -1251,6 +1256,7 @@ class DrawingView(QWidget):
         self.lasso_btn.setChecked(self.canvas.tool == TOOL_LASSO)
         self.insert_space_btn.setChecked(self.canvas.tool == TOOL_INSERT_SPACE)
         self.select_btn.setChecked(self.canvas.tool == TOOL_SELECT)
+        self.hand_btn.setChecked(self.canvas.tool == TOOL_HAND)
         self.laser_btn.setChecked(self.canvas.tool == TOOL_LASER)
 
         matched_slot: int | None = None
@@ -2077,6 +2083,7 @@ class DrawingView(QWidget):
         self.lasso_btn.setIcon(icons.icon("lasso", strong))
         self.insert_space_btn.setIcon(icons.icon("vertical_space", strong))
         self.select_btn.setIcon(icons.icon("pointer", strong))
+        self.hand_btn.setIcon(icons.icon("hand", strong))
         self.laser_btn.setIcon(icons.icon("laser", strong))
         self.image_btn.setIcon(icons.icon("image_plus", strong))
         self.undo_btn.setIcon(icons.icon("undo", strong))

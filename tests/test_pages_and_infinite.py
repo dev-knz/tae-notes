@@ -11,11 +11,12 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPointF, QSettings
+from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
+from PySide6.QtGui import QMouseEvent, QPointingDevice, QTabletEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mdnotes import storage, theme
-from mdnotes.drawing_canvas import PATTERN_SPACING
+from mdnotes.drawing_canvas import PATTERN_SPACING, TOOL_HAND, TOOL_PEN
 from mdnotes.drawing_model import (
     DEFAULT_BLANK_PAGE_HEIGHT,
     MODE_INFINITE,
@@ -30,6 +31,32 @@ from mdnotes.drawing_model import (
 from mdnotes.drawing_view import DrawingView
 from mdnotes.pdf_engine import EXPORT_PATTERN_SPACING
 from mdnotes.sidebar import Sidebar
+
+
+def _tablet_ev(
+    etype: QEvent.Type,
+    x: float,
+    y: float,
+    pressure: float,
+    button: Qt.MouseButton = Qt.MouseButton.LeftButton,
+) -> QTabletEvent:
+    pos = QPointF(x, y)
+    buttons = Qt.MouseButton.NoButton if etype == QEvent.Type.TabletRelease else button
+    return QTabletEvent(
+        etype,
+        QPointingDevice.primaryPointingDevice(),
+        pos,
+        pos,
+        pressure,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        Qt.KeyboardModifier.NoModifier,
+        button,
+        buttons,
+    )
 
 
 class StandardPageAndDeleteTests(unittest.TestCase):
@@ -290,6 +317,102 @@ class InfiniteCanvasTests(unittest.TestCase):
             for tname in (theme.LIGHT, theme.DARK):
                 self.view.apply_theme(theme.palette(tname))
                 self.assertFalse(self.view.grab().isNull())
+
+
+class PanAndHandToolTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.settings = QSettings(str(self.root / "settings.ini"), QSettings.Format.IniFormat)
+        self.view = DrawingView(use_opengl=False, autosave_ms=20, settings=self.settings)
+        self.view.resize(960, 720)
+        self.view.apply_theme(theme.palette(theme.LIGHT))
+        self.view.show()
+        self._app.processEvents()
+
+    def tearDown(self) -> None:
+        import gc
+
+        self.view.close()
+        self.view.deleteLater()
+        self._app.processEvents()
+        gc.collect()
+        self._tmp.cleanup()
+
+    def test_hand_tool_pans_with_stylus_without_drawing(self) -> None:
+        path = storage.create_drawing(self.root, "MaoInfinito", mode=MODE_INFINITE)
+        self.view.load_file(path)
+        c = self.view.canvas
+        vp = c.viewport()
+
+        self.view.hand_btn.click()
+        self.assertEqual(c.tool, TOOL_HAND)
+        self.assertTrue(self.view.hand_btn.isChecked())
+
+        before = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+        c.tabletEvent(_tablet_ev(QEvent.Type.TabletPress, 400, 300, 0.5))
+        c.tabletEvent(_tablet_ev(QEvent.Type.TabletMove, 260, 220, 0.5))
+        c.tabletEvent(_tablet_ev(QEvent.Type.TabletRelease, 260, 220, 0.0))
+        after = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+
+        self.assertEqual(c.stroke_count, 0)
+        self.assertGreater(after.x() - before.x(), 100.0)
+        self.assertGreater(after.y() - before.y(), 50.0)
+
+    def test_side_button_pan_on_tablet_and_mouse_restores_previous_tool(self) -> None:
+        path = storage.create_drawing(self.root, "BotaoLateral", mode=MODE_INFINITE)
+        self.view.load_file(path)
+        c = self.view.canvas
+        vp = c.viewport()
+
+        self.view.pen_btn.click()
+        self.assertEqual(c.tool, TOOL_PEN)
+
+        # Arraste com botão lateral direito da caneta faz pan sem desenhar e mantém ferramenta Caneta
+        before = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+        c.tabletEvent(_tablet_ev(QEvent.Type.TabletPress, 300, 300, 0.5, button=Qt.MouseButton.RightButton))
+        c.tabletEvent(_tablet_ev(QEvent.Type.TabletMove, 180, 210, 0.5, button=Qt.MouseButton.RightButton))
+        c.tabletEvent(_tablet_ev(QEvent.Type.TabletRelease, 180, 210, 0.0, button=Qt.MouseButton.RightButton))
+        after = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+
+        self.assertEqual(c.stroke_count, 0)
+        self.assertEqual(c.tool, TOOL_PEN)
+        self.assertGreater(after.x() - before.x(), 90.0)
+        self.assertGreater(after.y() - before.y(), 60.0)
+
+        # Arraste com botão direito do mouse também faz pan sem abrir menu de contexto
+        c._last_tablet_ts = 0.0
+        before_m = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+        with patch.object(c, "_show_image_context_menu") as mock_menu:
+            p0 = QPointF(300.0, 300.0)
+            p1 = QPointF(420.0, 390.0)
+            c.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress, p0, p0,
+                    Qt.MouseButton.RightButton, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            c.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove, p1, p1,
+                    Qt.MouseButton.NoButton, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            c.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease, p1, p1,
+                    Qt.MouseButton.RightButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            mock_menu.assert_not_called()
+        after_m = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+        self.assertLess(after_m.x() - before_m.x(), -90.0)
+        self.assertLess(after_m.y() - before_m.y(), -60.0)
+        self.assertEqual(c.tool, TOOL_PEN)
 
 
 if __name__ == "__main__":
