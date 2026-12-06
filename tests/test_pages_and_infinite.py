@@ -1,4 +1,4 @@
-"""Testes para tamanhos de página, orientação, exclusão de página e modo Quadro Infinito."""
+"""Testes para folha padrão espaçosa (1240x1754), exclusão de página e modo Quadro Infinito."""
 
 from __future__ import annotations
 
@@ -15,27 +15,24 @@ from PySide6.QtCore import QPointF, QSettings
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mdnotes import storage, theme
+from mdnotes.drawing_canvas import PATTERN_SPACING
 from mdnotes.drawing_model import (
     DEFAULT_BLANK_PAGE_HEIGHT,
     MODE_INFINITE,
     MODE_PAGED,
-    ORIENTATION_LANDSCAPE,
-    ORIENTATION_PORTRAIT,
-    PAGE_SIZE_A3,
-    PAGE_SIZE_A4,
-    PAGE_SIZE_WIDESCREEN,
     PAGE_WIDTH,
+    WIDTH_MEDIUM,
+    WIDTH_THIN,
     Stroke,
-    detect_page_size_and_orientation,
     dumps_document,
     loads_document,
-    page_dimensions_for,
 )
 from mdnotes.drawing_view import DrawingView
+from mdnotes.pdf_engine import EXPORT_PATTERN_SPACING
 from mdnotes.sidebar import Sidebar
 
 
-class PageSizeOrientationAndDeleteTests(unittest.TestCase):
+class StandardPageAndDeleteTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._app = QApplication.instance() or QApplication([])
@@ -59,85 +56,61 @@ class PageSizeOrientationAndDeleteTests(unittest.TestCase):
         gc.collect()
         self._tmp.cleanup()
 
-    def test_default_a4_resolution_and_legacy_compatibility(self) -> None:
-        self.assertEqual(PAGE_WIDTH, 1120.0)
-        self.assertEqual(DEFAULT_BLANK_PAGE_HEIGHT, 1584.0)
-        self.assertEqual(page_dimensions_for(PAGE_SIZE_A4, ORIENTATION_PORTRAIT), (1120.0, 1584.0))
-        self.assertEqual(page_dimensions_for(PAGE_SIZE_A4, ORIENTATION_LANDSCAPE), (1584.0, 1120.0))
-        self.assertEqual(page_dimensions_for(PAGE_SIZE_A3, ORIENTATION_PORTRAIT), (1584.0, 2240.0))
-        self.assertEqual(page_dimensions_for(PAGE_SIZE_A3, ORIENTATION_LANDSCAPE), (2240.0, 1584.0))
-        self.assertEqual(page_dimensions_for(PAGE_SIZE_WIDESCREEN, ORIENTATION_LANDSCAPE), (1920.0, 1080.0))
-        self.assertEqual(page_dimensions_for(PAGE_SIZE_WIDESCREEN, ORIENTATION_PORTRAIT), (1080.0, 1920.0))
+    def test_goodnotes_a4_defaults_grid_spacing_pen_widths_and_legacy_compat(self) -> None:
+        self.assertEqual(PAGE_WIDTH, 1240.0)
+        self.assertEqual(DEFAULT_BLANK_PAGE_HEIGHT, 1754.0)
+        self.assertAlmostEqual(DEFAULT_BLANK_PAGE_HEIGHT / PAGE_WIDTH, 1.4145, places=3)
+        self.assertEqual(PATTERN_SPACING, 32.0)
+        self.assertEqual(EXPORT_PATTERN_SPACING, 32.0)
+        self.assertEqual(WIDTH_THIN, 2.2)
+        self.assertEqual(WIDTH_MEDIUM, 3.5)
 
-        # Retrocompatibilidade: arquivos legados 1000x1414 são reconhecidos como A4 Retrato sem quebrar dimensões
-        self.assertEqual(detect_page_size_and_orientation(1000.0, 1414.0), (PAGE_SIZE_A4, ORIENTATION_PORTRAIT))
-        legacy_json = json.dumps(
-            {
-                "formato": "taedraw",
-                "versao": 2,
-                "fundo": "dots",
-                "pages": [
-                    {
-                        "page_id": "p1",
-                        "type": "blank",
-                        "width": 1000.0,
-                        "height": 1414.0,
-                        "strokes": [],
-                        "images": [],
-                    }
-                ],
-            }
-        )
-        doc = loads_document(legacy_json)
-        self.assertEqual(len(doc.pages), 1)
-        self.assertEqual((doc.pages[0].width, doc.pages[0].height), (1000.0, 1414.0))
-
-    def test_change_page_size_orientation_undo_redo_and_persistence(self) -> None:
-        path = storage.create_drawing(self.root, "Formatos")
+        # Nova folha já nasce com 1240 x 1754
+        path = storage.create_drawing(self.root, "PadraoA4")
         self.view.load_file(path)
-
         cur = self.view.canvas.current_page_item()
         assert cur is not None
-        self.assertEqual((cur.page.width, cur.page.height), (1120.0, 1584.0))
+        self.assertEqual((cur.page.width, cur.page.height), (1240.0, 1754.0))
 
-        # Alterar para A3 via popover
-        self.view.show_page_popover()
-        self.view.page_popover.page_size_btns[PAGE_SIZE_A3].click()
-        self.assertEqual((cur.page.width, cur.page.height), (1584.0, 2240.0))
+        # + Página também nasce com 1240 x 1754
+        p2 = self.view.insert_blank_page_after_current()
+        self.assertEqual((p2.width, p2.height), (1240.0, 1754.0))
 
-        # Alternar para Paisagem
-        self.view.page_popover.orientation_btns[ORIENTATION_LANDSCAPE].click()
-        self.assertEqual((cur.page.width, cur.page.height), (2240.0, 1584.0))
+        # Retrocompatibilidade: arquivos legados preservam suas dimensões salvas no JSON
+        for old_w, old_h in ((1000.0, 1414.0), (1120.0, 1584.0)):
+            legacy_json = json.dumps(
+                {
+                    "formato": "taedraw",
+                    "versao": 2,
+                    "fundo": "dots",
+                    "pages": [
+                        {
+                            "page_id": "p1",
+                            "type": "blank",
+                            "width": old_w,
+                            "height": old_h,
+                            "strokes": [],
+                            "images": [],
+                        }
+                    ],
+                }
+            )
+            doc = loads_document(legacy_json)
+            self.assertEqual(len(doc.pages), 1)
+            self.assertEqual((doc.pages[0].width, doc.pages[0].height), (old_w, old_h))
 
-        # Alterar para Widescreen 16:9
-        self.view.page_popover.page_size_btns[PAGE_SIZE_WIDESCREEN].click()
-        self.assertEqual((cur.page.width, cur.page.height), (1920.0, 1080.0))
+    def test_page_popover_is_minimal_without_size_or_orientation_selectors(self) -> None:
+        pop = self.view.page_popover
+        self.assertFalse(hasattr(pop, "size_section"))
+        self.assertFalse(hasattr(pop, "page_size_btns"))
+        self.assertFalse(hasattr(pop, "orientation_btns"))
+        self.assertFalse(hasattr(pop, "mode_btns"))
+        self.assertFalse(hasattr(self.view, "set_current_page_size"))
+        self.assertFalse(hasattr(self.view, "set_current_page_orientation"))
 
-        # Persistência no arquivo .taedraw
-        self.assertTrue(self.view.flush())
-        reloaded = loads_document(storage.read_note(path))
-        self.assertEqual((reloaded.pages[0].width, reloaded.pages[0].height), (1920.0, 1080.0))
-
-        # Ctrl+Z / Ctrl+Y desfaz e refaz os redimensionamentos
-        self.view.undo()
-        self.assertEqual((cur.page.width, cur.page.height), (2240.0, 1584.0))
-        self.view.undo()
-        self.assertEqual((cur.page.width, cur.page.height), (1584.0, 2240.0))
-        self.view.undo()
-        self.assertEqual((cur.page.width, cur.page.height), (1120.0, 1584.0))
-        self.view.redo()
-        self.assertEqual((cur.page.width, cur.page.height), (1584.0, 2240.0))
-
-    def test_insert_page_inherits_current_blank_page_dimensions(self) -> None:
-        path = storage.create_drawing(self.root, "Heranca")
-        self.view.load_file(path)
-        self.assertTrue(self.view.set_current_page_size(PAGE_SIZE_WIDESCREEN))
-
-        new_pid = self.view.insert_blank_page_after_current()
-        self.assertIsNotNone(new_pid)
-        pages = self.view.canvas.export_pages()
-        self.assertEqual(len(pages), 2)
-        self.assertEqual((pages[1].width, pages[1].height), (1920.0, 1080.0))
+        # Mantém estilo da folha e cor do papel (incluindo Creme GoodNotes #f8f7e9)
+        self.assertEqual(set(pop.pattern_btns.keys()), {"plain", "dots", "lines", "grid"})
+        self.assertIn("Creme", pop.paper_preset_btns)
 
     def test_remove_current_page_confirmation_and_undo(self) -> None:
         path = storage.create_drawing(self.root, "RemoverPagina")
@@ -158,7 +131,7 @@ class PageSizeOrientationAndDeleteTests(unittest.TestCase):
         stroke = Stroke(
             id="s_test_remove",
             color="ink",
-            width=3.0,
+            width=3.5,
             highlighter=False,
             points=[(100.0, 100.0, 0.5), (220.0, 140.0, 0.5)],
         )
@@ -250,24 +223,16 @@ class InfiniteCanvasTests(unittest.TestCase):
         sidebar.deleteLater()
         self._app.processEvents()
 
-    def test_popover_has_no_mode_switcher_and_adapts_by_document_mode(self) -> None:
-        # Não há mais alternância de modo na toolbar / popover
-        self.assertFalse(hasattr(self.view.page_popover, "mode_btns"))
-        self.assertFalse(hasattr(self.view, "set_canvas_mode"))
-
-        # Caderno paginado: controles de paginação e tamanho/orientação visíveis
+    def test_toolbar_and_popover_adapt_to_paged_vs_infinite(self) -> None:
+        # Caderno paginado: controles de paginação visíveis
         p_paged = storage.create_drawing(self.root, "Paginado")
         self.view.load_file(p_paged)
         self.assertFalse(self.view.canvas.is_infinite)
         self.assertTrue(self.view.add_page_btn.isVisible())
         self.assertTrue(self.view.remove_page_btn.isVisible())
         self.assertTrue(self.view.page_label.isVisible())
-        self.view.show_page_popover()
-        self.assertTrue(self.view.page_popover.size_section.isVisible())
-        self.assertTrue(self.view.page_popover.pattern_btns["grid"].isVisible())
-        self.assertTrue(self.view.page_popover.paper_preset_btns["Creme"].isVisible())
 
-        # Quadro infinito: paginação e tamanho/orientação ocultos; pauta e cor do papel disponíveis
+        # Quadro infinito: controles de paginação ocultos; pauta e cor do papel disponíveis
         p_inf = storage.create_drawing(self.root, "Infinito", mode=MODE_INFINITE)
         self.view.load_file(p_inf)
         self.assertTrue(self.view.canvas.is_infinite)
@@ -275,7 +240,6 @@ class InfiniteCanvasTests(unittest.TestCase):
         self.assertFalse(self.view.remove_page_btn.isVisible())
         self.assertFalse(self.view.page_label.isVisible())
         self.view.show_page_popover()
-        self.assertFalse(self.view.page_popover.size_section.isVisible())
         self.assertTrue(self.view.page_popover.pattern_btns["grid"].isVisible())
         self.assertTrue(self.view.page_popover.paper_preset_btns["Creme"].isVisible())
 

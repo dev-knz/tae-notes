@@ -33,7 +33,7 @@ except ImportError:  # pragma: no cover - fallback para instalações antigas
 PDF_RENDER_SCALE = 2.0        # fitz.Matrix(2.0, 2.0) -> alta nitidez (~144–200 DPI)
 PDF_PIXMAP_CACHE_MAX = 24     # máx. páginas rasterizadas simultâneas em RAM (LRU)
 PDF_A4_WIDTH_PT = 595.28      # largura padrão A4 em pontos PDF (72 pt/in)
-EXPORT_PATTERN_SPACING = 42.0
+EXPORT_PATTERN_SPACING = 32.0
 
 
 class PdfEngineError(Exception):

@@ -66,11 +66,6 @@ from .drawing_model import (
     DEFAULT_BLANK_PAGE_HEIGHT,
     DEFAULT_PALETTE_SLOTS,
     HIGHLIGHTER_ALPHA,
-    ORIENTATION_LANDSCAPE,
-    ORIENTATION_PORTRAIT,
-    PAGE_SIZE_A3,
-    PAGE_SIZE_A4,
-    PAGE_SIZE_WIDESCREEN,
     PAGE_TYPE_BLANK,
     PAGE_WIDTH,
     PAPER_COLOR_PRESETS,
@@ -85,7 +80,6 @@ from .drawing_model import (
     DrawingPage,
     PenSettings,
     Stroke,
-    detect_page_size_and_orientation,
     dumps_color_palette,
     dumps_document,
     loads_color_palette,
@@ -95,7 +89,6 @@ from .drawing_model import (
     new_stroke_id,
     normalize_background_color,
     normalize_palette_slot,
-    page_dimensions_for,
     resolve_color,
 )
 from .pdf_engine import PdfEngineError, export_annotated_pdf
@@ -312,33 +305,6 @@ class _PageRemoveCommand(QUndoCommand):
             self._canvas.scroll_to_page(self._index)
 
 
-class _PageResizeCommand(QUndoCommand):
-    """Comando de desfazer/refazer para alteração de tamanho ou orientação de uma página em branco."""
-
-    def __init__(
-        self,
-        canvas: DrawingCanvas,
-        page_id: str,
-        old_size: tuple[float, float],
-        new_size: tuple[float, float],
-    ) -> None:
-        super().__init__("Alterar tamanho da página")
-        self._canvas = canvas
-        self._page_id = page_id
-        self._old_size = old_size
-        self._new_size = new_size
-        self._first = True
-
-    def redo(self) -> None:
-        if self._first:
-            self._first = False
-            return
-        self._canvas.set_page_size(self._page_id, self._new_size[0], self._new_size[1])
-
-    def undo(self) -> None:
-        self._canvas.set_page_size(self._page_id, self._old_size[0], self._old_size[1])
-
-
 def _swatch_icon(color_hex: str, border_hex: str | None = None) -> QIcon:
     pm = QPixmap(32, 32)
     pm.setDevicePixelRatio(2.0)
@@ -474,8 +440,6 @@ class PageStylePopover(QFrame):
     patternSelected = Signal(str)       # "plain", "dots", "lines", "grid"
     paperColorSelected = Signal(object) # str | None (None = padrão do tema)
     customColorRequested = Signal()
-    pageSizeSelected = Signal(str)      # "a4", "a3", "widescreen"
-    orientationSelected = Signal(str)   # "portrait", "landscape"
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -518,61 +482,6 @@ class PageStylePopover(QFrame):
             self.pattern_btns[key] = btn
             pat_grid.addWidget(btn, idx // 2, idx % 2)
         layout.addLayout(pat_grid)
-
-        # Seção de Tamanho e Orientação (somente para páginas em branco no modo paginado)
-        self.size_section = QWidget(self)
-        size_col = QVBoxLayout(self.size_section)
-        size_col.setContentsMargins(0, 0, 0, 0)
-        size_col.setSpacing(6)
-
-        size_div = QFrame(self.size_section)
-        size_div.setObjectName("PenPopoverDivider")
-        size_col.addWidget(size_div)
-
-        size_lbl = QLabel("Tamanho e orientação", self.size_section)
-        size_lbl.setObjectName("PenPopoverLabel")
-        size_col.addWidget(size_lbl)
-
-        size_row = QHBoxLayout()
-        size_row.setContentsMargins(0, 0, 0, 0)
-        size_row.setSpacing(4)
-        self.page_size_btns: dict[str, QToolButton] = {}
-        for key, text, tip in (
-            (PAGE_SIZE_A4, "A4", "A4 Padrão (1120 × 1584 px)"),
-            (PAGE_SIZE_A3, "A3", "A3 / Tabloide (1584 × 2240 px)"),
-            (PAGE_SIZE_WIDESCREEN, "16:9", "Widescreen 16:9 (1920 × 1080 px)"),
-        ):
-            btn = QToolButton(self.size_section)
-            btn.setObjectName("PenPresetBtn")
-            btn.setText(text)
-            btn.setToolTip(tip)
-            btn.setCheckable(True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.clicked.connect(lambda _=False, k=key: self.pageSizeSelected.emit(k))
-            self.page_size_btns[key] = btn
-            size_row.addWidget(btn, 1)
-        size_col.addLayout(size_row)
-
-        orient_row = QHBoxLayout()
-        orient_row.setContentsMargins(0, 0, 0, 0)
-        orient_row.setSpacing(4)
-        self.orientation_btns: dict[str, QToolButton] = {}
-        for key, text in (
-            (ORIENTATION_PORTRAIT, "Retrato"),
-            (ORIENTATION_LANDSCAPE, "Paisagem"),
-        ):
-            btn = QToolButton(self.size_section)
-            btn.setObjectName("PenPresetBtn")
-            btn.setText(text)
-            btn.setCheckable(True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.clicked.connect(lambda _=False, k=key: self.orientationSelected.emit(k))
-            self.orientation_btns[key] = btn
-            orient_row.addWidget(btn, 1)
-        size_col.addLayout(orient_row)
-        layout.addWidget(self.size_section)
 
         divider = QFrame(self)
         divider.setObjectName("PenPopoverDivider")
@@ -650,9 +559,6 @@ class PageStylePopover(QFrame):
         pattern: str,
         paper_color: str | None,
         *,
-        size_key: str | None = PAGE_SIZE_A4,
-        orientation: str = ORIENTATION_PORTRAIT,
-        can_resize: bool = True,
         is_infinite: bool = False,
     ) -> None:
         self._current_pattern = pattern
@@ -661,13 +567,6 @@ class PageStylePopover(QFrame):
 
         for key, btn in self.pattern_btns.items():
             btn.setChecked(key == pattern)
-
-        self.size_section.setVisible(not is_infinite)
-        self.size_section.setEnabled(can_resize and not is_infinite)
-        for key, btn in self.page_size_btns.items():
-            btn.setChecked(key == size_key)
-        for key, btn in self.orientation_btns.items():
-            btn.setChecked(key == orientation)
 
         matched_label: str | None = None
         for label, val in PAPER_COLOR_PRESETS:
@@ -1051,8 +950,6 @@ class DrawingView(QWidget):
         self.page_popover.patternSelected.connect(self.set_background)
         self.page_popover.paperColorSelected.connect(self._on_paper_preset_selected)
         self.page_popover.customColorRequested.connect(self.open_paper_color_popover)
-        self.page_popover.pageSizeSelected.connect(self.set_current_page_size)
-        self.page_popover.orientationSelected.connect(self.set_current_page_orientation)
 
     def _build_shortcuts(self) -> None:
         for keys, slot in (
@@ -1154,18 +1051,9 @@ class DrawingView(QWidget):
     def _sync_page_popover_state(self) -> None:
         if not hasattr(self, "page_popover"):
             return
-        cur = self.canvas.current_page_item()
-        if cur is not None:
-            size_key, orientation = detect_page_size_and_orientation(cur.page.width, cur.page.height)
-            can_resize = not cur.is_pdf
-        else:
-            size_key, orientation, can_resize = PAGE_SIZE_A4, ORIENTATION_PORTRAIT, True
         self.page_popover.sync_state(
             self.canvas.background,
             self.canvas.background_color,
-            size_key=size_key,
-            orientation=orientation,
-            can_resize=can_resize,
             is_infinite=self.canvas.is_infinite,
         )
 
@@ -1948,56 +1836,12 @@ class DrawingView(QWidget):
         self.invert_pdf_btn.setChecked(self.canvas.invert_pdf_colors)
         self.invert_pdf_btn.blockSignals(False)
 
-    def set_current_page_size(self, size_key: str) -> bool:
-        """Altera o tamanho da página atual (A4 / A3 / Widescreen 16:9) com suporte a Ctrl+Z."""
-        cur = self.canvas.current_page_item()
-        if cur is None or cur.is_pdf:
-            return False
-        old_size = (cur.page.width, cur.page.height)
-        _cur_key, cur_orient = detect_page_size_and_orientation(cur.page.width, cur.page.height)
-        target_orient = ORIENTATION_LANDSCAPE if size_key == PAGE_SIZE_WIDESCREEN else cur_orient
-        new_w, new_h = page_dimensions_for(size_key, target_orient)
-        if abs(new_w - old_size[0]) <= 0.5 and abs(new_h - old_size[1]) <= 0.5:
-            self._sync_page_popover_state()
-            return False
-        if not self.canvas.set_page_size(cur.page_id, new_w, new_h):
-            return False
-        self._undo.push(_PageResizeCommand(self.canvas, cur.page_id, old_size, (new_w, new_h)))
-        self._sync_page_popover_state()
-        self.canvas.reset_view(scroll_to_top=False)
-        return True
-
-    def set_current_page_orientation(self, orientation: str) -> bool:
-        """Alterna a orientação da página atual (Retrato / Paisagem) com suporte a Ctrl+Z."""
-        if orientation not in (ORIENTATION_PORTRAIT, ORIENTATION_LANDSCAPE):
-            return False
-        cur = self.canvas.current_page_item()
-        if cur is None or cur.is_pdf:
-            return False
-        old_w, old_h = cur.page.width, cur.page.height
-        is_landscape = old_w > old_h
-        if (orientation == ORIENTATION_LANDSCAPE and is_landscape) or (
-            orientation == ORIENTATION_PORTRAIT and not is_landscape
-        ):
-            self._sync_page_popover_state()
-            return False
-        new_w, new_h = old_h, old_w
-        if not self.canvas.set_page_size(cur.page_id, new_w, new_h):
-            return False
-        self._undo.push(_PageResizeCommand(self.canvas, cur.page_id, (old_w, old_h), (new_w, new_h)))
-        self._sync_page_popover_state()
-        self.canvas.reset_view(scroll_to_top=False)
-        return True
-
     def insert_blank_page_after_current(self) -> DrawingPage:
         """Insere uma nova folha em branco/pautada logo após a página atual (com suporte a Ctrl+Z)."""
         self.hide_pen_popover()
         self.hide_color_popover()
         self.hide_page_popover()
         insert_idx = self.canvas.current_page_index + 1
-        cur = self.canvas.current_page_item()
-        width = cur.page.width if (cur is not None and not cur.is_pdf) else PAGE_WIDTH
-        height = cur.page.height if (cur is not None and not cur.is_pdf) else DEFAULT_BLANK_PAGE_HEIGHT
         paper_color = (
             self.canvas.background_color
             if self.canvas.background_color is not None
@@ -2006,8 +1850,8 @@ class DrawingView(QWidget):
         page = DrawingPage(
             page_id=new_page_id(),
             type=PAGE_TYPE_BLANK,
-            width=width,
-            height=height,
+            width=PAGE_WIDTH,
+            height=DEFAULT_BLANK_PAGE_HEIGHT,
             background_color=paper_color,
         )
         self._undo.push(_PageInsertCommand(self.canvas, insert_idx, page))
