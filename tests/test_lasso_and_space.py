@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import tempfile
 import unittest
@@ -30,6 +31,14 @@ class LassoSelectTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls._app = QApplication.instance() or QApplication([])
 
+    @classmethod
+    def tearDownClass(cls) -> None:
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.clear()
+        cls._app.processEvents()
+        gc.collect()
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -42,9 +51,16 @@ class LassoSelectTests(unittest.TestCase):
         self.canvas = self.view.canvas
 
     def tearDown(self) -> None:
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.clear()
+        self.view.cleanup()
         self.view.close()
         self.view.deleteLater()
+        self.canvas = None
+        self.view = None
         self._app.processEvents()
+        gc.collect()
         self._tmp.cleanup()
 
     def _add_sample_strokes(self) -> tuple[Stroke, Stroke, Stroke]:

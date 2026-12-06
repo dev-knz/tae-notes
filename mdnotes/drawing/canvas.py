@@ -1029,6 +1029,17 @@ class DrawingCanvas(QGraphicsView):
         if had_selection:
             self.strokeSelectionChanged.emit(False)
 
+    def cleanup(self) -> None:
+        """Libera timers, overlays, itens da cena e cache de PDF de forma determinística."""
+        self._hold_timer.stop()
+        self._pulse_timer.stop()
+        self._laser_timer.stop()
+        self.clear_strokes(reset_pages=False)
+
+    def closeEvent(self, event) -> None:
+        self.cleanup()
+        super().closeEvent(event)
+
     def load_document(self, doc: Drawing) -> None:
         """Carrega um caderno `Drawing` multipágina (páginas em branco e/ou PDF)."""
         self.clear_strokes(reset_pages=False)

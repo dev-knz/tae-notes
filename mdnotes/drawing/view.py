@@ -970,13 +970,25 @@ class DrawingView(QWidget):
         self.canvas.clear_laser()
         super().hideEvent(event)
 
-    def closeEvent(self, event) -> None:
+    def cleanup(self) -> None:
+        """Encerra timers, workers de salvamento, popovers, undo stack e cena do canvas."""
+        self._save_timer.stop()
         self.flush()
+        self._save_pool.waitForDone()
         self.hide_pen_popover()
         self.hide_color_popover()
         self.hide_page_popover()
+        if self._app_filter_installed:
+            app = QApplication.instance()
+            if app is not None:
+                app.removeEventFilter(self)
+            self._app_filter_installed = False
         self.selection_bar.hide()
-        self.canvas.clear_laser()
+        self._undo.clear()
+        self.canvas.cleanup()
+
+    def closeEvent(self, event) -> None:
+        self.cleanup()
         super().closeEvent(event)
 
     def _sync_toolbar_state(self) -> None:
