@@ -14,9 +14,11 @@ from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
 from mdnotes.drawing_canvas import (
+    TOOL_INSERT_SPACE,
     TOOL_LASSO,
     TOOL_PEN,
     LassoPathItem,
+    SpaceGuideItem,
     StrokeSelectionBoxItem,
 )
 from mdnotes.drawing_model import Stroke, loads_document
@@ -252,6 +254,50 @@ class LassoSelectTests(unittest.TestCase):
         # Ctrl+Z desfaz a colagem na página 2 em uma única operação
         self.view.undo()
         self.assertEqual(self.canvas.stroke_count, 5)
+
+    def test_insert_space_opens_and_closes_vertical_gap_with_undo_and_save(self) -> None:
+        self._add_sample_strokes()
+        # s1 e s2 estão em y ~ 100..140; s3 está em y ~ 500..520
+        orig_s1 = list(self.canvas._items["s1"].stroke.points)
+        orig_s3_y0 = self.canvas._items["s3"].stroke.points[0][1]
+
+        self.view.set_tool(TOOL_INSERT_SPACE)
+        self.assertTrue(self.view.insert_space_btn.isChecked())
+
+        # Corte em y=300 e arraste para baixo (+120px)
+        self.canvas.begin_insert_space(QPointF(250.0, 300.0))
+        self.assertIsInstance(self.canvas._space_guide, SpaceGuideItem)
+        self.canvas.extend_insert_space(QPointF(250.0, 420.0))
+        moved_count = self.canvas.end_insert_space()
+
+        self.assertEqual(moved_count, 1)
+        self.assertIsNone(self.canvas._space_guide)
+        # Traços acima do corte (s1, s2) permanecem intactos
+        self.assertEqual(self.canvas._items["s1"].stroke.points, orig_s1)
+        # Traço abaixo do corte (s3) desceu 120px
+        self.assertAlmostEqual(self.canvas._items["s3"].stroke.points[0][1], orig_s3_y0 + 120.0, delta=0.5)
+
+        # Salva e verifica no .taedraw
+        self.assertTrue(self.view.flush())
+        reloaded = loads_document(storage.read_note(self.drawing_path))
+        by_id = {s.id: s for s in reloaded.strokes}
+        self.assertAlmostEqual(by_id["s3"].points[0][1], orig_s3_y0 + 120.0, delta=0.5)
+
+        # Arraste para cima (fechar espaço vazio em -80px)
+        self.canvas.begin_insert_space(QPointF(250.0, 400.0))
+        self.canvas.extend_insert_space(QPointF(250.0, 320.0))
+        self.canvas.end_insert_space()
+        self.assertAlmostEqual(self.canvas._items["s3"].stroke.points[0][1], orig_s3_y0 + 40.0, delta=0.5)
+
+        # Ctrl+Z desfaz o fechamento (-80px) e depois a abertura (+120px)
+        self.view.undo()
+        self.assertAlmostEqual(self.canvas._items["s3"].stroke.points[0][1], orig_s3_y0 + 120.0, delta=0.5)
+        self.view.undo()
+        self.assertAlmostEqual(self.canvas._items["s3"].stroke.points[0][1], orig_s3_y0, delta=0.5)
+
+        # Ctrl+Y refaz a abertura
+        self.view.redo()
+        self.assertAlmostEqual(self.canvas._items["s3"].stroke.points[0][1], orig_s3_y0 + 120.0, delta=0.5)
 
 
 if __name__ == "__main__":

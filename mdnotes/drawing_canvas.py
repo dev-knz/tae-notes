@@ -67,6 +67,7 @@ TOOL_PEN = "pen"
 TOOL_ERASER = "eraser"
 TOOL_SELECT = "select"
 TOOL_LASSO = "lasso"
+TOOL_INSERT_SPACE = "insert_space"
 TOOL_LASER = "laser"
 
 MIN_SCALE = 0.25
@@ -960,6 +961,64 @@ class StrokeSelectionBoxItem(QGraphicsItem):
             )
 
 
+class SpaceGuideItem(QGraphicsItem):
+    """Linha guia horizontal pontilhada exibida durante o gesto de Abrir / Fechar Espaço Vertical."""
+
+    def __init__(
+        self,
+        page_width: float,
+        start_y: float,
+        accent: str,
+        parent: QGraphicsItem | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._page_width = float(page_width)
+        self._start_y = float(start_y)
+        self._dy = 0.0
+        self._accent = accent
+        self.setZValue(Z_LASSO)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def set_delta(self, dy: float) -> None:
+        if abs(dy - self._dy) > 1e-4:
+            self.prepareGeometryChange()
+            self._dy = float(dy)
+            self.update()
+
+    def set_accent(self, accent: str) -> None:
+        if accent != self._accent:
+            self._accent = accent
+            self.update()
+
+    def boundingRect(self) -> QRectF:
+        y0 = min(self._start_y, self._start_y + self._dy) - 6.0
+        y1 = max(self._start_y, self._start_y + self._dy) + 6.0
+        return QRectF(0.0, y0, self._page_width, max(12.0, y1 - y0))
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        accent = QColor(self._accent)
+        cur_y = self._start_y + self._dy
+
+        if abs(self._dy) > 1.0:
+            band = QColor(accent)
+            band.setAlpha(18)
+            top = min(self._start_y, cur_y)
+            painter.fillRect(QRectF(0.0, top, self._page_width, abs(self._dy)), band)
+
+            ref_color = QColor(accent)
+            ref_color.setAlpha(115)
+            ref_pen = QPen(ref_color, 1.1, Qt.PenStyle.DotLine)
+            ref_pen.setCosmetic(True)
+            painter.setPen(ref_pen)
+            painter.drawLine(QPointF(0.0, self._start_y), QPointF(self._page_width, self._start_y))
+
+        main_pen = QPen(accent, 1.8, Qt.PenStyle.DotLine)
+        main_pen.setCosmetic(True)
+        painter.setPen(main_pen)
+        painter.drawLine(QPointF(0.0, cur_y), QPointF(self._page_width, cur_y))
+
+
 class DrawingCanvas(QGraphicsView):
     """Caderno vetorial multipágina (folhas em branco/pautadas + PDF), com caneta sensível à pressão, imagens, pan e zoom."""
 
@@ -1096,6 +1155,15 @@ class DrawingCanvas(QGraphicsView):
         self._lasso_drag_orig_points: dict[str, list[tuple[float, float, float]]] = {}
         self._lasso_drag_delta = QPointF()
         self._lasso_drag_scale: tuple[float, float, float] | None = None  # (ax, ay, s)
+
+        # Estado da ferramenta Abrir / Fechar Espaço Vertical (Insert Space)
+        self._space_guide: SpaceGuideItem | None = None
+        self._space_page: PageItem | None = None
+        self._space_start_y = 0.0
+        self._space_delta_y = 0.0
+        self._space_affected_ids: list[str] = []
+        self._space_min_top = 0.0
+        self._space_max_bottom = 0.0
 
         self.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
         self._ensure_default_page()
@@ -1299,6 +1367,8 @@ class DrawingCanvas(QGraphicsView):
 
         if self._lasso_page is pi:
             self._cancel_lasso_path()
+        if self._space_page is pi:
+            self._cancel_insert_space()
         if self._selection_page_id == page_id:
             self.clear_stroke_selection()
 
@@ -1376,12 +1446,14 @@ class DrawingCanvas(QGraphicsView):
         return self._tool
 
     def set_tool(self, tool: str) -> None:
-        if tool in (TOOL_PEN, TOOL_ERASER, TOOL_SELECT, TOOL_LASSO, TOOL_LASER):
+        if tool in (TOOL_PEN, TOOL_ERASER, TOOL_SELECT, TOOL_LASSO, TOOL_INSERT_SPACE, TOOL_LASER):
             if tool != TOOL_LASER and self._laser_active:
                 self.end_laser()
             if tool != TOOL_LASSO:
                 self._cancel_lasso_path()
                 self.clear_stroke_selection()
+            if tool != TOOL_INSERT_SPACE:
+                self._cancel_insert_space()
             self._tool = tool
             if tool != TOOL_SELECT:
                 self.select_image(None)
@@ -1461,6 +1533,8 @@ class DrawingCanvas(QGraphicsView):
             self._lasso_path_item.set_accent(p.accent)
         if self._selection_box is not None:
             self._selection_box.set_theme_colors(p.accent, p.input_bg)
+        if self._space_guide is not None:
+            self._space_guide.set_accent(p.accent)
         self.resetCachedContent()
         self.viewport().update()
 
@@ -1619,6 +1693,13 @@ class DrawingCanvas(QGraphicsView):
         self._lasso_drag_orig_points.clear()
         self._lasso_drag_delta = QPointF()
         self._lasso_drag_scale = None
+        self._space_guide = None
+        self._space_page = None
+        self._space_start_y = 0.0
+        self._space_delta_y = 0.0
+        self._space_affected_ids = []
+        self._space_min_top = 0.0
+        self._space_max_bottom = 0.0
         self._current = None
         self._active_page = None
         self._ema_pos = None
@@ -2585,6 +2666,127 @@ class DrawingCanvas(QGraphicsView):
             if changes:
                 self.strokesTransformed.emit(changes, "Redimensionar seleção")
 
+    # ------------------------------------------------------------------ #
+    # Abrir / Fechar Espaço Vertical (Insert Space)                      #
+    # ------------------------------------------------------------------ #
+
+    def _cancel_insert_space(self) -> None:
+        for sid in self._space_affected_ids:
+            it = self._items.get(sid)
+            if it is not None:
+                it.setPos(0.0, 0.0)
+        if self._space_guide is not None:
+            if self._space_guide.scene() is self._scene:
+                self._scene.removeItem(self._space_guide)
+            self._space_guide = None
+        self._space_page = None
+        self._space_start_y = 0.0
+        self._space_delta_y = 0.0
+        self._space_affected_ids = []
+        self._space_min_top = 0.0
+        self._space_max_bottom = 0.0
+
+    def begin_insert_space(self, scene_pos: QPointF) -> None:
+        self._cancel_insert_space()
+        pi = self.page_for_scene_pos(scene_pos)
+        local_pos = self._scene_to_active_local(scene_pos, pi)
+        cut_y = local_pos.y()
+        pid = pi.page_id
+
+        affected: list[str] = []
+        min_top = float("inf")
+        max_bottom = 0.0
+        for sid, item in self._items.items():
+            if self._stroke_page.get(sid) != pid:
+                continue
+            pts = item.stroke.points
+            if not pts:
+                continue
+            cy = sum(p[1] for p in pts) / len(pts)
+            if cy >= cut_y:
+                affected.append(sid)
+                ys = [p[1] for p in pts]
+                min_top = min(min_top, min(ys))
+                max_bottom = max(max_bottom, max(ys))
+
+        self._space_page = pi
+        self._space_start_y = cut_y
+        self._space_delta_y = 0.0
+        self._space_affected_ids = affected
+        self._space_min_top = min_top if affected else cut_y
+        self._space_max_bottom = max_bottom if affected else cut_y
+        self._space_guide = SpaceGuideItem(pi.page.width, cut_y, self._accent, parent=pi)
+        self.viewport().setCursor(Qt.CursorShape.SizeVerCursor)
+
+    def extend_insert_space(self, scene_pos: QPointF) -> None:
+        if self._space_guide is None or self._space_page is None:
+            return
+        pi = self._space_page
+        local_pos = pi.mapFromScene(scene_pos)
+        raw_dy = local_pos.y() - self._space_start_y
+        can_grow = len(self._pages) == 1 and not pi.is_pdf
+
+        if self._space_affected_ids:
+            dy = max(raw_dy, -self._space_min_top)
+            if not can_grow:
+                max_down = max(0.0, pi.page.height - self._space_max_bottom)
+                dy = min(dy, max_down)
+        else:
+            dy = max(raw_dy, -self._space_start_y)
+            if not can_grow:
+                dy = min(dy, pi.page.height - self._space_start_y)
+
+        self._space_delta_y = dy
+        self._space_guide.set_delta(dy)
+        for sid in self._space_affected_ids:
+            it = self._items.get(sid)
+            if it is not None:
+                it.setPos(0.0, dy)
+        if can_grow and dy > 0.0 and self._space_affected_ids:
+            self._maybe_grow_single_blank_page(pi, self._space_max_bottom + dy)
+
+    def end_insert_space(self) -> int:
+        if self._space_guide is None:
+            return 0
+        pi = self._space_page
+        dy = self._space_delta_y
+        affected = list(self._space_affected_ids)
+        if self._space_guide.scene() is self._scene:
+            self._scene.removeItem(self._space_guide)
+        self._space_guide = None
+        self._space_page = None
+        self._space_start_y = 0.0
+        self._space_delta_y = 0.0
+        self._space_affected_ids = []
+        self._space_min_top = 0.0
+        self._space_max_bottom = 0.0
+        self._apply_cursor()
+
+        moved = abs(dy) > 0.5
+        changes: list[tuple[str, list[tuple[float, float, float]], list[tuple[float, float, float]]]] = []
+        for sid in affected:
+            it = self._items.get(sid)
+            if it is None:
+                continue
+            it.setPos(0.0, 0.0)
+            if moved:
+                old_pts = list(it.stroke.points)
+                new_pts = [(x, y + dy, p) for x, y, p in old_pts]
+                it.rebuild_from_points(new_pts)
+                it.finalize()
+                changes.append((sid, old_pts, new_pts))
+
+        if changes:
+            if pi is not None:
+                bottom = max(
+                    (it.boundingRect().bottom() for sid in affected if (it := self._items.get(sid)) is not None),
+                    default=0.0,
+                )
+                self._maybe_grow_single_blank_page(pi, bottom)
+            label = "Abrir espaço vertical" if dy > 0 else "Fechar espaço vertical"
+            self.strokesTransformed.emit(changes, label)
+        return len(changes)
+
     def _begin_interaction(self, pos: QPointF, pressure: float) -> None:
         self.interactionStarted.emit()
         if self._space_down:
@@ -2622,6 +2824,10 @@ class DrawingCanvas(QGraphicsView):
             self.begin_lasso(scene_pos)
             return
 
+        if self._tool == TOOL_INSERT_SPACE and not self._temp_eraser:
+            self.begin_insert_space(scene_pos)
+            return
+
         if self._tool == TOOL_SELECT and not self._temp_eraser:
             hit = self._image_at(scene_pos)
             if hit is not None:
@@ -2651,6 +2857,8 @@ class DrawingCanvas(QGraphicsView):
             self._do_lasso_drag(self._to_scene(pos))
         elif self._lasso_path_item is not None:
             self.extend_lasso(self._to_scene(pos))
+        elif self._space_guide is not None:
+            self.extend_insert_space(self._to_scene(pos))
         elif self._erasing:
             self.erase_at(self._to_scene(pos))
         elif self._laser_active:
@@ -2667,6 +2875,8 @@ class DrawingCanvas(QGraphicsView):
             self._end_lasso_drag()
         elif self._lasso_path_item is not None:
             self.end_lasso()
+        elif self._space_guide is not None:
+            self.end_insert_space()
         elif self._erasing:
             self._erasing = False
             self._last_erase_pos = None
@@ -2850,6 +3060,11 @@ class DrawingCanvas(QGraphicsView):
                 event.accept()
                 return
         if event.key() == Qt.Key.Key_Escape:
+            if self._space_guide is not None:
+                self._cancel_insert_space()
+                self._apply_cursor()
+                event.accept()
+                return
             if self._selected_stroke_ids or self._lasso_path_item is not None:
                 self._cancel_lasso_path()
                 self.clear_stroke_selection()
@@ -2883,6 +3098,8 @@ class DrawingCanvas(QGraphicsView):
     def _apply_cursor(self) -> None:
         if self._tool == TOOL_SELECT:
             self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        elif self._tool == TOOL_INSERT_SPACE:
+            self.viewport().setCursor(Qt.CursorShape.SizeVerCursor)
         else:
             self.viewport().setCursor(Qt.CursorShape.CrossCursor)
 
