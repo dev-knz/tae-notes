@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -11,12 +13,15 @@ from PySide6.QtCore import (
     QEvent,
     QIODevice,
     QMimeData,
+    QObject,
     QPoint,
     QPointF,
     QRectF,
+    QRunnable,
     QSettings,
     QSize,
     Qt,
+    QThreadPool,
     QTimer,
     Signal,
 )
@@ -907,6 +912,97 @@ class InfiniteMinimap(QFrame):
         painter.end()
 
 
+@dataclass(frozen=True)
+class _DrawingSaveSnapshot:
+    """Snapshot imutável dos dados puros do desenho para serialização e escrita em background."""
+
+    doc_token: int
+    revision: int
+    path: Path
+    background: str
+    background_color: str | None
+    mode: str
+    pages: tuple[DrawingPage, ...]
+
+
+class _SaveRevisionTracker:
+    """Controle thread-safe da revisão mais recente por documento para descartar saves obsoletos."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._doc_token = 0
+        self._latest_revision = 0
+
+    def reset_document(self) -> int:
+        with self._lock:
+            self._doc_token += 1
+            self._latest_revision = 0
+            return self._doc_token
+
+    def mark_revision(self, doc_token: int, revision: int) -> None:
+        with self._lock:
+            if doc_token == self._doc_token and revision > self._latest_revision:
+                self._latest_revision = revision
+
+    def is_current(self, doc_token: int, revision: int) -> bool:
+        with self._lock:
+            return doc_token == self._doc_token and revision == self._latest_revision
+
+
+class _SaveWorkerSignals(QObject):
+    finished = Signal(int, int, str, str)  # (doc_token, revision, text, error_msg)
+
+
+class _AsyncSaveWorker(QRunnable):
+    """Serializa JSON e grava atomicamente fora da thread da UI."""
+
+    def __init__(
+        self,
+        snapshot: _DrawingSaveSnapshot,
+        tracker: _SaveRevisionTracker,
+        signals: _SaveWorkerSignals,
+        on_done=None,
+    ) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self._snapshot = snapshot
+        self._tracker = tracker
+        self._signals = signals
+        self._on_done = on_done
+
+    def _emit_finished(self, doc_token: int, revision: int, text: str, error_msg: str) -> None:
+        try:
+            self._signals.finished.emit(doc_token, revision, text, error_msg)
+        except RuntimeError:
+            pass  # receiver já destruído durante encerramento
+
+    def run(self) -> None:
+        try:
+            snap = self._snapshot
+            if not self._tracker.is_current(snap.doc_token, snap.revision):
+                return
+            if not snap.path.exists():
+                return
+            try:
+                text = dumps_document(
+                    background=snap.background,
+                    pages=list(snap.pages),
+                    background_color=snap.background_color,
+                    mode=snap.mode,
+                )
+                # Checa novamente antes do I/O: revisão mais nova prevalece e evita sobrescrever dados recentes
+                if not self._tracker.is_current(snap.doc_token, snap.revision):
+                    return
+                storage.write_note(snap.path, text)
+            except OSError as exc:
+                self._emit_finished(snap.doc_token, snap.revision, "", str(exc))
+                return
+            self._emit_finished(snap.doc_token, snap.revision, text, "")
+        finally:
+            if self._on_done is not None:
+                self._on_done(self)
+
+
 class DrawingView(QWidget):
     """Área central para arquivos .taedraw."""
 
@@ -943,10 +1039,26 @@ class DrawingView(QWidget):
         self._last_copied_page_id: str | None = None
         self._minimap_user_visible: bool = True
 
+        # Pool dedicado (1 worker serializado) para auto-save assíncrono não-bloqueante
+        self._save_pool = QThreadPool(self)
+        self._save_pool.setMaxThreadCount(1)
+        self._workers_lock = threading.Lock()
+        self._active_workers: set[_AsyncSaveWorker] = set()
+        self._save_signals = _SaveWorkerSignals(self)
+        self._save_signals.finished.connect(
+            self._on_async_save_finished,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._revision_tracker = _SaveRevisionTracker()
+        self._doc_token: int = self._revision_tracker.reset_document()
+        self._change_revision: int = 0
+        self._saved_revision: int = 0
+        self._async_save_in_flight: bool = False
+
         self.canvas = DrawingCanvas(self, use_opengl=use_opengl)
         self._undo = QUndoStack(self)
         self._save_timer = QTimer(self, singleShot=True, interval=autosave_ms)
-        self._save_timer.timeout.connect(self.flush)
+        self._save_timer.timeout.connect(self.save_async)
 
         self.canvas.strokeAdded.connect(self._on_stroke_added)
         self.canvas.strokesErased.connect(self._on_strokes_erased)
@@ -1627,6 +1739,7 @@ class DrawingView(QWidget):
         super().hideEvent(event)
 
     def closeEvent(self, event) -> None:
+        self.flush()
         self.hide_pen_popover()
         self.hide_color_popover()
         self.hide_page_popover()
@@ -2368,6 +2481,8 @@ class DrawingView(QWidget):
         self._after_change()
 
     def _after_change(self) -> None:
+        self._change_revision += 1
+        self._revision_tracker.mark_revision(self._doc_token, self._change_revision)
         if self.is_dirty and self._path is not None:
             self._save_timer.start()
         self._invalidate_minimap_content()
@@ -2390,14 +2505,120 @@ class DrawingView(QWidget):
         return self._last_text
 
     # ------------------------------------------------------------------ #
-    # Persistência                                                       #
+    # Persistência (auto-save assíncrono em QThreadPool + flush síncrono)#
     # ------------------------------------------------------------------ #
+
+    def _capture_save_snapshot(self, path: Path, revision: int) -> _DrawingSaveSnapshot:
+        """Extrai um snapshot imutável (dados Python puros) na thread principal para o worker."""
+        copied_pages: list[DrawingPage] = []
+        for page in self.canvas.export_pages():
+            copied_strokes = [
+                Stroke(
+                    id=s.id,
+                    color=s.color,
+                    width=s.width,
+                    highlighter=s.highlighter,
+                    points=list(s.points),
+                )
+                for s in page.strokes
+            ]
+            copied_images = [
+                DrawingImage(
+                    id=img.id,
+                    src=img.src,
+                    x=img.x,
+                    y=img.y,
+                    width=img.width,
+                    height=img.height,
+                )
+                for img in page.images
+            ]
+            copied_pages.append(
+                DrawingPage(
+                    page_id=page.page_id,
+                    type=page.type,
+                    pdf_path=page.pdf_path,
+                    pdf_page_index=page.pdf_page_index,
+                    width=page.width,
+                    height=page.height,
+                    background=page.background,
+                    background_color=page.background_color,
+                    strokes=copied_strokes,
+                    images=copied_images,
+                )
+            )
+        return _DrawingSaveSnapshot(
+            doc_token=self._doc_token,
+            revision=revision,
+            path=path,
+            background=self.canvas.background,
+            background_color=self.canvas.background_color,
+            mode=self.canvas.mode,
+            pages=tuple(copied_pages),
+        )
+
+    def save_async(self) -> bool:
+        """Agenda serialização JSON e escrita atômica em background (QThreadPool) sem travar a UI."""
+        self._save_timer.stop()
+        path = self._path
+        if path is None or not self.is_dirty:
+            return False
+        if not path.exists():
+            return False  # arquivo removido/movido externamente: não recria
+
+        if self._change_revision <= 0:
+            self._change_revision = 1
+        revision = self._change_revision
+        self._revision_tracker.mark_revision(self._doc_token, revision)
+        snapshot = self._capture_save_snapshot(path, revision)
+
+        self.aboutToSave.emit()
+        self._async_save_in_flight = True
+        worker = _AsyncSaveWorker(
+            snapshot,
+            self._revision_tracker,
+            self._save_signals,
+            on_done=self._release_save_worker,
+        )
+        with self._workers_lock:
+            self._active_workers.add(worker)
+        self._save_pool.start(worker)
+        return True
+
+    def _release_save_worker(self, worker: _AsyncSaveWorker) -> None:
+        with self._workers_lock:
+            self._active_workers.discard(worker)
+
+    def _on_async_save_finished(self, doc_token: int, revision: int, text: str, error_msg: str) -> None:
+        if doc_token != self._doc_token:
+            return
+        if revision >= self._change_revision:
+            self._async_save_in_flight = False
+        if error_msg:
+            self.saveFailed.emit(error_msg)
+            return
+        if revision > self._saved_revision:
+            self._saved_revision = revision
+            self._last_text = text
+        if revision == self._change_revision:
+            self._undo.setClean()
+            self._extra_dirty = False
+            self.metaChanged.emit(self.canvas.stroke_count, False)
+
+    def wait_for_async_saves(self, msecs: int = -1) -> bool:
+        """Aguarda a conclusão de tarefas pendentes no pool de salvamento (útil em testes e troca de arquivo)."""
+        return self._save_pool.waitForDone(msecs)
 
     def load_file(self, path: Path) -> None:
         """Carrega um .taedraw. Levanta OSError ou DrawingFormatError se não for possível."""
         text = storage.read_note(path)
         doc = loads_document(text)
         self._save_timer.stop()
+        self._doc_token = self._revision_tracker.reset_document()
+        self._save_pool.waitForDone()
+        self._change_revision = 0
+        self._saved_revision = 0
+        self._async_save_in_flight = False
         self._path = path
         self.canvas.set_base_dir(path.parent)
         self.canvas.load_document(doc)
@@ -2417,6 +2638,11 @@ class DrawingView(QWidget):
 
     def clear_document(self) -> None:
         self._save_timer.stop()
+        self._doc_token = self._revision_tracker.reset_document()
+        self._save_pool.waitForDone()
+        self._change_revision = 0
+        self._saved_revision = 0
+        self._async_save_in_flight = False
         self._path = None
         self.canvas.set_base_dir(None)
         self.canvas.clear_strokes()
@@ -2429,10 +2655,21 @@ class DrawingView(QWidget):
         self.metaChanged.emit(0, False)
 
     def flush(self) -> bool:
-        """Grava imediatamente se houver alterações pendentes. Retorna False em caso de erro."""
+        """Grava imediatamente de forma síncrona e atômica (Ctrl+S, troca de aba ou encerramento)."""
         self._save_timer.stop()
         path = self._path
-        if path is None or not self.is_dirty:
+        if path is None:
+            self._save_pool.waitForDone()
+            return True
+
+        # Se há alterações não salvas, invalida revisões antigas na fila antes de aguardar o pool
+        if self.is_dirty:
+            self._change_revision += 1
+            self._revision_tracker.mark_revision(self._doc_token, self._change_revision)
+        self._save_pool.waitForDone()
+        self._async_save_in_flight = False
+
+        if not self.is_dirty:
             return True
         if not path.exists():
             return True  # arquivo removido/movido externamente: não recria
@@ -2449,6 +2686,7 @@ class DrawingView(QWidget):
             self.saveFailed.emit(str(exc))
             return False
         self._last_text = text
+        self._saved_revision = self._change_revision
         self._undo.setClean()
         self._extra_dirty = False
         self.metaChanged.emit(self.canvas.stroke_count, False)

@@ -851,6 +851,8 @@ class DrawingViewTests(unittest.TestCase):
         self.assertEqual(states[-1], (1, True))
 
         QTest.qWait(150)  # debounce de 20 ms
+        v.wait_for_async_saves(3000)
+        self._app.processEvents()
         self.assertFalse(v.is_dirty)
         self.assertEqual(states[-1], (1, False))
         saved = loads_document(storage.read_note(path))
@@ -1123,6 +1125,8 @@ class DrawingViewTests(unittest.TestCase):
         self.assertEqual(c.stroke_count, 0)
         self.assertTrue(v.is_dirty)
         QTest.qWait(120)  # auto-save com debounce de 20 ms
+        v.wait_for_async_saves(3000)
+        self._app.processEvents()
         self.assertFalse(v.is_dirty)
         self.assertEqual(len(loads_document(storage.read_note(path)).strokes), 0)
 
