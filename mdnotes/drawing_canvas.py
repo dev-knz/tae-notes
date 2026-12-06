@@ -1285,6 +1285,29 @@ class DrawingCanvas(QGraphicsView):
             bounds = r if bounds is None else bounds.united(r)
         return bounds
 
+    def visible_scene_rect(self) -> QRectF:
+        """Retorna o retângulo atualmente visível no viewport em coordenadas de cena."""
+        return self.mapToScene(self.viewport().rect()).boundingRect()
+
+    def minimap_item_rects(self) -> list[QRectF]:
+        """Retorna retângulos simplificados em cena dos traços e imagens para renderização do minimapa."""
+        rects: list[QRectF] = []
+        for item in self._items.values():
+            if item.stroke.points:
+                rects.append(item.mapRectToScene(item.boundingRect()))
+        for img in self._image_items.values():
+            rects.append(img.mapRectToScene(img.rect()))
+        return rects
+
+    def pan_to_scene_point(self, scene_pos: QPointF) -> None:
+        """Move a câmera diretamente para `scene_pos` (usado pelo minimapa do quadro infinito)."""
+        if self.is_infinite:
+            sr = self._scene.sceneRect()
+            padded = QRectF(scene_pos.x() - 4000.0, scene_pos.y() - 4000.0, 8000.0, 8000.0)
+            if not sr.contains(padded):
+                self._scene.setSceneRect(sr.united(padded))
+        self.centerOn(scene_pos)
+
     def _update_scene_rect(self) -> None:
         if self.is_infinite:
             base = QRectF(-10000.0, -10000.0, 20000.0, 20000.0)

@@ -414,6 +414,49 @@ class PanAndHandToolTests(unittest.TestCase):
         self.assertLess(after_m.y() - before_m.y(), -60.0)
         self.assertEqual(c.tool, TOOL_PEN)
 
+    def test_infinite_minimap_visibility_toggle_and_navigation(self) -> None:
+        # Em caderno paginado: minimapa e botão ficam ocultos
+        p_paged = storage.create_drawing(self.root, "PaginadoMapa")
+        self.view.load_file(p_paged)
+        self.assertFalse(self.view.minimap.isVisible())
+        self.assertFalse(self.view.minimap_toggle_btn.isVisible())
+
+        # Em quadro infinito: minimapa e botão aparecem no canto inferior direito
+        p_inf = storage.create_drawing(self.root, "InfinitoMapa", mode=MODE_INFINITE)
+        self.view.load_file(p_inf)
+        self.assertTrue(self.view.minimap.isVisible())
+        self.assertTrue(self.view.minimap_toggle_btn.isVisible())
+
+        # Desenha dois traços distantes e renderiza nos dois temas
+        c = self.view.canvas
+        c.begin_stroke(QPointF(-1200.0, -800.0), 0.6)
+        c.extend_stroke(QPointF(-1000.0, -700.0), 0.6)
+        c.end_stroke()
+        c.begin_stroke(QPointF(1400.0, 900.0), 0.6)
+        c.extend_stroke(QPointF(1600.0, 1000.0), 0.6)
+        c.end_stroke()
+        for tname in (theme.LIGHT, theme.DARK):
+            self.view.apply_theme(theme.palette(tname))
+            self.assertFalse(self.view.minimap.grab().isNull())
+
+        # Clicar / arrastar com caneta no canto superior esquerdo do minimapa move a câmera para lá
+        mm = self.view.minimap
+        target_local = QPointF(24.0, 20.0)
+        expected_scene = mm.scene_point_for_widget_pos(target_local)
+        mm.tabletEvent(_tablet_ev(QEvent.Type.TabletPress, target_local.x(), target_local.y(), 0.6))
+        mm.tabletEvent(_tablet_ev(QEvent.Type.TabletRelease, target_local.x(), target_local.y(), 0.0))
+        vp = c.viewport()
+        cam_center = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+        self.assertAlmostEqual(cam_center.x(), expected_scene.x(), delta=30.0)
+        self.assertAlmostEqual(cam_center.y(), expected_scene.y(), delta=30.0)
+
+        # Botão de ocultar/mostrar minimapa funciona
+        self.view.minimap_toggle_btn.click()
+        self.assertFalse(self.view.minimap.isVisible())
+        self.assertTrue(self.view.minimap_toggle_btn.isVisible())
+        self.view.minimap_toggle_btn.click()
+        self.assertTrue(self.view.minimap.isVisible())
+
 
 if __name__ == "__main__":
     unittest.main()

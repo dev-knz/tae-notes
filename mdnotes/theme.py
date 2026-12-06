@@ -778,6 +778,19 @@ QLabel#DrawPageLabel {{
     padding: 0 4px;
     background: transparent;
 }}
+QToolButton#MinimapToggleBtn {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 8px;
+    padding: 4px;
+}}
+QToolButton#MinimapToggleBtn:hover {{
+    background: {p.hover};
+}}
+QToolButton#MinimapToggleBtn:checked {{
+    background: {p.selected};
+    border: 1px solid {p.border};
+}}
 QFrame#PenPopover, QFrame#ColorPopover, QFrame#PagePopover {{
     background: {p.input_bg};
     border: 1px solid {p.border};

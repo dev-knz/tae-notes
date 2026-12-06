@@ -31,6 +31,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QShortcut,
+    QTabletEvent,
     QUndoCommand,
     QUndoStack,
 )
@@ -587,6 +588,171 @@ class PageStylePopover(QFrame):
         self.adjustSize()
 
 
+class InfiniteMinimap(QFrame):
+    """Minimapa discreto e interativo (overlay QFrame) no canto inferior direito do Quadro Infinito."""
+
+    WIDTH = 176
+    HEIGHT = 124
+    PAD = 8.0
+
+    def __init__(self, canvas: DrawingCanvas, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("InfiniteMinimap")
+        self.setFixedSize(self.WIDTH, self.HEIGHT)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._canvas = canvas
+        self._bg_hex = "#ffffff"
+        self._border_hex = "#d8d7d2"
+        self._muted_hex = "#8f8e8a"
+        self._text_hex = "#2a2925"
+        self._accent_hex = "#7c8ea0"
+        self._dragging = False
+        self._tablet_active = False
+
+    def apply_theme(self, p: Palette) -> None:
+        self._bg_hex = p.input_bg
+        self._border_hex = p.border
+        self._muted_hex = p.muted
+        self._text_hex = p.text_strong
+        self._accent_hex = p.accent
+        self.update()
+
+    def _world_rect(self) -> QRectF:
+        vis = self._canvas.visible_scene_rect()
+        content = self._canvas.content_bounding_rect()
+        if content is not None and not content.isNull():
+            world = content.united(vis)
+        else:
+            world = QRectF(vis) if not vis.isNull() else QRectF(-600.0, -400.0, 1200.0, 800.0)
+        # Garante uma janela mínima legível ao redor do conteúdo/viewport
+        min_w, min_h = 2400.0, 1700.0
+        cx, cy = world.center().x(), world.center().y()
+        w = max(world.width() * 1.36, min_w)
+        h = max(world.height() * 1.36, min_h)
+        return QRectF(cx - w / 2.0, cy - h / 2.0, w, h)
+
+    def _mapping(self, world: QRectF) -> tuple[float, float, float]:
+        inner_w = max(1.0, self.width() - 2.0 * self.PAD)
+        inner_h = max(1.0, self.height() - 2.0 * self.PAD)
+        scale = min(inner_w / max(world.width(), 1.0), inner_h / max(world.height(), 1.0))
+        ox = self.PAD + (inner_w - world.width() * scale) / 2.0
+        oy = self.PAD + (inner_h - world.height() * scale) / 2.0
+        return scale, ox, oy
+
+    def scene_point_for_widget_pos(self, pos: QPointF) -> QPointF:
+        world = self._world_rect()
+        scale, ox, oy = self._mapping(world)
+        sx = world.left() + (pos.x() - ox) / max(scale, 1e-6)
+        sy = world.top() + (pos.y() - oy) / max(scale, 1e-6)
+        return QPointF(sx, sy)
+
+    def _navigate_to(self, pos: QPointF) -> None:
+        target = self.scene_point_for_widget_pos(pos)
+        self._canvas.pan_to_scene_point(target)
+        self.update()
+
+    def tabletEvent(self, event: QTabletEvent) -> None:
+        event.accept()
+        etype = event.type()
+        if etype == QTabletEvent.Type.TabletPress:
+            self._tablet_active = True
+            self._dragging = True
+            self._navigate_to(event.position())
+        elif etype == QTabletEvent.Type.TabletMove:
+            if self._tablet_active and self._dragging:
+                self._navigate_to(event.position())
+        elif etype == QTabletEvent.Type.TabletRelease:
+            self._tablet_active = False
+            self._dragging = False
+
+    def mousePressEvent(self, event) -> None:
+        event.accept()
+        if self._tablet_active:
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._navigate_to(event.position())
+
+    def mouseMoveEvent(self, event) -> None:
+        event.accept()
+        if self._tablet_active:
+            return
+        if self._dragging:
+            self._navigate_to(event.position())
+
+    def mouseReleaseEvent(self, event) -> None:
+        event.accept()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        # Fundo discreto e semitransparente
+        bg = QColor(self._bg_hex)
+        bg.setAlpha(220)
+        border = QColor(self._border_hex)
+        border.setAlpha(230)
+        painter.setBrush(bg)
+        painter.setPen(QPen(border, 1.0))
+        painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 10.0, 10.0)
+
+        world = self._world_rect()
+        scale, ox, oy = self._mapping(world)
+
+        def to_mini(r: QRectF) -> QRectF:
+            return QRectF(
+                ox + (r.left() - world.left()) * scale,
+                oy + (r.top() - world.top()) * scale,
+                max(2.0, r.width() * scale),
+                max(2.0, r.height() * scale),
+            )
+
+        content = self._canvas.content_bounding_rect()
+        if content is not None and not content.isNull():
+            # Caixa delimitadora geral dos traços existentes
+            c_rect = to_mini(content)
+            c_fill = QColor(self._muted_hex)
+            c_fill.setAlpha(24)
+            c_pen = QPen(QColor(self._muted_hex), 1.0, Qt.PenStyle.DashLine)
+            painter.setBrush(c_fill)
+            painter.setPen(c_pen)
+            painter.drawRoundedRect(c_rect, 2.5, 2.5)
+
+            # Miniatura simplificada dos traços/imagens individuais
+            item_color = QColor(self._text_hex)
+            item_color.setAlpha(115)
+            painter.setBrush(item_color)
+            painter.setPen(Qt.PenStyle.NoPen)
+            for ir in self._canvas.minimap_item_rects():
+                painter.drawRoundedRect(to_mini(ir), 1.0, 1.0)
+        else:
+            # Cruz discreta na origem (0, 0) quando o quadro está vazio
+            cx = ox + (0.0 - world.left()) * scale
+            cy = oy + (0.0 - world.top()) * scale
+            origin_c = QColor(self._muted_hex)
+            origin_c.setAlpha(110)
+            painter.setPen(QPen(origin_c, 1.0))
+            painter.drawLine(QPointF(cx - 5.0, cy), QPointF(cx + 5.0, cy))
+            painter.drawLine(QPointF(cx, cy - 5.0), QPointF(cx, cy + 5.0))
+
+        # Retângulo da área atualmente visível no viewport
+        vis = self._canvas.visible_scene_rect()
+        if not vis.isNull():
+            v_rect = to_mini(vis)
+            v_fill = QColor(self._accent_hex)
+            v_fill.setAlpha(46)
+            v_border = QColor(self._accent_hex)
+            v_border.setAlpha(235)
+            painter.setBrush(v_fill)
+            painter.setPen(QPen(v_border, 1.5))
+            painter.drawRoundedRect(v_rect, 2.5, 2.5)
+
+        painter.end()
+
+
 class DrawingView(QWidget):
     """Área central para arquivos .taedraw."""
 
@@ -621,6 +787,7 @@ class DrawingView(QWidget):
         self._paper_pref_dirty: bool = False
         self._paste_repeat_count: int = 0
         self._last_copied_page_id: str | None = None
+        self._minimap_user_visible: bool = True
 
         self.canvas = DrawingCanvas(self, use_opengl=use_opengl)
         self._undo = QUndoStack(self)
@@ -639,6 +806,8 @@ class DrawingView(QWidget):
         self.canvas.zoomChanged.connect(self._update_zoom_label)
         self.canvas.verticalScrollBar().valueChanged.connect(self._update_selection_bar)
         self.canvas.horizontalScrollBar().valueChanged.connect(self._update_selection_bar)
+        self.canvas.verticalScrollBar().valueChanged.connect(self._refresh_minimap)
+        self.canvas.horizontalScrollBar().valueChanged.connect(self._refresh_minimap)
         self.canvas.currentPageChanged.connect(self._on_current_page_changed)
         self.canvas.interactionStarted.connect(self.hide_pen_popover)
         self.canvas.interactionStarted.connect(self.hide_color_popover)
@@ -652,6 +821,7 @@ class DrawingView(QWidget):
 
         self._build_toolbar()
         self._build_selection_bar()
+        self._build_minimap()
         self._build_pen_popover()
         self._build_color_popover()
         self._build_page_popover()
@@ -937,6 +1107,56 @@ class DrawingView(QWidget):
         self.selection_bar.show()
         self.selection_bar.raise_()
 
+    def _build_minimap(self) -> None:
+        self.minimap = InfiniteMinimap(self.canvas, self)
+        self.minimap.hide()
+
+        self.minimap_toggle_btn = QToolButton(self)
+        self.minimap_toggle_btn.setObjectName("MinimapToggleBtn")
+        self.minimap_toggle_btn.setCheckable(True)
+        self.minimap_toggle_btn.setChecked(self._minimap_user_visible)
+        self.minimap_toggle_btn.setFixedSize(28, 28)
+        self.minimap_toggle_btn.setIconSize(QSize(14, 14))
+        self.minimap_toggle_btn.setToolTip("Ocultar / mostrar minimapa de navegação")
+        self.minimap_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.minimap_toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.minimap_toggle_btn.toggled.connect(self.toggle_minimap)
+        self.minimap_toggle_btn.hide()
+
+    def _reposition_minimap(self) -> None:
+        if not hasattr(self, "minimap") or not hasattr(self, "minimap_toggle_btn"):
+            return
+        margin = 14
+        bx = max(8, self.width() - self.minimap_toggle_btn.width() - margin)
+        by = max(8, self.height() - self.minimap_toggle_btn.height() - margin)
+        self.minimap_toggle_btn.move(bx, by)
+        mx = max(8, self.width() - self.minimap.width() - margin)
+        my = max(8, by - self.minimap.height() - 6)
+        self.minimap.move(mx, my)
+        if self.minimap.isVisible():
+            self.minimap.raise_()
+        if self.minimap_toggle_btn.isVisible():
+            self.minimap_toggle_btn.raise_()
+
+    def _refresh_minimap(self, *_args) -> None:
+        if hasattr(self, "minimap") and self.minimap.isVisible():
+            self.minimap.update()
+
+    def toggle_minimap(self, visible: bool | None = None) -> None:
+        target = (not self._minimap_user_visible) if visible is None else bool(visible)
+        self._minimap_user_visible = target
+        self.minimap_toggle_btn.blockSignals(True)
+        self.minimap_toggle_btn.setChecked(target)
+        self.minimap_toggle_btn.blockSignals(False)
+        self.minimap_toggle_btn.setToolTip(
+            "Ocultar minimapa de navegação" if target else "Mostrar minimapa de navegação"
+        )
+        show_map = self.canvas.is_infinite and self._minimap_user_visible
+        self.minimap.setVisible(show_map)
+        self._reposition_minimap()
+        if show_map:
+            self.minimap.update()
+
     def _build_pen_popover(self) -> None:
         self.pen_popover = PenSettingsPopover(self)
         self.pen_popover.hide()
@@ -981,6 +1201,7 @@ class DrawingView(QWidget):
         if hasattr(self, "page_popover") and self.page_popover.isVisible():
             self._reposition_page_popover()
         self._update_selection_bar()
+        self._reposition_minimap()
 
     def _reposition_pen_popover(self) -> None:
         self.pen_popover.adjustSize()
@@ -1073,8 +1294,12 @@ class DrawingView(QWidget):
             if is_inf
             else "Resetar visualização normal da página  (Ctrl+0)"
         )
+        if hasattr(self, "minimap_toggle_btn"):
+            self.minimap_toggle_btn.setVisible(is_inf)
+            self.minimap.setVisible(is_inf and self._minimap_user_visible)
         self._sync_page_popover_state()
         self._reposition_toolbar()
+        self._refresh_minimap()
 
     def show_page_popover(self) -> None:
         self.hide_pen_popover()
@@ -1220,6 +1445,7 @@ class DrawingView(QWidget):
     def _update_zoom_label(self, _scale: float | None = None) -> None:
         self.reset_zoom_btn.setText(f"{self.canvas.zoom_percent()}%")
         self._reposition_toolbar()
+        self._refresh_minimap()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -1986,6 +2212,7 @@ class DrawingView(QWidget):
     def _after_change(self) -> None:
         if self.is_dirty and self._path is not None:
             self._save_timer.start()
+        self._refresh_minimap()
         self.metaChanged.emit(self.canvas.stroke_count, self.is_dirty)
 
     @property
@@ -2104,6 +2331,8 @@ class DrawingView(QWidget):
         self.pen_popover.apply_theme(p)
         self.color_popover.apply_theme(p)
         self.page_popover.apply_theme(p)
+        self.minimap.apply_theme(p)
+        self.minimap_toggle_btn.setIcon(icons.icon("map", p.muted, size=14))
         if self.color_popover.isVisible():
             if self._color_popover_mode == "paper":
                 cur_paper = self.canvas.background_color or (
