@@ -1300,12 +1300,7 @@ class DrawingCanvas(QGraphicsView):
         return rects
 
     def pan_to_scene_point(self, scene_pos: QPointF) -> None:
-        """Move a câmera diretamente para `scene_pos` (usado pelo minimapa do quadro infinito)."""
-        if self.is_infinite:
-            sr = self._scene.sceneRect()
-            padded = QRectF(scene_pos.x() - 4000.0, scene_pos.y() - 4000.0, 8000.0, 8000.0)
-            if not sr.contains(padded):
-                self._scene.setSceneRect(sr.united(padded))
+        """Move a câmera diretamente para `scene_pos` sem alterar o `sceneRect` (usado pelo minimapa)."""
         self.centerOn(scene_pos)
 
     def _update_scene_rect(self) -> None:

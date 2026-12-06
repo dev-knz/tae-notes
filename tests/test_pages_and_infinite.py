@@ -421,30 +421,62 @@ class PanAndHandToolTests(unittest.TestCase):
         self.assertFalse(self.view.minimap.isVisible())
         self.assertFalse(self.view.minimap_toggle_btn.isVisible())
 
-        # Em quadro infinito: minimapa e botão aparecem no canto inferior direito
+        # Em quadro infinito vazio: map_bounds usa área padrão [-2000, -2000, 4000, 4000]
         p_inf = storage.create_drawing(self.root, "InfinitoMapa", mode=MODE_INFINITE)
         self.view.load_file(p_inf)
-        self.assertTrue(self.view.minimap.isVisible())
-        self.assertTrue(self.view.minimap_toggle_btn.isVisible())
-
-        # Desenha dois traços distantes e renderiza nos dois temas
+        mm = self.view.minimap
         c = self.view.canvas
+        self.assertTrue(mm.isVisible())
+        self.assertTrue(self.view.minimap_toggle_btn.isVisible())
+        self.assertEqual(mm.map_bounds(), mm.DEFAULT_EMPTY_BOUNDS)
+
+        # Arrastar para muito fora da borda do minimapa faz clamp dentro de map_bounds e NUNCA altera sceneRect
+        sr_before = c.scene().sceneRect()
+        bounds_before = mm.map_bounds()
+        far_pt = mm.scene_point_for_widget_pos(QPointF(5000.0, -5000.0))
+        self.assertEqual(far_pt.x(), bounds_before.right())
+        self.assertEqual(far_pt.y(), bounds_before.top())
+
+        mm.tabletEvent(_tablet_ev(QEvent.Type.TabletPress, 2000.0, 2000.0, 0.6))
+        mm.tabletEvent(_tablet_ev(QEvent.Type.TabletMove, 4000.0, 4000.0, 0.6))
+        mm.tabletEvent(_tablet_ev(QEvent.Type.TabletRelease, 4000.0, 4000.0, 0.0))
+        self.assertEqual(c.scene().sceneRect(), sr_before)
+        self.assertEqual(mm.map_bounds(), bounds_before)
+
+        # Desenha dois traços distantes: map_bounds acompanha traços + margem fixa de 1500px
         c.begin_stroke(QPointF(-1200.0, -800.0), 0.6)
         c.extend_stroke(QPointF(-1000.0, -700.0), 0.6)
         c.end_stroke()
         c.begin_stroke(QPointF(1400.0, 900.0), 0.6)
         c.extend_stroke(QPointF(1600.0, 1000.0), 0.6)
         c.end_stroke()
+
+        content = c.content_bounding_rect()
+        assert content is not None
+        expected_bounds = content.adjusted(-1500.0, -1500.0, 1500.0, 1500.0)
+        self.assertEqual(mm.map_bounds(), expected_bounds)
+
         for tname in (theme.LIGHT, theme.DARK):
             self.view.apply_theme(theme.palette(tname))
-            self.assertFalse(self.view.minimap.grab().isNull())
+            self.assertFalse(mm.grab().isNull())
 
-        # Clicar / arrastar com caneta no canto superior esquerdo do minimapa move a câmera para lá
-        mm = self.view.minimap
+        # Durante o pan/arraste pelo minimapa, o QPixmap de conteúdo é reutilizado em cache e sceneRect não muda
+        cached_pm_before = mm._content_pixmap
+        self.assertIsNotNone(cached_pm_before)
+        sr_with_strokes = c.scene().sceneRect()
+
         target_local = QPointF(24.0, 20.0)
         expected_scene = mm.scene_point_for_widget_pos(target_local)
         mm.tabletEvent(_tablet_ev(QEvent.Type.TabletPress, target_local.x(), target_local.y(), 0.6))
+        mm.tabletEvent(_tablet_ev(QEvent.Type.TabletMove, 60.0, 45.0, 0.6))
         mm.tabletEvent(_tablet_ev(QEvent.Type.TabletRelease, target_local.x(), target_local.y(), 0.0))
+        mm.tabletEvent(_tablet_ev(QEvent.Type.TabletPress, target_local.x(), target_local.y(), 0.6))
+        mm.tabletEvent(_tablet_ev(QEvent.Type.TabletRelease, target_local.x(), target_local.y(), 0.0))
+
+        self.assertEqual(c.scene().sceneRect(), sr_with_strokes)
+        self.assertEqual(mm.map_bounds(), expected_bounds)
+        self.assertIs(mm._content_pixmap, cached_pm_before)
+
         vp = c.viewport()
         cam_center = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
         self.assertAlmostEqual(cam_center.x(), expected_scene.x(), delta=30.0)
@@ -452,10 +484,10 @@ class PanAndHandToolTests(unittest.TestCase):
 
         # Botão de ocultar/mostrar minimapa funciona
         self.view.minimap_toggle_btn.click()
-        self.assertFalse(self.view.minimap.isVisible())
+        self.assertFalse(mm.isVisible())
         self.assertTrue(self.view.minimap_toggle_btn.isVisible())
         self.view.minimap_toggle_btn.click()
-        self.assertTrue(self.view.minimap.isVisible())
+        self.assertTrue(mm.isVisible())
 
 
 if __name__ == "__main__":

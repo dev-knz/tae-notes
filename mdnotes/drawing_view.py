@@ -594,6 +594,8 @@ class InfiniteMinimap(QFrame):
     WIDTH = 176
     HEIGHT = 124
     PAD = 8.0
+    MAP_MARGIN = 1500.0
+    DEFAULT_EMPTY_BOUNDS = QRectF(-2000.0, -2000.0, 4000.0, 4000.0)
 
     def __init__(self, canvas: DrawingCanvas, parent=None) -> None:
         super().__init__(parent)
@@ -607,8 +609,11 @@ class InfiniteMinimap(QFrame):
         self._muted_hex = "#8f8e8a"
         self._text_hex = "#2a2925"
         self._accent_hex = "#7c8ea0"
-        self._dragging = False
+        self.is_dragging_minimap = False
         self._tablet_active = False
+        self._cached_bounds = QRectF(self.DEFAULT_EMPTY_BOUNDS)
+        self._content_pixmap: QPixmap | None = None
+        self._content_dirty = True
 
     def apply_theme(self, p: Palette) -> None:
         self._bg_hex = p.input_bg
@@ -616,78 +621,42 @@ class InfiniteMinimap(QFrame):
         self._muted_hex = p.muted
         self._text_hex = p.text_strong
         self._accent_hex = p.accent
+        self.invalidate_content()
+
+    def invalidate_content(self) -> None:
+        """Marca o cache de miniatura dos traços como sujo (chamar apenas ao alterar traços/imagens/tema)."""
+        self._content_dirty = True
         self.update()
 
-    def _world_rect(self) -> QRectF:
-        vis = self._canvas.visible_scene_rect()
+    def map_bounds(self) -> QRectF:
+        """Área mapeada exclusivamente a partir dos traços existentes (+1500px), sem depender do viewport."""
         content = self._canvas.content_bounding_rect()
         if content is not None and not content.isNull():
-            world = content.united(vis)
-        else:
-            world = QRectF(vis) if not vis.isNull() else QRectF(-600.0, -400.0, 1200.0, 800.0)
-        # Garante uma janela mínima legível ao redor do conteúdo/viewport
-        min_w, min_h = 2400.0, 1700.0
-        cx, cy = world.center().x(), world.center().y()
-        w = max(world.width() * 1.36, min_w)
-        h = max(world.height() * 1.36, min_h)
-        return QRectF(cx - w / 2.0, cy - h / 2.0, w, h)
+            m = self.MAP_MARGIN
+            return content.adjusted(-m, -m, m, m)
+        return QRectF(self.DEFAULT_EMPTY_BOUNDS)
 
-    def _mapping(self, world: QRectF) -> tuple[float, float, float]:
+    def _mapping(self, bounds: QRectF) -> tuple[float, float, float]:
         inner_w = max(1.0, self.width() - 2.0 * self.PAD)
         inner_h = max(1.0, self.height() - 2.0 * self.PAD)
-        scale = min(inner_w / max(world.width(), 1.0), inner_h / max(world.height(), 1.0))
-        ox = self.PAD + (inner_w - world.width() * scale) / 2.0
-        oy = self.PAD + (inner_h - world.height() * scale) / 2.0
+        scale = min(inner_w / max(bounds.width(), 1.0), inner_h / max(bounds.height(), 1.0))
+        ox = self.PAD + (inner_w - bounds.width() * scale) / 2.0
+        oy = self.PAD + (inner_h - bounds.height() * scale) / 2.0
         return scale, ox, oy
 
-    def scene_point_for_widget_pos(self, pos: QPointF) -> QPointF:
-        world = self._world_rect()
-        scale, ox, oy = self._mapping(world)
-        sx = world.left() + (pos.x() - ox) / max(scale, 1e-6)
-        sy = world.top() + (pos.y() - oy) / max(scale, 1e-6)
-        return QPointF(sx, sy)
-
-    def _navigate_to(self, pos: QPointF) -> None:
-        target = self.scene_point_for_widget_pos(pos)
-        self._canvas.pan_to_scene_point(target)
-        self.update()
-
-    def tabletEvent(self, event: QTabletEvent) -> None:
-        event.accept()
-        etype = event.type()
-        if etype == QTabletEvent.Type.TabletPress:
-            self._tablet_active = True
-            self._dragging = True
-            self._navigate_to(event.position())
-        elif etype == QTabletEvent.Type.TabletMove:
-            if self._tablet_active and self._dragging:
-                self._navigate_to(event.position())
-        elif etype == QTabletEvent.Type.TabletRelease:
-            self._tablet_active = False
-            self._dragging = False
-
-    def mousePressEvent(self, event) -> None:
-        event.accept()
-        if self._tablet_active:
+    def _ensure_content_cache(self) -> None:
+        if not self._content_dirty and self._content_pixmap is not None:
             return
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._dragging = True
-            self._navigate_to(event.position())
+        bounds = self.map_bounds()
+        self._cached_bounds = bounds
+        scale, ox, oy = self._mapping(bounds)
 
-    def mouseMoveEvent(self, event) -> None:
-        event.accept()
-        if self._tablet_active:
-            return
-        if self._dragging:
-            self._navigate_to(event.position())
+        dpr = 2.0
+        pm = QPixmap(int(self.width() * dpr), int(self.height() * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
 
-    def mouseReleaseEvent(self, event) -> None:
-        event.accept()
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._dragging = False
-
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
+        painter = QPainter(pm)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         # Fundo discreto e semitransparente
@@ -699,13 +668,10 @@ class InfiniteMinimap(QFrame):
         painter.setPen(QPen(border, 1.0))
         painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 10.0, 10.0)
 
-        world = self._world_rect()
-        scale, ox, oy = self._mapping(world)
-
         def to_mini(r: QRectF) -> QRectF:
             return QRectF(
-                ox + (r.left() - world.left()) * scale,
-                oy + (r.top() - world.top()) * scale,
+                ox + (r.left() - bounds.left()) * scale,
+                oy + (r.top() - bounds.top()) * scale,
                 max(2.0, r.width() * scale),
                 max(2.0, r.height() * scale),
             )
@@ -730,18 +696,94 @@ class InfiniteMinimap(QFrame):
                 painter.drawRoundedRect(to_mini(ir), 1.0, 1.0)
         else:
             # Cruz discreta na origem (0, 0) quando o quadro está vazio
-            cx = ox + (0.0 - world.left()) * scale
-            cy = oy + (0.0 - world.top()) * scale
+            cx = ox + (0.0 - bounds.left()) * scale
+            cy = oy + (0.0 - bounds.top()) * scale
             origin_c = QColor(self._muted_hex)
             origin_c.setAlpha(110)
             painter.setPen(QPen(origin_c, 1.0))
             painter.drawLine(QPointF(cx - 5.0, cy), QPointF(cx + 5.0, cy))
             painter.drawLine(QPointF(cx, cy - 5.0), QPointF(cx, cy + 5.0))
 
-        # Retângulo da área atualmente visível no viewport
+        painter.end()
+        self._content_pixmap = pm
+        self._content_dirty = False
+
+    def scene_point_for_widget_pos(self, pos: QPointF) -> QPointF:
+        self._ensure_content_cache()
+        bounds = self._cached_bounds
+        scale, ox, oy = self._mapping(bounds)
+        raw_x = bounds.left() + (pos.x() - ox) / max(scale, 1e-6)
+        raw_y = bounds.top() + (pos.y() - oy) / max(scale, 1e-6)
+        # Limita (clamp) dentro de map_bounds para impedir arraste para o infinito vazio
+        clamped_x = min(max(raw_x, bounds.left()), bounds.right())
+        clamped_y = min(max(raw_y, bounds.top()), bounds.bottom())
+        return QPointF(clamped_x, clamped_y)
+
+    def _navigate_to(self, pos: QPointF) -> None:
+        target = self.scene_point_for_widget_pos(pos)
+        prev_dragging = self.is_dragging_minimap
+        self.is_dragging_minimap = True
+        try:
+            self._canvas.pan_to_scene_point(target)
+        finally:
+            self.is_dragging_minimap = prev_dragging
+        self.update()
+
+    def tabletEvent(self, event: QTabletEvent) -> None:
+        event.accept()
+        etype = event.type()
+        if etype == QTabletEvent.Type.TabletPress:
+            self._tablet_active = True
+            self.is_dragging_minimap = True
+            self._navigate_to(event.position())
+        elif etype == QTabletEvent.Type.TabletMove:
+            if self._tablet_active and self.is_dragging_minimap:
+                self._navigate_to(event.position())
+        elif etype == QTabletEvent.Type.TabletRelease:
+            self._tablet_active = False
+            self.is_dragging_minimap = False
+
+    def mousePressEvent(self, event) -> None:
+        event.accept()
+        if self._tablet_active:
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.is_dragging_minimap = True
+            self._navigate_to(event.position())
+
+    def mouseMoveEvent(self, event) -> None:
+        event.accept()
+        if self._tablet_active:
+            return
+        if self.is_dragging_minimap:
+            self._navigate_to(event.position())
+
+    def mouseReleaseEvent(self, event) -> None:
+        event.accept()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.is_dragging_minimap = False
+
+    def paintEvent(self, _event) -> None:
+        self._ensure_content_cache()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        if self._content_pixmap is not None:
+            painter.drawPixmap(0, 0, self._content_pixmap)
+
+        # Durante o pan da câmera, repinta apenas o retângulo indicador do viewport sobre o cache
+        bounds = self._cached_bounds
+        scale, ox, oy = self._mapping(bounds)
         vis = self._canvas.visible_scene_rect()
         if not vis.isNull():
-            v_rect = to_mini(vis)
+            inner = QRectF(self.PAD, self.PAD, self.width() - 2.0 * self.PAD, self.height() - 2.0 * self.PAD)
+            v_rect = QRectF(
+                ox + (vis.left() - bounds.left()) * scale,
+                oy + (vis.top() - bounds.top()) * scale,
+                max(4.0, vis.width() * scale),
+                max(4.0, vis.height() * scale),
+            )
+            painter.setClipRect(inner)
             v_fill = QColor(self._accent_hex)
             v_fill.setAlpha(46)
             v_border = QColor(self._accent_hex)
@@ -1139,8 +1181,12 @@ class DrawingView(QWidget):
             self.minimap_toggle_btn.raise_()
 
     def _refresh_minimap(self, *_args) -> None:
-        if hasattr(self, "minimap") and self.minimap.isVisible():
+        if hasattr(self, "minimap") and self.minimap.isVisible() and not self.minimap.is_dragging_minimap:
             self.minimap.update()
+
+    def _invalidate_minimap_content(self) -> None:
+        if hasattr(self, "minimap"):
+            self.minimap.invalidate_content()
 
     def toggle_minimap(self, visible: bool | None = None) -> None:
         target = (not self._minimap_user_visible) if visible is None else bool(visible)
@@ -1297,9 +1343,9 @@ class DrawingView(QWidget):
         if hasattr(self, "minimap_toggle_btn"):
             self.minimap_toggle_btn.setVisible(is_inf)
             self.minimap.setVisible(is_inf and self._minimap_user_visible)
+            self._invalidate_minimap_content()
         self._sync_page_popover_state()
         self._reposition_toolbar()
-        self._refresh_minimap()
 
     def show_page_popover(self) -> None:
         self.hide_pen_popover()
@@ -2212,7 +2258,7 @@ class DrawingView(QWidget):
     def _after_change(self) -> None:
         if self.is_dirty and self._path is not None:
             self._save_timer.start()
-        self._refresh_minimap()
+        self._invalidate_minimap_content()
         self.metaChanged.emit(self.canvas.stroke_count, self.is_dirty)
 
     @property
