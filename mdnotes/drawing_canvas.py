@@ -54,6 +54,7 @@ from .drawing_model import (
     OneEuroStrokeFilter,
     PenSettings,
     Stroke,
+    StrokeWidthModulator,
     adaptive_pattern_color,
     apply_pressure_curve,
     is_dark_color,
@@ -1242,6 +1243,7 @@ class DrawingCanvas(QGraphicsView):
         self._current: StrokeItem | None = None
         self._active_page: PageItem | None = None
         self._one_euro: OneEuroStrokeFilter | None = None
+        self._width_modulator: StrokeWidthModulator | None = None
         self._raw_points: list[tuple[float, float, float]] = []
         self._stroke_started_ts = 0.0
         self._erasing = False
@@ -1946,6 +1948,7 @@ class DrawingCanvas(QGraphicsView):
         self._current = None
         self._active_page = None
         self._one_euro = None
+        self._width_modulator = None
         self._raw_points = []
         self._hold_anchor_vp = None
         self._last_local_pos = None
@@ -2155,6 +2158,7 @@ class DrawingCanvas(QGraphicsView):
         self._current = None
         self._active_page = None
         self._one_euro = None
+        self._width_modulator = None
         self._raw_points = []
         self._hold_anchor_vp = None
 
@@ -2198,7 +2202,12 @@ class DrawingCanvas(QGraphicsView):
         stroke = Stroke(new_stroke_id(), self._color, self._width, self._highlighter, [])
         item = StrokeItem(stroke, pi.is_dark_surface(), parent=pi, page_id=pi.page_id)
         raw_x, raw_y = local_pos.x(), local_pos.y()
-        eff_p = self._effective_pressure(pressure)
+        self._width_modulator = StrokeWidthModulator(
+            sensitivity=self._pen_settings.sensibilidade_pressao,
+            curva_gamma=self._pen_settings.curva_gamma,
+            highlighter=self._highlighter,
+        )
+        eff_p = self._width_modulator.update(raw_x, raw_y, pressure, now)
         self._raw_points = [(raw_x, raw_y, eff_p)]
         self._one_euro = OneEuroStrokeFilter.from_smoothing(self._pen_settings.suavizacao)
         fx, fy, fp = self._one_euro.filter(raw_x, raw_y, eff_p, now)
@@ -2230,8 +2239,12 @@ class DrawingCanvas(QGraphicsView):
             self._maybe_grow_single_blank_page(pi, item.boundingRect().bottom())
             return
 
+        now = time.monotonic() if timestamp is None else float(timestamp)
         raw_x, raw_y = local_pos.x(), local_pos.y()
-        eff_p = self._effective_pressure(pressure)
+        if self._width_modulator is not None:
+            eff_p = self._width_modulator.update(raw_x, raw_y, pressure, now)
+        else:
+            eff_p = self._effective_pressure(pressure)
         self._last_local_pos = QPointF(raw_x, raw_y)
 
         # Guarda os pontos brutos (antes da suavização) para reconhecimento geométrico fiel
@@ -2248,7 +2261,6 @@ class DrawingCanvas(QGraphicsView):
                 self._hold_anchor_vp = QPointF(ref_pos)
                 self._hold_timer.start()
 
-        now = time.monotonic() if timestamp is None else float(timestamp)
         if self._one_euro is not None:
             x, y, fp = self._one_euro.filter(raw_x, raw_y, eff_p, now)
         else:
@@ -2274,6 +2286,7 @@ class DrawingCanvas(QGraphicsView):
         item, self._current = self._current, None
         pi, self._active_page = self._active_page, None
         self._one_euro = None
+        self._width_modulator = None
         self._raw_points = []
         if item is None:
             return None
@@ -3230,6 +3243,7 @@ class DrawingCanvas(QGraphicsView):
                                 self._current = None
                                 self._active_page = None
                                 self._one_euro = None
+                                self._width_modulator = None
                                 self._raw_points = []
                             else:
                                 self.end_stroke()

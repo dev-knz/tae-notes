@@ -644,6 +644,136 @@ def segment_width_for_pressure(base_width: float, effective_pressure: float, hig
     return base_width * (MIN_PRESSURE_WIDTH_RATIO + (1.0 - MIN_PRESSURE_WIDTH_RATIO) * p)
 
 
+VELOCITY_THIN_LOW_SPEED = 140.0            # px/s abaixo do qual não há afinamento por velocidade
+VELOCITY_THIN_HIGH_SPEED = 1800.0          # px/s em que o afinamento atinge o limite suave
+VELOCITY_MAX_ATTENUATION = 0.22            # afinamento sutil (~22%) combinado com pressão real
+VELOCITY_FALLBACK_MAX_ATTENUATION = 0.44   # variação orgânica quando o driver reporta 1.0 ou 0.0 fixo
+VELOCITY_FALLBACK_BASE_PRESSURE = 0.88     # base confortável em fallback (evita fio invisível com 0.0)
+
+
+def velocity_attenuation(
+    speed: float,
+    sensitivity: float,
+    max_attenuation: float = VELOCITY_MAX_ATTENUATION,
+) -> float:
+    """Retorna o fator multiplicativo em [1 - max_attenuation, 1.0] para afinamento suave em curvas/pontas rápidas."""
+    s = max(0.0, min(100.0, float(sensitivity))) / 100.0
+    if s <= 0.0 or max_attenuation <= 0.0:
+        return 1.0
+    v = max(0.0, float(speed))
+    if v <= VELOCITY_THIN_LOW_SPEED:
+        return 1.0
+    span = max(VELOCITY_THIN_HIGH_SPEED - VELOCITY_THIN_LOW_SPEED, 1.0)
+    t = min(1.0, (v - VELOCITY_THIN_LOW_SPEED) / span)
+    eased = t * t * (3.0 - 2.0 * t)
+    return 1.0 - max_attenuation * s * eased
+
+
+class StrokeWidthModulator:
+    """Modula espessura combinando curva de pressão da caneta com afinamento sutil por velocidade.
+
+    Quando o driver no Windows (ou mouse) reporta pressão constante `1.0` ou `0.0`, aplica fallback
+    suave baseado na velocidade do traço (estilo caneta-tinteiro/esferográfica) sem degraus abruptos.
+    """
+
+    __slots__ = (
+        "sensitivity",
+        "curva_gamma",
+        "highlighter",
+        "_has_real_pressure",
+        "_last_x",
+        "_last_y",
+        "_last_t",
+        "_smooth_speed",
+        "_smooth_pressure",
+        "_sample_count",
+    )
+
+    def __init__(
+        self,
+        *,
+        sensitivity: float = DEFAULT_PRESSURE_SENSITIVITY,
+        curva_gamma: float = DEFAULT_PRESSURE_CURVE,
+        highlighter: bool = False,
+    ) -> None:
+        self.sensitivity = max(0.0, min(100.0, float(sensitivity)))
+        self.curva_gamma = max(-50.0, min(50.0, float(curva_gamma)))
+        self.highlighter = bool(highlighter)
+        self._has_real_pressure = False
+        self._last_x: float | None = None
+        self._last_y: float | None = None
+        self._last_t: float | None = None
+        self._smooth_speed = 0.0
+        self._smooth_pressure: float | None = None
+        self._sample_count = 0
+
+    def reset(self) -> None:
+        self._has_real_pressure = False
+        self._last_x = None
+        self._last_y = None
+        self._last_t = None
+        self._smooth_speed = 0.0
+        self._smooth_pressure = None
+        self._sample_count = 0
+
+    @property
+    def has_real_pressure(self) -> bool:
+        return self._has_real_pressure
+
+    @property
+    def smooth_speed(self) -> float:
+        return self._smooth_speed
+
+    def update(self, x: float, y: float, raw_pressure: float, timestamp: float) -> float:
+        """Retorna a pressão efetiva em [0, 1] combinando pressão física e atenuação por velocidade."""
+        if self.highlighter or self.sensitivity <= 0.0:
+            return 1.0
+
+        fx = float(x)
+        fy = float(y)
+        ts = float(timestamp)
+        raw_p = max(0.0, min(1.0, float(raw_pressure)))
+
+        dt = 0.01
+        if self._last_x is None or self._last_y is None or self._last_t is None:
+            self._smooth_speed = 0.0
+        else:
+            dt = max(_ONE_EURO_MIN_DT, min(_ONE_EURO_MAX_DT, ts - self._last_t))
+            inst_speed = math.hypot(fx - self._last_x, fy - self._last_y) / dt
+            a_v = 1.0 - math.exp(-dt / 0.025)
+            self._smooth_speed = a_v * inst_speed + (1.0 - a_v) * self._smooth_speed
+
+        self._last_x = fx
+        self._last_y = fy
+        self._last_t = ts
+        self._sample_count += 1
+
+        if 0.001 < raw_p < 0.999:
+            self._has_real_pressure = True
+
+        if self._has_real_pressure:
+            p_curve = apply_pressure_curve(raw_p, self.sensitivity, self.curva_gamma)
+            vel_factor = velocity_attenuation(self._smooth_speed, self.sensitivity, VELOCITY_MAX_ATTENUATION)
+            target = p_curve * vel_factor
+        else:
+            base_p = apply_pressure_curve(VELOCITY_FALLBACK_BASE_PRESSURE, self.sensitivity, self.curva_gamma)
+            entry_factor = (1.0 - 0.14 * (self.sensitivity / 100.0)) if self._sample_count == 1 else 1.0
+            vel_factor = velocity_attenuation(
+                self._smooth_speed,
+                self.sensitivity,
+                VELOCITY_FALLBACK_MAX_ATTENUATION,
+            )
+            target = base_p * entry_factor * vel_factor
+
+        if self._smooth_pressure is None:
+            self._smooth_pressure = target
+        else:
+            a_p = 1.0 - math.exp(-dt / 0.012)
+            self._smooth_pressure = a_p * target + (1.0 - a_p) * self._smooth_pressure
+
+        return max(0.0, min(1.0, self._smooth_pressure))
+
+
 def ema_alpha(smoothing: float) -> float:
     """Retorna o fator alpha do filtro EMA em [0.20, 1.0] conforme estabilização [0, 100]."""
     s = max(0.0, min(100.0, float(smoothing))) / 100.0

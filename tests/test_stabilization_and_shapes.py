@@ -17,9 +17,11 @@ from mdnotes.drawing_model import (
     DEFAULT_SMOOTHING,
     OneEuroStrokeFilter,
     PenSettings,
+    StrokeWidthModulator,
     catmull_rom_smooth_points,
     ema_step,
     smooth_stroke_points,
+    velocity_attenuation,
 )
 from mdnotes.pen_popover import SMOOTHING_PRESETS, PenSettingsPopover
 from mdnotes.shape_recognition import (
@@ -204,6 +206,53 @@ class OneEuroAndCatmullRomTests(unittest.TestCase):
             canvas.close()
             canvas.deleteLater()
             self._app.processEvents()
+
+    def test_pressure_velocity_modulation_and_constant_pressure_fallback(self) -> None:
+        # 1. Atenuação por velocidade: lenta = 1.0; rápida afina sutilmente; monoline (sens=0) = 1.0
+        self.assertAlmostEqual(velocity_attenuation(50.0, sensitivity=75), 1.0, places=6)
+        self.assertLess(velocity_attenuation(1600.0, sensitivity=75), 0.90)
+        self.assertGreater(velocity_attenuation(1600.0, sensitivity=75), 0.75)
+        self.assertAlmostEqual(velocity_attenuation(2500.0, sensitivity=0), 1.0, places=6)
+
+        # 2. Pressão real combinada com velocidade: traço rápido afina levemente em relação ao lento
+        slow_mod = StrokeWidthModulator(sensitivity=80, curva_gamma=0)
+        fast_mod = StrokeWidthModulator(sensitivity=80, curva_gamma=0)
+        for i in range(25):
+            slow_p = slow_mod.update(100.0 + i * 0.8, 100.0, 0.6, timestamp=i * 0.01)   # 80 px/s
+            fast_p = fast_mod.update(100.0 + i * 16.0, 100.0, 0.6, timestamp=i * 0.01)  # 1600 px/s
+        self.assertTrue(slow_mod.has_real_pressure)
+        self.assertTrue(fast_mod.has_real_pressure)
+        self.assertLess(fast_p, slow_p)
+        self.assertGreater(fast_p, slow_p * 0.72)
+
+        # 3. Fallback suave quando driver no Windows reporta pressão constante 0.0 ou 1.0
+        for const_p in (0.0, 1.0):
+            slow_fb = StrokeWidthModulator(sensitivity=75, curva_gamma=0)
+            fast_fb = StrokeWidthModulator(sensitivity=75, curva_gamma=0)
+            for i in range(25):
+                p_slow = slow_fb.update(50.0 + i * 0.6, 80.0, const_p, timestamp=i * 0.01)
+                p_fast = fast_fb.update(50.0 + i * 18.0, 80.0, const_p, timestamp=i * 0.01)
+            self.assertFalse(slow_fb.has_real_pressure)
+            self.assertFalse(fast_fb.has_real_pressure)
+            # Mesmo com 0.0 constante, o traço não colapsa para fio invisível e afina suavemente na velocidade
+            self.assertGreater(p_slow, 0.75)
+            self.assertLess(p_fast, p_slow * 0.85)
+            self.assertGreater(p_fast, 0.45)
+
+        # 4. Transição suave se o toque inicial vier com 0.0 e o movimento seguinte reportar pressão real
+        trans = StrokeWidthModulator(sensitivity=80, curva_gamma=0)
+        p0 = trans.update(10.0, 10.0, 0.0, timestamp=0.0)
+        p1 = trans.update(14.0, 10.0, 0.5, timestamp=0.005)
+        self.assertTrue(trans.has_real_pressure)
+        self.assertGreater(p0, 0.5)
+        self.assertLess(abs(p1 - p0), 0.35)
+
+        # 5. Monoline e marca-texto mantêm pressão efetiva estritamente 1.0
+        mono = StrokeWidthModulator(sensitivity=0, curva_gamma=0)
+        hl = StrokeWidthModulator(sensitivity=100, curva_gamma=0, highlighter=True)
+        for i in range(10):
+            self.assertEqual(mono.update(i * 20.0, 0.0, 0.0, timestamp=i * 0.01), 1.0)
+            self.assertEqual(hl.update(i * 20.0, 0.0, 0.2, timestamp=i * 0.01), 1.0)
 
 
 class ShapeRecognitionPrecisionTests(unittest.TestCase):
