@@ -1,0 +1,75 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+      QTWEBENGINE_DISABLE_SANDBOX: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Qt system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 \
+            libgl1 \
+            libxkbcommon0 \
+            libdbus-1-3 \
+            libfontconfig1 \
+            libglib2.0-0 \
+            libnss3 \
+            libnspr4 \
+            libxcomposite1 \
+            libxdamage1 \
+            libxfixes3 \
+            libxrandr2 \
+            libxtst6 \
+            libxcb-cursor0
+
+      - name: Install Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install .
+
+      - name: Run isolated regression suites
+        run: |
+          set +e
+          python3 -m unittest tests/test_lasso_and_space.py -v
+          ec=$?
+          if [ "$ec" -ne 0 ]; then
+            echo "tests/test_lasso_and_space.py exited with code $ec"
+            exit "$ec"
+          fi
+
+          python3 -m unittest tests/test_drawing.py -v
+          ec=$?
+          if [ "$ec" -ne 0 ]; then
+            echo "tests/test_drawing.py exited with code $ec"
+            exit "$ec"
+          fi
+
+      - name: Run full test suite
+        run: |
+          set +e
+          python3 -m unittest discover -s tests -v
+          ec=$?
+          if [ "$ec" -ne 0 ]; then
+            echo "Full test suite exited with code $ec (expected 0)"
+            exit "$ec"
+          fi
