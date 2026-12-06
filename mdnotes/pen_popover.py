@@ -22,9 +22,9 @@ from .drawing_model import (
     DEFAULT_COLOR,
     PEN_WIDTH_MAX,
     PEN_WIDTH_MIN,
+    OneEuroStrokeFilter,
     PenSettings,
     apply_pressure_curve,
-    ema_step,
     resolve_color,
     segment_width_for_pressure,
     smooth_stroke_points,
@@ -33,6 +33,11 @@ from .theme import DARK, LIGHT, Palette, palette as get_palette
 
 _WIDTH_SCALE = 10  # slider inteiro [6..120] <-> [0.6..12.0] px
 _PREVIEW_SAMPLES = 44
+SMOOTHING_PRESETS: tuple[tuple[str, int], ...] = (
+    ("Baixa", 20),
+    ("Média", 45),
+    ("Alta", 75),
+)
 
 
 class StrokePreviewWidget(QWidget):
@@ -62,7 +67,7 @@ class StrokePreviewWidget(QWidget):
         self.update()
 
     def preview_points(self, rect: QRectF | None = None) -> list[tuple[float, float, float]]:
-        """Gera a curva senoidal de preview passando pelo mesmo pipeline (pressão + EMA + Chaikin) do canvas."""
+        """Gera a curva senoidal de preview passando pelo mesmo pipeline (pressão + 1€ Filter + Catmull-Rom) do canvas."""
         box = rect if rect is not None else QRectF(self.rect())
         pad_x = 18.0
         pad_y = 14.0
@@ -73,7 +78,7 @@ class StrokePreviewWidget(QWidget):
 
         s = self._settings
         raw_pts: list[tuple[float, float, float]] = []
-        ema_pos: tuple[float, float] | None = None
+        one_euro = OneEuroStrokeFilter.from_smoothing(s.suavizacao)
 
         for i in range(_PREVIEW_SAMPLES):
             t = i / (_PREVIEW_SAMPLES - 1)
@@ -87,12 +92,8 @@ class StrokePreviewWidget(QWidget):
             raw_p = 0.14 + 0.84 * (envelope ** 0.7) * (0.58 + 0.42 * abs(math.sin(2.0 * math.pi * t)))
             eff_p = apply_pressure_curve(raw_p, s.sensibilidade_pressao, s.curva_gamma)
 
-            if ema_pos is None:
-                fx, fy = base_x, base_y
-            else:
-                fx, fy = ema_step(ema_pos[0], ema_pos[1], base_x, base_y, s.suavizacao)
-            ema_pos = (fx, fy)
-            raw_pts.append((fx, fy, eff_p))
+            fx, fy, fp = one_euro.filter(base_x, base_y, eff_p, timestamp=i * 0.01)
+            raw_pts.append((fx, fy, fp))
 
         if s.suavizacao > 0:
             return smooth_stroke_points(raw_pts, s.suavizacao, min_distance=0.4)
@@ -251,6 +252,22 @@ class PenSettingsPopover(QFrame):
             0,
             100,
         )
+        preset_row = QHBoxLayout()
+        preset_row.setContentsMargins(0, 0, 0, 2)
+        preset_row.setSpacing(4)
+        self.smoothing_preset_btns: dict[str, QToolButton] = {}
+        for label, value in SMOOTHING_PRESETS:
+            btn = QToolButton(self)
+            btn.setObjectName("PenPresetBtn")
+            btn.setText(label)
+            btn.setCheckable(True)
+            btn.setToolTip(f"Estabilização {label.lower()} ({value}%)")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.clicked.connect(lambda _=False, v=value: self.smoothing_slider.setValue(v))
+            self.smoothing_preset_btns[label] = btn
+            preset_row.addWidget(btn, 1)
+        layout.addLayout(preset_row)
 
         # Divisor + toggles de gestos inteligentes da caneta
         divider = QFrame(self)
@@ -415,6 +432,10 @@ class PenSettingsPopover(QFrame):
         else:
             self.curve_value_label.setText(str(s.curva_gamma))
         self.smoothing_value_label.setText(f"{s.suavizacao}%")
+        for label, value in SMOOTHING_PRESETS:
+            btn = self.smoothing_preset_btns.get(label)
+            if btn is not None:
+                btn.setChecked(s.suavizacao == value)
 
     def _on_controls_changed(self, _value: int | bool = 0) -> None:
         if self._syncing:

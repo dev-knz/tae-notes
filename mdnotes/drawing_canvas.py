@@ -49,10 +49,10 @@ from .drawing_model import (
     Drawing,
     DrawingImage,
     DrawingPage,
+    OneEuroStrokeFilter,
     PenSettings,
     Stroke,
     apply_pressure_curve,
-    ema_step,
     new_page_id,
     new_stroke_id,
     resolve_color,
@@ -1102,7 +1102,8 @@ class DrawingCanvas(QGraphicsView):
         self._temp_eraser = False
         self._current: StrokeItem | None = None
         self._active_page: PageItem | None = None
-        self._ema_pos: tuple[float, float] | None = None
+        self._one_euro: OneEuroStrokeFilter | None = None
+        self._raw_points: list[tuple[float, float, float]] = []
         self._stroke_started_ts = 0.0
         self._erasing = False
         self._erased: list[Stroke] = []
@@ -1702,7 +1703,8 @@ class DrawingCanvas(QGraphicsView):
         self._space_max_bottom = 0.0
         self._current = None
         self._active_page = None
-        self._ema_pos = None
+        self._one_euro = None
+        self._raw_points = []
         self._hold_anchor_vp = None
         self._last_local_pos = None
         self._snapped_shape = None
@@ -1894,7 +1896,8 @@ class DrawingCanvas(QGraphicsView):
         self._scene.removeItem(item)
         self._current = None
         self._active_page = None
-        self._ema_pos = None
+        self._one_euro = None
+        self._raw_points = []
         self._hold_anchor_vp = None
 
         removed: list[Stroke] = []
@@ -1922,21 +1925,26 @@ class DrawingCanvas(QGraphicsView):
         scene_pos: QPointF,
         pressure: float,
         viewport_pos: QPointF | None = None,
+        timestamp: float | None = None,
     ) -> None:
         self._hold_timer.stop()
         self._snapped_shape = None
         self._snap_grab_pos = None
-        self._stroke_started_ts = time.monotonic()
+        now = time.monotonic() if timestamp is None else float(timestamp)
+        self._stroke_started_ts = now
         pi = self.page_for_scene_pos(scene_pos)
         self._active_page = pi
         local_pos = self._scene_to_active_local(scene_pos, pi)
         stroke = Stroke(new_stroke_id(), self._color, self._width, self._highlighter, [])
         item = StrokeItem(stroke, pi.is_dark_surface(), parent=pi, page_id=pi.page_id)
-        x, y = local_pos.x(), local_pos.y()
-        self._ema_pos = (x, y)
-        self._last_local_pos = QPointF(x, y)
-        self._hold_anchor_vp = QPointF(viewport_pos) if viewport_pos is not None else QPointF(x, y)
-        item.add_point(x, y, self._effective_pressure(pressure))
+        raw_x, raw_y = local_pos.x(), local_pos.y()
+        eff_p = self._effective_pressure(pressure)
+        self._raw_points = [(raw_x, raw_y, eff_p)]
+        self._one_euro = OneEuroStrokeFilter.from_smoothing(self._pen_settings.suavizacao)
+        fx, fy, fp = self._one_euro.filter(raw_x, raw_y, eff_p, now)
+        self._last_local_pos = QPointF(raw_x, raw_y)
+        self._hold_anchor_vp = QPointF(viewport_pos) if viewport_pos is not None else QPointF(raw_x, raw_y)
+        item.add_point(fx, fy, fp)
         self._current = item
         if self._pen_settings.ajuste_formas:
             self._hold_timer.start()
@@ -1946,6 +1954,7 @@ class DrawingCanvas(QGraphicsView):
         scene_pos: QPointF,
         pressure: float,
         viewport_pos: QPointF | None = None,
+        timestamp: float | None = None,
     ) -> None:
         item = self._current
         pi = self._active_page
@@ -1962,7 +1971,12 @@ class DrawingCanvas(QGraphicsView):
             return
 
         raw_x, raw_y = local_pos.x(), local_pos.y()
+        eff_p = self._effective_pressure(pressure)
         self._last_local_pos = QPointF(raw_x, raw_y)
+
+        # Guarda os pontos brutos (antes da suavização) para reconhecimento geométrico fiel
+        if not self._raw_points or (raw_x - self._raw_points[-1][0]) ** 2 + (raw_y - self._raw_points[-1][1]) ** 2 >= 0.0625:
+            self._raw_points.append((raw_x, raw_y, eff_p))
 
         # Reinicia o QTimer de 450ms se a ponta se mover além do limiar de tremor (~3px)
         if self._pen_settings.ajuste_formas:
@@ -1974,23 +1988,17 @@ class DrawingCanvas(QGraphicsView):
                 self._hold_anchor_vp = QPointF(ref_pos)
                 self._hold_timer.start()
 
-        if self._ema_pos is not None:
-            x, y = ema_step(
-                self._ema_pos[0],
-                self._ema_pos[1],
-                raw_x,
-                raw_y,
-                self._pen_settings.suavizacao,
-            )
+        now = time.monotonic() if timestamp is None else float(timestamp)
+        if self._one_euro is not None:
+            x, y, fp = self._one_euro.filter(raw_x, raw_y, eff_p, now)
         else:
-            x, y = raw_x, raw_y
-        self._ema_pos = (x, y)
+            x, y, fp = raw_x, raw_y, eff_p
 
         lx, ly, _ = item.stroke.points[-1]
         min_dist = min(MIN_POINT_DISTANCE, MIN_POINT_DISTANCE / max(self.scale_factor, 1.0))
         if (x - lx) ** 2 + (y - ly) ** 2 < min_dist * min_dist:
             return
-        item.add_point(x, y, self._effective_pressure(pressure))
+        item.add_point(x, y, fp)
         self._maybe_grow_single_blank_page(pi, y)
 
     def end_stroke(self) -> Stroke | None:
@@ -2005,7 +2013,8 @@ class DrawingCanvas(QGraphicsView):
 
         item, self._current = self._current, None
         pi, self._active_page = self._active_page, None
-        self._ema_pos = None
+        self._one_euro = None
+        self._raw_points = []
         if item is None:
             return None
         if not was_snapped and self._try_scribble_erase(item):
@@ -2930,7 +2939,8 @@ class DrawingCanvas(QGraphicsView):
                             self._scene.removeItem(self._current)
                             self._current = None
                             self._active_page = None
-                            self._ema_pos = None
+                            self._one_euro = None
+                            self._raw_points = []
                         else:
                             self.end_stroke()
                     self._temp_eraser = True

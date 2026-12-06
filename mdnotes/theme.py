@@ -845,6 +845,25 @@ QToolButton#PenPopoverResetBtn:hover {{
 QToolButton#PenPopoverResetBtn:pressed {{
     background: {p.selected};
 }}
+QToolButton#PenPresetBtn {{
+    background: transparent;
+    color: {p.muted};
+    border: 1px solid {p.border};
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 10.5px;
+    font-weight: 500;
+}}
+QToolButton#PenPresetBtn:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+}}
+QToolButton#PenPresetBtn:checked {{
+    background: {p.selected};
+    color: {p.text_strong};
+    border: 1px solid {p.accent};
+    font-weight: 600;
+}}
 QSlider#PenSlider {{
     min-height: 20px;
     background: transparent;

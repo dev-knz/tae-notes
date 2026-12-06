@@ -575,6 +575,241 @@ def ema_step(
     return alpha * raw_x + inv * prev_x, alpha * raw_y + inv * prev_y
 
 
+def _one_euro_alpha(cutoff: float, dt: float) -> float:
+    tau = 1.0 / (2.0 * math.pi * max(cutoff, 1e-6))
+    return 1.0 / (1.0 + tau / max(dt, 1e-6))
+
+
+class OneEuroFilter1D:
+    """Filtro 1€ (Casiez et al., CHI 2012) para suavização adaptativa à velocidade com baixo atraso."""
+
+    __slots__ = ("min_cutoff", "beta", "d_cutoff", "_x_prev", "_dx_prev", "_t_prev", "_has_deriv")
+
+    def __init__(self, min_cutoff: float = 1.5, beta: float = 0.02, d_cutoff: float = 1.0) -> None:
+        self.min_cutoff = max(0.05, float(min_cutoff))
+        self.beta = max(0.0, float(beta))
+        self.d_cutoff = max(0.05, float(d_cutoff))
+        self._x_prev: float | None = None
+        self._dx_prev = 0.0
+        self._t_prev: float | None = None
+        self._has_deriv = False
+
+    def reset(self) -> None:
+        self._x_prev = None
+        self._dx_prev = 0.0
+        self._t_prev = None
+        self._has_deriv = False
+
+    def filter(self, value: float, timestamp: float) -> float:
+        if self._x_prev is None or self._t_prev is None:
+            self._x_prev = float(value)
+            self._dx_prev = 0.0
+            self._t_prev = float(timestamp)
+            self._has_deriv = False
+            return self._x_prev
+
+        dt = max(0.008, min(0.25, float(timestamp) - self._t_prev))
+        dx = (float(value) - self._x_prev) / dt
+        if not self._has_deriv:
+            edx = dx
+            self._has_deriv = True
+        else:
+            a_d = _one_euro_alpha(self.d_cutoff, dt)
+            edx = a_d * dx + (1.0 - a_d) * self._dx_prev
+        cutoff = self.min_cutoff + self.beta * abs(edx)
+        a = _one_euro_alpha(cutoff, dt)
+        filtered = a * float(value) + (1.0 - a) * self._x_prev
+
+        self._x_prev = filtered
+        self._dx_prev = edx
+        self._t_prev = float(timestamp)
+        return filtered
+
+
+class OneEuroStrokeFilter:
+    """Filtro 1€ 2D isotrópico para coordenadas (x, y) com suavização leve de pressão em 100Hz+."""
+
+    __slots__ = (
+        "enabled",
+        "min_cutoff",
+        "beta",
+        "d_cutoff",
+        "_x_prev",
+        "_y_prev",
+        "_vx_prev",
+        "_vy_prev",
+        "_t_prev",
+        "_has_deriv",
+        "_p_filter",
+    )
+
+    def __init__(
+        self,
+        *,
+        enabled: bool = True,
+        min_cutoff: float = 2.4,
+        beta: float = 0.045,
+        d_cutoff: float = 1.0,
+        pressure_min_cutoff: float = 4.5,
+        pressure_beta: float = 0.8,
+    ) -> None:
+        self.enabled = bool(enabled)
+        self.min_cutoff = max(0.05, float(min_cutoff))
+        self.beta = max(0.0, float(beta))
+        self.d_cutoff = max(0.05, float(d_cutoff))
+        self._x_prev: float | None = None
+        self._y_prev: float | None = None
+        self._vx_prev = 0.0
+        self._vy_prev = 0.0
+        self._t_prev: float | None = None
+        self._has_deriv = False
+        self._p_filter = OneEuroFilter1D(
+            min_cutoff=pressure_min_cutoff,
+            beta=pressure_beta,
+            d_cutoff=1.0,
+        )
+
+    @classmethod
+    def from_smoothing(cls, smoothing: float) -> "OneEuroStrokeFilter":
+        """Constrói um filtro 1€ calibrado para o nível de estabilização [0, 100]."""
+        s = max(0.0, min(100.0, float(smoothing))) / 100.0
+        if s <= 0.0:
+            return cls(enabled=False)
+        # Lento: min_cutoff decai exponencialmente de ~5 Hz (suave) a ~0.55 Hz (firme)
+        # Rápido: beta eleva o corte proporcionalmente à velocidade 2D para eliminar lag
+        min_cutoff = 5.0 * (0.11 ** s)
+        beta = 0.014 + 0.046 * (1.0 - s)
+        p_cutoff = 6.0 - 3.5 * s
+        return cls(
+            enabled=True,
+            min_cutoff=min_cutoff,
+            beta=beta,
+            d_cutoff=1.0,
+            pressure_min_cutoff=p_cutoff,
+            pressure_beta=0.8,
+        )
+
+    def reset(self) -> None:
+        self._x_prev = None
+        self._y_prev = None
+        self._vx_prev = 0.0
+        self._vy_prev = 0.0
+        self._t_prev = None
+        self._has_deriv = False
+        self._p_filter.reset()
+
+    def filter(
+        self,
+        x: float,
+        y: float,
+        pressure: float,
+        timestamp: float,
+    ) -> tuple[float, float, float]:
+        if not self.enabled:
+            return float(x), float(y), max(0.0, min(1.0, float(pressure)))
+
+        if self._x_prev is None or self._y_prev is None or self._t_prev is None:
+            self._x_prev = float(x)
+            self._y_prev = float(y)
+            self._vx_prev = 0.0
+            self._vy_prev = 0.0
+            self._t_prev = float(timestamp)
+            self._has_deriv = False
+            fp = self._p_filter.filter(pressure, timestamp)
+            return self._x_prev, self._y_prev, max(0.0, min(1.0, fp))
+
+        dt = max(0.008, min(0.25, float(timestamp) - self._t_prev))
+        vx = (float(x) - self._x_prev) / dt
+        vy = (float(y) - self._y_prev) / dt
+        if not self._has_deriv:
+            evx, evy = vx, vy
+            self._has_deriv = True
+        else:
+            a_d = _one_euro_alpha(self.d_cutoff, dt)
+            evx = a_d * vx + (1.0 - a_d) * self._vx_prev
+            evy = a_d * vy + (1.0 - a_d) * self._vy_prev
+        speed = math.hypot(evx, evy)
+
+        cutoff = self.min_cutoff + self.beta * speed
+        a = _one_euro_alpha(cutoff, dt)
+        inv = 1.0 - a
+        fx = a * float(x) + inv * self._x_prev
+        fy = a * float(y) + inv * self._y_prev
+        fp = self._p_filter.filter(pressure, timestamp)
+
+        self._x_prev = fx
+        self._y_prev = fy
+        self._vx_prev = evx
+        self._vy_prev = evy
+        self._t_prev = float(timestamp)
+        return fx, fy, max(0.0, min(1.0, fp))
+
+
+def catmull_rom_smooth_points(
+    points: list[tuple[float, float, float]],
+    subdivisions: int = 3,
+    alpha: float = 0.5,
+) -> list[tuple[float, float, float]]:
+    """Interpola a polilinha com spline Catmull-Rom centrípeta (sem loops/overshoot), preservando extremidades."""
+    n = len(points)
+    if n < 3 or subdivisions <= 1:
+        return list(points)
+
+    # Pontos fantasma refletidos nas extremidades para tangentes naturais
+    p_start = (
+        2.0 * points[0][0] - points[1][0],
+        2.0 * points[0][1] - points[1][1],
+        points[0][2],
+    )
+    p_end = (
+        2.0 * points[-1][0] - points[-2][0],
+        2.0 * points[-1][1] - points[-2][1],
+        points[-1][2],
+    )
+    ext = [p_start, *points, p_end]
+
+    def _knot_delta(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+        d = math.hypot(b[0] - a[0], b[1] - a[1])
+        return max(d ** alpha, 1e-4)
+
+    out: list[tuple[float, float, float]] = [points[0]]
+    for i in range(n - 1):
+        p0, p1, p2, p3 = ext[i], ext[i + 1], ext[i + 2], ext[i + 3]
+        t0 = 0.0
+        t1 = t0 + _knot_delta(p0, p1)
+        t2 = t1 + _knot_delta(p1, p2)
+        t3 = t2 + _knot_delta(p2, p3)
+        dt12 = t2 - t1
+        dt01 = t1 - t0
+        dt23 = t3 - t2
+        dt02 = t2 - t0
+        dt13 = t3 - t1
+
+        for step in range(1, subdivisions):
+            t = t1 + (dt12 * step) / subdivisions
+            a1x = (t1 - t) / dt01 * p0[0] + (t - t0) / dt01 * p1[0]
+            a1y = (t1 - t) / dt01 * p0[1] + (t - t0) / dt01 * p1[1]
+            a2x = (t2 - t) / dt12 * p1[0] + (t - t1) / dt12 * p2[0]
+            a2y = (t2 - t) / dt12 * p1[1] + (t - t1) / dt12 * p2[1]
+            a3x = (t3 - t) / dt23 * p2[0] + (t - t2) / dt23 * p3[0]
+            a3y = (t3 - t) / dt23 * p2[1] + (t - t2) / dt23 * p3[1]
+
+            b1x = (t2 - t) / dt02 * a1x + (t - t0) / dt02 * a2x
+            b1y = (t2 - t) / dt02 * a1y + (t - t0) / dt02 * a2y
+            b2x = (t3 - t) / dt13 * a2x + (t - t1) / dt13 * a3x
+            b2y = (t3 - t) / dt13 * a2y + (t - t1) / dt13 * a3y
+
+            cx = (t2 - t) / dt12 * b1x + (t - t1) / dt12 * b2x
+            cy = (t2 - t) / dt12 * b1y + (t - t1) / dt12 * b2y
+            frac = step / subdivisions
+            cp = p1[2] + frac * (p2[2] - p1[2])
+            out.append((cx, cy, max(0.0, min(1.0, cp))))
+
+        out.append(p2)
+
+    return out
+
+
 def chaikin_smooth_points(
     points: list[tuple[float, float, float]],
     iterations: int = 1,
@@ -605,7 +840,7 @@ def smooth_stroke_points(
     smoothing: float,
     min_distance: float = 0.35,
 ) -> list[tuple[float, float, float]]:
-    """Aplica suavização pós-traço (Laplaciana leve + Chaikin) proporcional a `smoothing` [0, 100]."""
+    """Aplica suavização pós-traço (Laplaciana + Catmull-Rom centrípeta) proporcional a `smoothing` [0, 100]."""
     s = max(0.0, min(100.0, float(smoothing))) / 100.0
     if s <= 0.0 or len(points) < 3:
         return list(points)
@@ -614,7 +849,7 @@ def smooth_stroke_points(
 
     # 1. Suavização Laplaciana preservando extremidades (atenua tremores de alta frequência)
     lap_passes = 1 if s <= 0.35 else (2 if s <= 0.70 else 3)
-    weight = 0.50 * s
+    weight = 0.48 * s
     inv_w = 1.0 - weight
     for _ in range(lap_passes):
         nxt = [pts[0]]
@@ -628,10 +863,9 @@ def smooth_stroke_points(
         nxt.append(pts[-1])
         pts = nxt
 
-    # 2. Subdivisão de Chaikin para arredondar cantos antes de consolidar o QPainterPath
-    iterations = 1 if s <= 0.55 else 2
-    cut = 0.25 * min(1.0, s / 0.20)
-    pts = chaikin_smooth_points(pts, iterations=iterations, ratio=cut)
+    # 2. Interpolação suave via Catmull-Rom centrípeta (elimina quinas poligonais sem overshoot)
+    subdivisions = 2 if s <= 0.40 else 3
+    pts = catmull_rom_smooth_points(pts, subdivisions=subdivisions, alpha=0.5)
 
     # 3. Compactação de pontos redundantes mantendo as extremidades exatas
     if min_distance > 0.0 and len(pts) > 2:
