@@ -1838,7 +1838,8 @@ class DrawingCanvas(QGraphicsView):
         item = self._current
         if item is None or self._snapped_shape is not None or not self._pen_settings.ajuste_formas:
             return
-        shape = recognize_shape(item.stroke.points)
+        source_points = self._raw_points if len(self._raw_points) >= 2 else item.stroke.points
+        shape = recognize_shape(source_points)
         if shape is None:
             return
         self._snapped_shape = shape

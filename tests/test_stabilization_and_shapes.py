@@ -8,8 +8,10 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QPointF
 from PySide6.QtWidgets import QApplication
 
+from mdnotes.drawing_canvas import DrawingCanvas
 from mdnotes.drawing_model import (
     OneEuroStrokeFilter,
     PenSettings,
@@ -18,6 +20,15 @@ from mdnotes.drawing_model import (
     smooth_stroke_points,
 )
 from mdnotes.pen_popover import SMOOTHING_PRESETS, PenSettingsPopover
+from mdnotes.shape_recognition import (
+    ELLIPSE_MIN_CIRCULARITY,
+    EllipseShape,
+    PolygonShape,
+    _fit_ellipse,
+    _normalized_polsby_popper,
+    _resample_closed,
+    recognize_shape,
+)
 
 
 class OneEuroAndCatmullRomTests(unittest.TestCase):
@@ -101,6 +112,95 @@ class OneEuroAndCatmullRomTests(unittest.TestCase):
 
         popover.close()
         popover.deleteLater()
+
+
+class ShapeRecognitionPrecisionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._app = QApplication.instance() or QApplication([])
+
+    @staticmethod
+    def _sample_poly(verts: list[tuple[float, float]], steps_per_edge: int = 16, jitter: float = 0.0) -> list[tuple[float, float, float]]:
+        pts: list[tuple[float, float, float]] = []
+        n = len(verts)
+        for i in range(n):
+            a = verts[i]
+            b = verts[(i + 1) % n]
+            for s in range(steps_per_edge):
+                t = s / steps_per_edge
+                x = a[0] + t * (b[0] - a[0])
+                y = a[1] + t * (b[1] - a[1])
+                if jitter > 0.0:
+                    x += jitter * math.sin((i * steps_per_edge + s) * 1.7)
+                    y += jitter * math.cos((i * steps_per_edge + s) * 1.3)
+                pts.append((x, y, 0.8))
+        pts.append((verts[0][0], verts[0][1], 0.8))
+        return pts
+
+    def test_handdrawn_square_with_rounded_corners_never_snaps_to_circle(self) -> None:
+        # Quadrado à mão livre com cantos levemente chanfrados/arredondados e pequeno tremor
+        r = 14.0
+        x0, y0, x1, y1 = 100.0, 100.0, 240.0, 240.0
+        pts = self._sample_poly(
+            [
+                (x0 + r, y0),
+                (x1 - r, y0),
+                (x1, y0 + r),
+                (x1, y1 - r),
+                (x1 - r, y1),
+                (x0 + r, y1),
+                (x0, y1 - r),
+                (x0, y0 + r),
+            ],
+            steps_per_edge=6,
+            jitter=1.4,
+        )
+        shape = recognize_shape(pts)
+        self.assertIsInstance(shape, PolygonShape)
+        self.assertEqual(shape.kind, "square")
+
+    def test_polsby_popper_separates_ellipse_from_square(self) -> None:
+        sq_pts = [(x, y) for x, y, _ in self._sample_poly([(0, 0), (140, 0), (140, 140), (0, 140)])]
+        sq_sampled = _resample_closed(sq_pts, count=64)
+        sq_fit = _fit_ellipse(sq_sampled, 1.0)
+        assert sq_fit is not None
+        sq_circ = _normalized_polsby_popper(sq_sampled, sq_fit[0])
+        self.assertLess(sq_circ, ELLIPSE_MIN_CIRCULARITY)
+
+        # Elipse alongada 2.5:1 mantém circularidade normalizada > 0.82
+        el_pts = [
+            (200.0 + 150.0 * math.cos(2.0 * math.pi * i / 64), 200.0 + 60.0 * math.sin(2.0 * math.pi * i / 64), 0.8)
+            for i in range(65)
+        ]
+        el_shape = recognize_shape(el_pts)
+        self.assertIsInstance(el_shape, EllipseShape)
+        self.assertEqual(el_shape.kind, "ellipse")
+
+        circ_pts = [
+            (200.0 + 80.0 * math.cos(2.0 * math.pi * i / 64), 200.0 + 80.0 * math.sin(2.0 * math.pi * i / 64), 0.8)
+            for i in range(65)
+        ]
+        c_shape = recognize_shape(circ_pts)
+        self.assertIsInstance(c_shape, EllipseShape)
+        self.assertEqual(c_shape.kind, "circle")
+
+    def test_draw_and_hold_uses_raw_points_under_high_smoothing(self) -> None:
+        canvas = DrawingCanvas()
+        canvas.set_pen_settings(PenSettings(suavizacao=100, ajuste_formas=True))
+        snapped: list[str] = []
+        canvas.shapeSnapped.connect(snapped.append)
+
+        sq = self._sample_poly([(120.0, 120.0), (260.0, 120.0), (260.0, 260.0), (120.0, 260.0)], steps_per_edge=18)
+        canvas.begin_stroke(QPointF(sq[0][0], sq[0][1]), 0.8, timestamp=0.0)
+        for i, (x, y, p) in enumerate(sq[1:], start=1):
+            canvas.extend_stroke(QPointF(x, y), p, timestamp=i * 0.01)
+
+        # Dispara Draw-and-Hold com estabilização em 100%: raw_points preservam cantos de 90°
+        canvas._on_hold_timeout()
+        self.assertEqual(snapped, ["square"])
+        canvas.end_stroke()
+        canvas.close()
+        canvas.deleteLater()
 
 
 if __name__ == "__main__":

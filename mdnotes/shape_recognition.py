@@ -19,6 +19,8 @@ MIN_SHAPE_SPAN = 14.0
 CLOSED_GAP_RATIO = 0.16          # distância início-fim <= ~15-16% do perímetro -> forma fechada
 CIRCLE_ASPECT_THRESHOLD = 0.86   # razão min/max dos semieixos para promover elipse a círculo
 SQUARE_ASPECT_THRESHOLD = 0.88   # razão min/max dos lados para promover retângulo a quadrado
+ELLIPSE_MIN_CIRCULARITY = 0.82   # circularidade de Polsby-Popper normalizada mínima para círculo/elipse
+SHARP_CORNER_MIN_TURN_DEG = 46.0 # mudança angular local mínima para caracterizar um canto agudo claro
 
 
 def _dist(a: Point2, b: Point2) -> float:
@@ -531,8 +533,61 @@ def _fit_triangle(
     return PolygonShape(kind="triangle", vertices=tuple(tri), center=(cx, cy), angle=base_angle, pressure=pressure), norm_err
 
 
+def _normalized_polsby_popper(sampled: list[Point2], ellipse: EllipseShape) -> float:
+    """Circularidade de Polsby-Popper (4π·Área / Perímetro²) normalizada pela proporção da forma.
+
+    Normalizando os semieixos (rx, ry) no referencial principal:
+    - Círculo ou elipse perfeita -> 1.00 (à mão livre: tipicamente > 0.84)
+    - Quadrado ou retângulo perfeito -> π/4 ≈ 0.785 (à mão livre: tipicamente 0.72–0.81)
+    - Triângulo -> <= 0.605
+    """
+    if len(sampled) < 3 or ellipse.rx <= 1e-6 or ellipse.ry <= 1e-6:
+        return 0.0
+    cos_a = math.cos(ellipse.angle)
+    sin_a = math.sin(ellipse.angle)
+    norm_pts: list[Point2] = []
+    for px, py in sampled:
+        dx = px - ellipse.cx
+        dy = py - ellipse.cy
+        u = (dx * cos_a + dy * sin_a) / ellipse.rx
+        v = (-dx * sin_a + dy * cos_a) / ellipse.ry
+        norm_pts.append((u, v))
+    area = _polygon_area(norm_pts)
+    perim = _path_length(norm_pts) + _dist(norm_pts[-1], norm_pts[0])
+    if perim <= 1e-9:
+        return 0.0
+    return (4.0 * math.pi * area) / (perim * perim)
+
+
+def _local_corner_turn_deg(sampled: list[Point2], vertex: Point2, window: int = 4) -> float:
+    """Mede a mudança angular local (em graus) no contorno ao redor do ponto mais próximo de `vertex`."""
+    n = len(sampled)
+    if n < 2 * window + 1:
+        return 0.0
+    idx = min(range(n), key=lambda i: _dist(sampled[i], vertex))
+    p_prev = sampled[(idx - window) % n]
+    p_cur = sampled[idx]
+    p_next = sampled[(idx + window) % n]
+    v1x, v1y = p_cur[0] - p_prev[0], p_cur[1] - p_prev[1]
+    v2x, v2y = p_next[0] - p_cur[0], p_next[1] - p_cur[1]
+    l1, l2 = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
+    if l1 <= 1e-6 or l2 <= 1e-6:
+        return 0.0
+    cos_a = max(-1.0, min(1.0, (v1x * v2x + v1y * v2y) / (l1 * l2)))
+    return math.degrees(math.acos(cos_a))
+
+
+def _count_sharp_corners(
+    sampled: list[Point2],
+    vertices: list[Point2],
+    min_turn_deg: float = SHARP_CORNER_MIN_TURN_DEG,
+) -> int:
+    """Conta quantos vértices do polígono candidato correspondem a cantos agudos reais no contorno."""
+    return sum(1 for v in vertices if _local_corner_turn_deg(sampled, v, window=4) >= min_turn_deg)
+
+
 def recognize_shape(points: list[Point3]) -> RecognizedShape | None:
-    """Reconhece uma reta ou forma fechada (círculo, elipse, triângulo, retângulo/quadrado)."""
+    """Reconhece uma reta ou forma fechada (triângulo, retângulo/quadrado, círculo ou elipse)."""
     if len(points) < 2:
         return None
 
@@ -559,44 +614,67 @@ def recognize_shape(points: list[Point3]) -> RecognizedShape | None:
     if ellipse_fit is None:
         return None
     ellipse_shape, ellipse_err, mean_radius = ellipse_fit
+    norm_circularity = _normalized_polsby_popper(sampled, ellipse_shape)
+
+    xs = [p[0] for p in sampled]
+    ys = [p[1] for p in sampled]
+    diag = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+    if diag < MIN_SHAPE_SPAN:
+        return None
 
     # Inicia o contorno fechado no ponto mais distante do centroide (garante que o corte caia num vértice)
     cx, cy = ellipse_shape.cx, ellipse_shape.cy
     farthest_idx = max(range(len(sampled)), key=lambda i: _dist(sampled[i], (cx, cy)))
     ring = sampled[farthest_idx:] + sampled[:farthest_idx] + [sampled[farthest_idx]]
-    closed_perim = _path_length(ring)
     min_edge = max(8.0, 0.10 * (2.0 * mean_radius))
 
-    candidates: list[tuple[float, RecognizedShape]] = []
-    if ellipse_err <= 0.145:
-        candidates.append((ellipse_err, ellipse_shape))
+    # 3. Prioriza detecção de vértices/cantos agudos (RDP com epsilon ~4%–6% da diagonal) antes de elipses
+    best_sharp_tri: tuple[float, PolygonShape] | None = None
+    best_sharp_rect: tuple[float, PolygonShape] | None = None
+    best_soft_tri: tuple[float, PolygonShape] | None = None
+    best_soft_rect: tuple[float, PolygonShape] | None = None
 
-    best_tri: tuple[float, PolygonShape] | None = None
-    best_rect: tuple[float, PolygonShape] | None = None
-
-    for eps_ratio in (0.035, 0.05, 0.068, 0.088):
-        simplified = rdp_simplify(ring, epsilon=eps_ratio * closed_perim)
+    for eps_ratio in (0.04, 0.05, 0.06, 0.075):
+        simplified = rdp_simplify(ring, epsilon=eps_ratio * diag)
         verts = _clean_polygon_vertices(simplified, min_edge=min_edge)
         if len(verts) == 3:
             res = _fit_triangle(sampled, verts, mean_radius, pressure)
-            if res is not None and (best_tri is None or res[1] < best_tri[0]):
-                best_tri = (res[1], res[0])
+            if res is None:
+                continue
+            sharp = _count_sharp_corners(sampled, verts)
+            if sharp >= 3:
+                if best_sharp_tri is None or res[1] < best_sharp_tri[0]:
+                    best_sharp_tri = (res[1], res[0])
+            elif best_soft_tri is None or res[1] < best_soft_tri[0]:
+                best_soft_tri = (res[1], res[0])
         elif len(verts) == 4:
             res = _fit_orthogonal_rect(sampled, verts, mean_radius, pressure)
-            if res is not None and (best_rect is None or res[1] < best_rect[0]):
-                best_rect = (res[1], res[0])
+            if res is None:
+                continue
+            sharp = _count_sharp_corners(sampled, verts)
+            # 3 ou 4 cantos agudos claros caracterizam retângulo/quadrado mesmo com 1 canto mais suave à mão
+            if sharp >= 3:
+                if best_sharp_rect is None or res[1] < best_sharp_rect[0]:
+                    best_sharp_rect = (res[1], res[0])
+            elif best_soft_rect is None or res[1] < best_soft_rect[0]:
+                best_soft_rect = (res[1], res[0])
 
-    if best_tri is not None:
-        candidates.append(best_tri)
-    if best_rect is not None:
-        candidates.append(best_rect)
+    sharp_polys = [c for c in (best_sharp_tri, best_sharp_rect) if c is not None]
+    if sharp_polys:
+        sharp_polys.sort(key=lambda item: item[0])
+        return sharp_polys[0][1]
 
-    if not candidates:
-        return None
+    # 4. Círculo / Elipse: somente sem cantos agudos marcados E com circularidade de Polsby-Popper > 0.82
+    if norm_circularity > ELLIPSE_MIN_CIRCULARITY and ellipse_err <= 0.145:
+        return ellipse_shape
 
-    # Escolhe a forma com menor erro normalizado em relação ao traço desenhado
-    candidates.sort(key=lambda item: item[0])
-    return candidates[0][1]
+    # 5. Fallback para polígonos de cantos mais suaves quando a forma não tem circularidade de elipse
+    soft_polys = [c for c in (best_soft_tri, best_soft_rect) if c is not None]
+    if soft_polys:
+        soft_polys.sort(key=lambda item: item[0])
+        return soft_polys[0][1]
+
+    return None
 
 
 # --------------------------------------------------------------------------- #
