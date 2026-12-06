@@ -144,6 +144,7 @@ class StrokeItem(QGraphicsPathItem):
         self._bounds = QRectF()
         self._bounds_padded = False
         self._shape_cache: QPainterPath | None = None
+        self._cached_dict: dict | None = None
         self._snap_pulse_alpha = 0.0
         self._snap_pulse_color = "#9aa7b4"
         self.setZValue(Z_HIGHLIGHTER if stroke.highlighter else Z_PEN)
@@ -281,9 +282,20 @@ class StrokeItem(QGraphicsPathItem):
         self._shape_cache = None
         self._rebuild_width_buckets()
 
-    def rebuild_from_points(self, points: list[tuple[float, float, float]]) -> None:
+    def invalidate_dict_cache(self) -> None:
+        """Invalida o dicionário serializado em cache (ex.: ao mover, escalar ou recolorir)."""
+        self._cached_dict = None
+
+    def serialized_dict(self) -> dict:
+        """Retorna o dicionário JSON em cache O(1) para o traço finalizado (computando sob demanda)."""
+        if self._cached_dict is None:
+            self._cached_dict = self.stroke.to_dict()
+        return self._cached_dict
+
+    def rebuild_from_points(self, points: list[tuple[float, float, float]] | tuple[tuple[float, float, float], ...]) -> None:
         """Substitui os pontos do traço (ex.: após Shape Snap ou transformação) e consolida o QPainterPath."""
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+        self._cached_dict = None
         self.prepareGeometryChange()
         self.stroke.points = list(points)
         self._rebuild_path()
@@ -307,9 +319,17 @@ class StrokeItem(QGraphicsPathItem):
         self._committed_y = ty1
         self._shape_cache = None
 
+    def freeze_for_snapshot(self) -> None:
+        """Congela os pontos do traço em tupla imutável e atualiza o cache serializado."""
+        if not isinstance(self.stroke.points, tuple):
+            self.stroke.points = tuple(self.stroke.points)
+        if self._cached_dict is None:
+            self._cached_dict = self.stroke.to_dict()
+
     def finalize(self) -> None:
-        """Consolida a cauda viva, ajusta o retângulo delimitador final e ativa cache em pixmap."""
+        """Consolida a cauda viva, congela pontos em tupla, armazena cache JSON e ativa cache em pixmap."""
         self.commit_live_tail()
+        self.freeze_for_snapshot()
         if self._bounds_padded and self.stroke.points:
             self.prepareGeometryChange()
             self._bounds = self._tight_bounds()
@@ -342,7 +362,11 @@ class StrokeItem(QGraphicsPathItem):
         """Anexa um ponto com interpolação quadrática incremental por pontos médios em tempo real."""
         if self.cacheMode() != QGraphicsItem.CacheMode.NoCache:
             self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+        self._cached_dict = None
         pts = self.stroke.points
+        if not isinstance(pts, list):
+            pts = list(pts)
+            self.stroke.points = pts
         n_before = len(pts)
         pts.append((x, y, pressure))
         self._shape_cache = None
@@ -443,6 +467,7 @@ class StrokeItem(QGraphicsPathItem):
     def set_color(self, color: str) -> None:
         if color != self.stroke.color:
             self.stroke.color = color
+            self._cached_dict = None
             self._qcolor = QColor(resolve_color(color, self._dark))
             self._hl_pen = self._make_highlighter_pen()
             for pen, _path in self._width_buckets.values():
@@ -1166,6 +1191,7 @@ class DrawingCanvas(QGraphicsView):
     """Caderno vetorial multipágina (folhas em branco/pautadas + PDF), com caneta sensível à pressão, imagens, pan e zoom."""
 
     strokeAdded = Signal(object)                   # Stroke recém-desenhado
+    strokeEnded = Signal()                         # emitido ao concluir/cancelar qualquer traço ativo
     strokesErased = Signal(object)                 # list[Stroke] apagados em um gesto de borracha
     strokesTransformed = Signal(object, str)       # (list[(id, old_pts, new_pts)], descrição)
     strokeSelectionChanged = Signal(bool)          # True quando há traços selecionados via laço
@@ -1639,6 +1665,50 @@ class DrawingCanvas(QGraphicsView):
         if not self._pages:
             self._ensure_default_page()
         return [self._snapshot_page(pi) for pi in self._pages]
+
+    def export_pages_with_cached_dicts(self) -> list[tuple[DrawingPage, tuple[dict, ...]]]:
+        """Retorna `(DrawingPage_meta, stroke_dicts)` usando o cache O(1) de cada `StrokeItem` finalizado."""
+        if not self._pages:
+            self._ensure_default_page()
+        out: list[tuple[DrawingPage, tuple[dict, ...]]] = []
+        for pi in self._pages:
+            pid = pi.page_id
+            stroke_dicts = tuple(
+                item.serialized_dict()
+                for sid, item in self._items.items()
+                if self._stroke_page.get(sid) == pid
+            )
+            page_images = [
+                DrawingImage(
+                    id=item.image.id,
+                    src=item.image.src,
+                    x=item.image.x,
+                    y=item.image.y,
+                    width=item.image.width,
+                    height=item.image.height,
+                )
+                for iid, item in self._image_items.items()
+                if self._image_page.get(iid) == pid
+            ]
+            meta = DrawingPage(
+                page_id=pid,
+                type=pi.page.type,
+                pdf_path=pi.page.pdf_path,
+                pdf_page_index=pi.page.pdf_page_index,
+                width=pi.page.width,
+                height=pi.page.height,
+                background=pi.page.background,
+                background_color=None if pi.is_pdf else pi.page.background_color,
+                strokes=[],
+                images=page_images,
+            )
+            out.append((meta, stroke_dicts))
+        return out
+
+    @property
+    def has_active_stroke(self) -> bool:
+        """Retorna True enquanto houver um traço ativo sendo desenhado na tela."""
+        return self._current is not None
 
     def page_id_at(self, index: int) -> str:
         if not self._pages:
@@ -2309,15 +2379,19 @@ class DrawingCanvas(QGraphicsView):
         if not was_snapped:
             item.commit_live_tail()
             if self._try_scribble_erase(item):
+                self.strokeEnded.emit()
                 return None
         if self._pulse_item is not item:
             item.finalize()
+        else:
+            item.freeze_for_snapshot()
         self._items[item.stroke.id] = item
         pid = pi.page_id if pi is not None else (item.page_id or self.page_id_at(0))
         self._stroke_page[item.stroke.id] = pid
         if pi is not None:
             self._maybe_grow_single_blank_page(pi, item.boundingRect().bottom())
         self.strokeAdded.emit(item.stroke)
+        self.strokeEnded.emit()
         return item.stroke
 
     def erase_at(self, scene_pos: QPointF) -> list[Stroke]:
@@ -3268,6 +3342,7 @@ class DrawingCanvas(QGraphicsView):
                                 self._one_euro = None
                                 self._width_modulator = None
                                 self._raw_points = []
+                                self.strokeEnded.emit()
                             else:
                                 self.end_stroke()
                         self._temp_eraser = True

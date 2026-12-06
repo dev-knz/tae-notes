@@ -104,7 +104,7 @@ class LassoSelectTests(unittest.TestCase):
         self.assertAlmostEqual(new_s1_x0, orig_s1_x0 + 60.0, delta=0.6)
         self.assertAlmostEqual(new_s1_y0, orig_s1_y0 + 45.0, delta=0.6)
         # Traço fora da seleção não foi movido
-        self.assertEqual(self.canvas._items["s3"].stroke.points, orig_s3)
+        self.assertEqual(list(self.canvas._items["s3"].stroke.points), orig_s3)
 
         # Persiste no .taedraw
         self.assertTrue(self.view.flush())
@@ -273,7 +273,7 @@ class LassoSelectTests(unittest.TestCase):
         self.assertEqual(moved_count, 1)
         self.assertIsNone(self.canvas._space_guide)
         # Traços acima do corte (s1, s2) permanecem intactos
-        self.assertEqual(self.canvas._items["s1"].stroke.points, orig_s1)
+        self.assertEqual(list(self.canvas._items["s1"].stroke.points), orig_s1)
         # Traço abaixo do corte (s3) desceu 120px
         self.assertAlmostEqual(self.canvas._items["s3"].stroke.points[0][1], orig_s3_y0 + 120.0, delta=0.5)
 

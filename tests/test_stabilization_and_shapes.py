@@ -178,8 +178,9 @@ class OneEuroAndCatmullRomTests(unittest.TestCase):
             stroke = canvas.end_stroke()
             self.assertIsNotNone(stroke)
             assert stroke is not None
-            # Ao soltar a caneta, os pontos não sofrem "estalo" nem reescrita pós-soltura
-            self.assertEqual(stroke.points, pre_release_points)
+            # Ao soltar a caneta, os pontos são congelados em tupla imutável sem "estalo" pós-soltura
+            self.assertIsInstance(stroke.points, tuple)
+            self.assertEqual(list(stroke.points), pre_release_points)
             finalized = canvas._items[stroke.id]
             self.assertIsNone(finalized._live_tail)
 

@@ -914,7 +914,7 @@ class InfiniteMinimap(QFrame):
 
 @dataclass(frozen=True)
 class _DrawingSaveSnapshot:
-    """Snapshot imutável dos dados puros do desenho para serialização e escrita em background."""
+    """Snapshot imutável O(1) por traço para serialização e escrita em background."""
 
     doc_token: int
     revision: int
@@ -923,6 +923,7 @@ class _DrawingSaveSnapshot:
     background_color: str | None
     mode: str
     pages: tuple[DrawingPage, ...]
+    page_stroke_dicts: tuple[tuple[dict, ...], ...] = ()
 
 
 class _SaveRevisionTracker:
@@ -990,6 +991,7 @@ class _AsyncSaveWorker(QRunnable):
                     background_color=snap.background_color,
                     mode=snap.mode,
                     base_dir=snap.path.parent,
+                    page_stroke_dicts=snap.page_stroke_dicts or None,
                 )
                 # Checa novamente antes do I/O: revisão mais nova prevalece e evita sobrescrever dados recentes
                 if not self._tracker.is_current(snap.doc_token, snap.revision):
@@ -1055,6 +1057,7 @@ class DrawingView(QWidget):
         self._change_revision: int = 0
         self._saved_revision: int = 0
         self._async_save_in_flight: bool = False
+        self._deferred_save: bool = False
 
         self.canvas = DrawingCanvas(self, use_opengl=use_opengl)
         self._undo = QUndoStack(self)
@@ -1062,6 +1065,7 @@ class DrawingView(QWidget):
         self._save_timer.timeout.connect(self.save_async)
 
         self.canvas.strokeAdded.connect(self._on_stroke_added)
+        self.canvas.strokeEnded.connect(self._on_canvas_stroke_ended)
         self.canvas.strokesErased.connect(self._on_strokes_erased)
         self.canvas.strokesTransformed.connect(self._on_strokes_transformed)
         self.canvas.strokeSelectionChanged.connect(self._update_selection_bar)
@@ -2485,9 +2489,25 @@ class DrawingView(QWidget):
         self._change_revision += 1
         self._revision_tracker.mark_revision(self._doc_token, self._change_revision)
         if self.is_dirty and self._path is not None:
-            self._save_timer.start()
+            if self.canvas.has_active_stroke:
+                self._deferred_save = True
+                self._save_timer.stop()
+            else:
+                self._deferred_save = False
+                self._save_timer.start()
         self._invalidate_minimap_content()
         self.metaChanged.emit(self.canvas.stroke_count, self.is_dirty)
+
+    def _on_canvas_stroke_ended(self) -> None:
+        """Reagenda o auto-save adiado assim que o traço ativo é finalizado."""
+        if (
+            self._deferred_save
+            and self.is_dirty
+            and self._path is not None
+            and not self.canvas.has_active_stroke
+        ):
+            self._deferred_save = False
+            self._save_timer.start()
 
     @property
     def is_dirty(self) -> bool:
@@ -2510,44 +2530,10 @@ class DrawingView(QWidget):
     # ------------------------------------------------------------------ #
 
     def _capture_save_snapshot(self, path: Path, revision: int) -> _DrawingSaveSnapshot:
-        """Extrai um snapshot imutável (dados Python puros) na thread principal para o worker."""
-        copied_pages: list[DrawingPage] = []
-        for page in self.canvas.export_pages():
-            copied_strokes = [
-                Stroke(
-                    id=s.id,
-                    color=s.color,
-                    width=s.width,
-                    highlighter=s.highlighter,
-                    points=list(s.points),
-                )
-                for s in page.strokes
-            ]
-            copied_images = [
-                DrawingImage(
-                    id=img.id,
-                    src=img.src,
-                    x=img.x,
-                    y=img.y,
-                    width=img.width,
-                    height=img.height,
-                )
-                for img in page.images
-            ]
-            copied_pages.append(
-                DrawingPage(
-                    page_id=page.page_id,
-                    type=page.type,
-                    pdf_path=page.pdf_path,
-                    pdf_page_index=page.pdf_page_index,
-                    width=page.width,
-                    height=page.height,
-                    background=page.background,
-                    background_color=page.background_color,
-                    strokes=copied_strokes,
-                    images=copied_images,
-                )
-            )
+        """Extrai um snapshot imutável em O(1) por traço usando o cache serializado de cada `StrokeItem`."""
+        exported = self.canvas.export_pages_with_cached_dicts()
+        pages = tuple(meta for meta, _stroke_dicts in exported)
+        page_stroke_dicts = tuple(stroke_dicts for _meta, stroke_dicts in exported)
         return _DrawingSaveSnapshot(
             doc_token=self._doc_token,
             revision=revision,
@@ -2555,7 +2541,8 @@ class DrawingView(QWidget):
             background=self.canvas.background,
             background_color=self.canvas.background_color,
             mode=self.canvas.mode,
-            pages=tuple(copied_pages),
+            pages=pages,
+            page_stroke_dicts=page_stroke_dicts,
         )
 
     def save_async(self) -> bool:
@@ -2563,7 +2550,13 @@ class DrawingView(QWidget):
         self._save_timer.stop()
         path = self._path
         if path is None or not self.is_dirty:
+            self._deferred_save = False
             return False
+        if self.canvas.has_active_stroke:
+            # Nunca concorre com escrita ativa da caneta: adia até `end_stroke`
+            self._deferred_save = True
+            return False
+        self._deferred_save = False
         if not path.exists():
             return False  # arquivo removido/movido externamente: não recria
 
@@ -2615,6 +2608,7 @@ class DrawingView(QWidget):
         text = storage.read_note(path)
         doc = loads_document(text)
         self._save_timer.stop()
+        self._deferred_save = False
         self._doc_token = self._revision_tracker.reset_document()
         self._save_pool.waitForDone()
         self._change_revision = 0
@@ -2639,6 +2633,7 @@ class DrawingView(QWidget):
 
     def clear_document(self) -> None:
         self._save_timer.stop()
+        self._deferred_save = False
         self._doc_token = self._revision_tracker.reset_document()
         self._save_pool.waitForDone()
         self._change_revision = 0
@@ -2658,6 +2653,7 @@ class DrawingView(QWidget):
     def flush(self) -> bool:
         """Grava imediatamente de forma síncrona e atômica (Ctrl+S, troca de aba ou encerramento)."""
         self._save_timer.stop()
+        self._deferred_save = False
         path = self._path
         if path is None:
             self._save_pool.waitForDone()
@@ -2674,12 +2670,14 @@ class DrawingView(QWidget):
             return True
         if not path.exists():
             return True  # arquivo removido/movido externamente: não recria
+        exported = self.canvas.export_pages_with_cached_dicts()
         text = dumps_document(
             background=self.canvas.background,
-            pages=self.canvas.export_pages(),
+            pages=[meta for meta, _stroke_dicts in exported],
             background_color=self.canvas.background_color,
             mode=self.canvas.mode,
             base_dir=path.parent,
+            page_stroke_dicts=[stroke_dicts for _meta, stroke_dicts in exported],
         )
         self.aboutToSave.emit()
         try:

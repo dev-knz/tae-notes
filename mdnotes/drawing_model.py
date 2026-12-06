@@ -197,7 +197,9 @@ class Stroke:
     color: str
     width: float
     highlighter: bool
-    points: list[tuple[float, float, float]] = field(default_factory=list)  # (x, y, pressão)
+    points: list[tuple[float, float, float]] | tuple[tuple[float, float, float], ...] = field(
+        default_factory=list
+    )  # (x, y, pressão)
 
     def to_dict(self) -> dict:
         return {
@@ -228,7 +230,7 @@ class Stroke:
                 color=str(data.get("cor", DEFAULT_COLOR)),
                 width=width,
                 highlighter=bool(data.get("is_highlighter", False)),
-                points=points,
+                points=tuple(points),
             )
         except (KeyError, TypeError, ValueError, IndexError) as exc:
             raise DrawingFormatError(f"Traço inválido: {exc}") from exc
@@ -418,14 +420,18 @@ class DrawingPage:
     strokes: list[Stroke] = field(default_factory=list)
     images: list[DrawingImage] = field(default_factory=list)
 
-    def to_dict(self, base_dir: PurePath | None = None) -> dict:
+    def to_dict(
+        self,
+        base_dir: PurePath | None = None,
+        stroke_dicts: list[dict] | tuple[dict, ...] | None = None,
+    ) -> dict:
         page_type = self.type if self.type in PAGE_TYPES else PAGE_TYPE_BLANK
         out: dict = {
             "page_id": self.page_id,
             "type": page_type,
             "width": round(float(self.width), 2),
             "height": round(float(self.height), 2),
-            "strokes": [s.to_dict() for s in self.strokes],
+            "strokes": list(stroke_dicts) if stroke_dicts is not None else [s.to_dict() for s in self.strokes],
         }
         if page_type == PAGE_TYPE_PDF:
             out["pdf_path"] = normalize_portable_path(self.pdf_path, base_dir=base_dir)
@@ -512,6 +518,7 @@ def dumps_document(
     background_color: str | None = None,
     mode: str = MODE_PAGED,
     base_dir: PurePath | None = None,
+    page_stroke_dicts: list[tuple[dict, ...]] | tuple[tuple[dict, ...], ...] | None = None,
 ) -> str:
     bg = background if background in BACKGROUNDS else DEFAULT_BACKGROUND
     bg_color = normalize_background_color(background_color)
@@ -533,11 +540,19 @@ def dumps_document(
             )
         ]
 
+    if page_stroke_dicts is not None and len(page_stroke_dicts) == len(page_list):
+        serialized_pages = [
+            p.to_dict(base_dir=base_dir, stroke_dicts=s_dicts)
+            for p, s_dicts in zip(page_list, page_stroke_dicts)
+        ]
+    else:
+        serialized_pages = [p.to_dict(base_dir=base_dir) for p in page_list]
+
     doc: dict = {
         "formato": FORMAT_NAME,
         "versao": FORMAT_VERSION,
         "fundo": bg,
-        "pages": [p.to_dict(base_dir=base_dir) for p in page_list],
+        "pages": serialized_pages,
     }
     if bg_color is not None:
         doc["background_color"] = bg_color
