@@ -259,11 +259,16 @@ def create_note(folder: Path, name: str | None = None) -> Path:
     return path
 
 
-def create_drawing(folder: Path, name: str | None = None) -> Path:
+def create_drawing(
+    folder: Path,
+    name: str | None = None,
+    *,
+    background_color: str | None = None,
+) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     base = validate_name(name) if name else DEFAULT_DRAWING_NAME
     path = unique_path(folder, base, DRAW_SUFFIX)
-    path.write_text(dumps_document([]), encoding="utf-8")
+    path.write_text(dumps_document([], background_color=background_color), encoding="utf-8")
     return path
 
 

@@ -52,9 +52,12 @@ from .drawing_model import (
     OneEuroStrokeFilter,
     PenSettings,
     Stroke,
+    adaptive_pattern_color,
     apply_pressure_curve,
+    is_dark_color,
     new_page_id,
     new_stroke_id,
+    normalize_background_color,
     resolve_color,
     segment_width_for_pressure,
     smooth_stroke_points,
@@ -568,12 +571,14 @@ class PageItem(QGraphicsItem):
         grid: str,
         muted: str,
         invert_pdf: bool,
+        default_bg_color: str | None = None,
     ) -> None:
         super().__init__()
         self.page = page
         self._pdf_cache = pdf_cache
         self._base_dir = base_dir
         self._default_bg = default_bg
+        self._default_bg_color = normalize_background_color(default_bg_color)
         self._dark = dark
         self._paper = paper
         self._grid = grid
@@ -591,11 +596,25 @@ class PageItem(QGraphicsItem):
     def is_pdf(self) -> bool:
         return self.page.type == PAGE_TYPE_PDF
 
+    def effective_paper_color(self) -> str:
+        """Cor real do papel desta página (páginas PDF mantêm renderização original)."""
+        if self.is_pdf:
+            return "#1e1e1e" if (self._dark and self._invert_pdf) else "#ffffff"
+        custom = self.page.background_color or self._default_bg_color
+        return custom if custom is not None else self._paper
+
+    def effective_grid_color(self) -> str:
+        """Cor adaptativa das linhas/pontos/grade conforme luminância do papel."""
+        if self.is_pdf:
+            return self._grid
+        custom = self.page.background_color or self._default_bg_color
+        return adaptive_pattern_color(custom) if custom is not None else self._grid
+
     def is_dark_surface(self) -> bool:
         """Retorna True quando a superfície da página é escura (para contraste automático da tinta)."""
         if self.is_pdf:
             return self._dark and self._invert_pdf
-        return self._dark
+        return is_dark_color(self.effective_paper_color())
 
     def effective_background(self) -> str:
         return self.page.background if self.page.background in BACKGROUNDS else self._default_bg
@@ -610,6 +629,13 @@ class PageItem(QGraphicsItem):
             self._default_bg = background
             if not self.is_pdf:
                 self.update()
+
+    def set_default_background_color(self, bg_color: str | None) -> None:
+        norm = normalize_background_color(bg_color)
+        if not self.is_pdf:
+            self._default_bg_color = norm
+            self.page.background_color = norm
+            self.update()
 
     def set_theme_colors(self, dark: bool, paper: str, grid: str, muted: str) -> None:
         self._dark = dark
@@ -658,10 +684,13 @@ class PageItem(QGraphicsItem):
             else:
                 painter.setPen(QColor(self._muted))
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "PDF não encontrado")
+            border_color = self._grid
         else:
-            painter.fillRect(exposed, QColor(self._paper))
+            paper_hex = self.effective_paper_color()
+            grid_hex = self.effective_grid_color()
+            painter.fillRect(exposed, QColor(paper_hex))
             bg = self.effective_background()
-            grid = QColor(self._grid)
+            grid = QColor(grid_hex)
             step = PATTERN_SPACING
             if bg == "dots":
                 first_x = max(step, int(exposed.left() // step) * step)
@@ -686,8 +715,21 @@ class PageItem(QGraphicsItem):
                     if y < self.page.height:
                         painter.drawLine(QPointF(exposed.left(), y), QPointF(exposed.right(), y))
                     y += step
+            elif bg == "grid":
+                painter.setPen(QPen(grid, 0))
+                y = max(step, int(exposed.top() // step) * step)
+                while y <= exposed.bottom():
+                    if y < self.page.height:
+                        painter.drawLine(QPointF(exposed.left(), y), QPointF(exposed.right(), y))
+                    y += step
+                x = max(step, int(exposed.left() // step) * step)
+                while x <= exposed.right():
+                    if x < self.page.width:
+                        painter.drawLine(QPointF(x, exposed.top()), QPointF(x, exposed.bottom()))
+                    x += step
+            border_color = grid_hex
 
-        border_pen = QPen(QColor(self._grid), 0)
+        border_pen = QPen(QColor(border_color), 0)
         painter.setPen(border_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(rect)
@@ -1069,6 +1111,7 @@ class DrawingCanvas(QGraphicsView):
         self._width = self._pen_settings.espessura
         self._highlighter = False
         self._background = DEFAULT_BACKGROUND
+        self._background_color: str | None = None
         self._base_dir: Path | None = None
         self._invert_pdf_colors = False
 
@@ -1221,6 +1264,7 @@ class DrawingCanvas(QGraphicsView):
             grid=self._grid,
             muted=self._muted,
             invert_pdf=self._invert_pdf_colors,
+            default_bg_color=self._background_color,
         )
 
     def _ensure_default_page(self) -> PageItem:
@@ -1344,6 +1388,7 @@ class DrawingCanvas(QGraphicsView):
             width=page.width,
             height=page.height,
             background=page.background,
+            background_color=None if page.type == PAGE_TYPE_PDF else normalize_background_color(page.background_color),
         )
         pi = self._make_page_item(meta)
         self._scene.addItem(pi)
@@ -1412,6 +1457,7 @@ class DrawingCanvas(QGraphicsView):
             width=pi.page.width,
             height=pi.page.height,
             background=pi.page.background,
+            background_color=None if pi.is_pdf else pi.page.background_color,
             strokes=page_strokes,
             images=page_images,
         )
@@ -1515,6 +1561,20 @@ class DrawingCanvas(QGraphicsView):
                 pi.set_default_background(background)
             self.resetCachedContent()
             self.viewport().update()
+
+    @property
+    def background_color(self) -> str | None:
+        return self._background_color
+
+    def set_background_color(self, bg_color: str | None) -> None:
+        """Define a cor de fundo das páginas em branco/pautadas (None = seguir tema)."""
+        norm = normalize_background_color(bg_color)
+        self._background_color = norm
+        for pi in self._pages:
+            pi.set_default_background_color(norm)
+        self._sync_stroke_surfaces()
+        self.resetCachedContent()
+        self.viewport().update()
 
     def set_theme(self, p: Palette) -> None:
         dark = p.name == DARK
@@ -1734,16 +1794,24 @@ class DrawingCanvas(QGraphicsView):
         """Carrega um caderno `Drawing` multipágina (páginas em branco e/ou PDF)."""
         self.clear_strokes(reset_pages=False)
         self._background = doc.background if doc.background in BACKGROUNDS else DEFAULT_BACKGROUND
+        self._background_color = normalize_background_color(doc.background_color)
         pages = doc.pages if doc.pages else [
             DrawingPage(
                 page_id="page-1",
                 type=PAGE_TYPE_BLANK,
                 width=PAGE_WIDTH,
                 height=DEFAULT_BLANK_PAGE_HEIGHT,
+                background_color=self._background_color,
                 strokes=list(doc.strokes),
                 images=list(doc.images),
             )
         ]
+        # Se o documento não tiver background_color no topo mas a 1ª página blank tiver, adota como padrão do caderno
+        if self._background_color is None:
+            for page in pages:
+                if page.type != PAGE_TYPE_PDF and page.background_color:
+                    self._background_color = normalize_background_color(page.background_color)
+                    break
         for page in pages:
             meta = DrawingPage(
                 page_id=page.page_id,
@@ -1753,6 +1821,7 @@ class DrawingCanvas(QGraphicsView):
                 width=page.width,
                 height=page.height,
                 background=page.background,
+                background_color=None if page.type == PAGE_TYPE_PDF else normalize_background_color(page.background_color),
             )
             pi = self._make_page_item(meta)
             self._scene.addItem(pi)

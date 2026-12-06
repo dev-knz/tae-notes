@@ -46,8 +46,18 @@ DEFAULT_SCRIBBLE_ERASE = True       # Riscar em zigue-zague para apagar (Scribbl
 DEFAULT_SIDE_BUTTON_ERASER = False  # Botão lateral da caneta como borracha temporária (opcional)
 MIN_PRESSURE_WIDTH_RATIO = 0.15
 
-BACKGROUNDS: tuple[str, ...] = ("plain", "dots", "lines")
+BACKGROUNDS: tuple[str, ...] = ("plain", "dots", "lines", "grid")
 DEFAULT_BACKGROUND = "dots"
+
+PAPER_LIGHT_DEFAULT = "#ffffff"
+PAPER_DARK_DEFAULT = "#1e1e1e"
+PAPER_CREAM_GOODNOTES = "#f8f7e9"
+PAPER_COLOR_PRESETS: tuple[tuple[str, str | None], ...] = (
+    ("Tema", None),
+    ("Creme", PAPER_CREAM_GOODNOTES),
+    ("Branco", PAPER_LIGHT_DEFAULT),
+    ("Escuro", PAPER_DARK_DEFAULT),
+)
 
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _HEX_SHORT_RE = re.compile(r"^#[0-9a-fA-F]{3}$")
@@ -76,6 +86,55 @@ def normalize_hex_color(value: object, *, allow_short: bool = True) -> str | Non
         r, g, b = cleaned[1], cleaned[2], cleaned[3]
         return f"#{r}{r}{g}{g}{b}{b}".lower()
     return None
+
+
+def normalize_background_color(value: object) -> str | None:
+    """Normaliza a cor de fundo de uma página/caderno (`None` = seguir padrão do tema)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().lower()
+    if not cleaned or cleaned in ("theme", "default", "auto"):
+        return None
+    return normalize_hex_color(cleaned, allow_short=True)
+
+
+def relative_luminance(hex_color: str) -> float:
+    """Calcula a luminância relativa percebida em [0.0, 1.0] para uma cor '#rrggbb'."""
+    norm = normalize_hex_color(hex_color, allow_short=True)
+    if norm is None:
+        return 1.0
+    r = int(norm[1:3], 16) / 255.0
+    g = int(norm[3:5], 16) / 255.0
+    b = int(norm[5:7], 16) / 255.0
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def is_dark_color(hex_color: str) -> bool:
+    """Retorna True se a cor de fundo for escura (luminância relativa < 0.42)."""
+    return relative_luminance(hex_color) < 0.42
+
+
+def adaptive_pattern_color(paper_hex: str) -> str:
+    """Calcula uma cor sutil e legível para pautas, pontos e grades a partir da luminância do papel.
+
+    Em papéis claros (ex.: #ffffff, #f8f7e9) mistura suavemente com cinza-chumbo (#3b3a36);
+    em papéis escuros (ex.: #1e1e1e) mistura suavemente com cinza-grafite claro (#c4c4c0).
+    """
+    norm = normalize_hex_color(paper_hex, allow_short=True) or PAPER_LIGHT_DEFAULT
+    r = int(norm[1:3], 16)
+    g = int(norm[3:5], 16)
+    b = int(norm[5:7], 16)
+    if is_dark_color(norm):
+        tr, tg, tb, factor = 0xC4, 0xC4, 0xC0, 0.17
+    else:
+        tr, tg, tb, factor = 0x3B, 0x3A, 0x36, 0.17
+    inv = 1.0 - factor
+    nr = max(0, min(255, round(r * inv + tr * factor)))
+    ng = max(0, min(255, round(g * inv + tg * factor)))
+    nb = max(0, min(255, round(b * inv + tb * factor)))
+    return f"#{nr:02x}{ng:02x}{nb:02x}"
 
 
 def normalize_palette_slot(value: object, fallback: str) -> str:
@@ -251,6 +310,7 @@ class DrawingPage:
     width: float = PAGE_WIDTH
     height: float = DEFAULT_BLANK_PAGE_HEIGHT
     background: str | None = None           # opcional por página; None herda o fundo do caderno
+    background_color: str | None = None     # opcional por página (somente blank); None herda caderno/tema
     strokes: list[Stroke] = field(default_factory=list)
     images: list[DrawingImage] = field(default_factory=list)
 
@@ -268,6 +328,9 @@ class DrawingPage:
             out["pdf_page_index"] = int(self.pdf_page_index or 0)
         if self.background in BACKGROUNDS:
             out["background"] = self.background
+        bg_color = normalize_background_color(self.background_color)
+        if page_type != PAGE_TYPE_PDF and bg_color is not None:
+            out["background_color"] = bg_color
         if self.images:
             out["images"] = [img.to_dict() for img in self.images]
         return out
@@ -300,6 +363,7 @@ class DrawingPage:
 
             raw_bg = data.get("background")
             bg = str(raw_bg) if isinstance(raw_bg, str) and raw_bg in BACKGROUNDS else None
+            bg_color = None if page_type == PAGE_TYPE_PDF else normalize_background_color(data.get("background_color"))
 
             raw_strokes = data.get("strokes", data.get("tracos", []))
             if not isinstance(raw_strokes, list):
@@ -316,6 +380,7 @@ class DrawingPage:
                 width=width,
                 height=height,
                 background=bg,
+                background_color=bg_color,
                 strokes=[Stroke.from_dict(item) for item in raw_strokes],
                 images=[DrawingImage.from_dict(item) for item in raw_images],
             )
@@ -331,6 +396,7 @@ class Drawing:
     background: str = DEFAULT_BACKGROUND
     images: list[DrawingImage] = field(default_factory=list)
     pages: list[DrawingPage] = field(default_factory=list)
+    background_color: str | None = None
 
 
 def dumps_document(
@@ -338,8 +404,10 @@ def dumps_document(
     background: str = DEFAULT_BACKGROUND,
     images: list[DrawingImage] | None = None,
     pages: list[DrawingPage] | None = None,
+    background_color: str | None = None,
 ) -> str:
     bg = background if background in BACKGROUNDS else DEFAULT_BACKGROUND
+    bg_color = normalize_background_color(background_color)
     if pages is not None and len(pages) > 0:
         page_list = list(pages)
     else:
@@ -351,6 +419,7 @@ def dumps_document(
                 type=PAGE_TYPE_BLANK,
                 width=PAGE_WIDTH,
                 height=_page_required_height(st_list, im_list),
+                background_color=bg_color,
                 strokes=st_list,
                 images=im_list,
             )
@@ -362,6 +431,8 @@ def dumps_document(
         "fundo": bg,
         "pages": [p.to_dict() for p in page_list],
     }
+    if bg_color is not None:
+        doc["background_color"] = bg_color
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -379,6 +450,7 @@ def loads_document(text: str) -> Drawing:
     background = doc.get("fundo", DEFAULT_BACKGROUND)
     if background not in BACKGROUNDS:
         background = DEFAULT_BACKGROUND
+    background_color = normalize_background_color(doc.get("background_color"))
 
     if "pages" in doc:
         raw_pages = doc["pages"]
@@ -386,7 +458,7 @@ def loads_document(text: str) -> Drawing:
             raise DrawingFormatError("Lista de páginas inválida.")
         pages = [DrawingPage.from_dict(p) for p in raw_pages]
         if not pages:
-            pages = [DrawingPage(page_id="page-1", type=PAGE_TYPE_BLANK)]
+            pages = [DrawingPage(page_id="page-1", type=PAGE_TYPE_BLANK, background_color=background_color)]
         all_strokes = [s for p in pages for s in p.strokes]
         all_images = [img for p in pages for img in p.images]
         return Drawing(
@@ -394,6 +466,7 @@ def loads_document(text: str) -> Drawing:
             background=background,
             images=all_images,
             pages=pages,
+            background_color=background_color,
         )
 
     # Migração automática do formato legado v1 (página única com "tracos" e "imagens")
@@ -410,6 +483,7 @@ def loads_document(text: str) -> Drawing:
         type=PAGE_TYPE_BLANK,
         width=PAGE_WIDTH,
         height=_page_required_height(strokes, images),
+        background_color=background_color,
         strokes=strokes,
         images=images,
     )
@@ -418,6 +492,7 @@ def loads_document(text: str) -> Drawing:
         background=background,
         images=images,
         pages=[migrated],
+        background_color=background_color,
     )
 
 

@@ -202,20 +202,41 @@ def create_pdf_notebook_pages(pdf_path: Path, base_dir: Path | None = None) -> l
 
 
 def _draw_blank_pattern_pdf(pdf_page, page: DrawingPage, bg: str, sx: float, sy: float) -> None:
-    """Desenha pauta ou grade pontilhada sutil em páginas em branco inseridas no PDF exportado."""
-    if bg not in ("lines", "dots"):
-        return
-    grid_rgb = _hex_to_rgb_unit("#d6d5d0")
-    step_x = EXPORT_PATTERN_SPACING * sx
-    step_y = EXPORT_PATTERN_SPACING * sy
+    """Desenha cor do papel, pauta, grade quadriculada ou pontilhado sutil em páginas em branco do PDF."""
+    from .drawing_model import adaptive_pattern_color
+
     pw = float(pdf_page.rect.width)
     ph = float(pdf_page.rect.height)
+    paper_hex = page.background_color
+    if paper_hex:
+        bg_shape = pdf_page.new_shape()
+        bg_shape.draw_rect(pdf_page.rect)
+        bg_rgb = _hex_to_rgb_unit(paper_hex)
+        bg_shape.finish(color=bg_rgb, fill=bg_rgb, width=0.0)
+        bg_shape.commit()
+
+    if bg not in ("lines", "dots", "grid"):
+        return
+    grid_hex = adaptive_pattern_color(paper_hex) if paper_hex else "#d6d5d0"
+    grid_rgb = _hex_to_rgb_unit(grid_hex)
+    step_x = EXPORT_PATTERN_SPACING * sx
+    step_y = EXPORT_PATTERN_SPACING * sy
     shape = pdf_page.new_shape()
     if bg == "lines":
         y = step_y
         while y < ph - 2.0:
             shape.draw_line((0.0, y), (pw, y))
             y += step_y
+        shape.finish(color=grid_rgb, width=0.45)
+    elif bg == "grid":
+        y = step_y
+        while y < ph - 2.0:
+            shape.draw_line((0.0, y), (pw, y))
+            y += step_y
+        x = step_x
+        while x < pw - 2.0:
+            shape.draw_line((x, 0.0), (x, ph))
+            x += step_x
         shape.finish(color=grid_rgb, width=0.45)
     else:
         y = step_y

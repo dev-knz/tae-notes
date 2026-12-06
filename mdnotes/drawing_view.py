@@ -102,7 +102,12 @@ COLOR_LABELS = {
     "red": "Vermelho",
     "purple": "Roxo",
 }
-BACKGROUND_LABELS = {"plain": "Fundo liso", "dots": "Fundo pontilhado", "lines": "Fundo pautado"}
+BACKGROUND_LABELS = {
+    "plain": "Fundo liso",
+    "dots": "Fundo pontilhado",
+    "lines": "Fundo pautado",
+    "grid": "Fundo quadriculado",
+}
 
 
 class _StrokeChangeCommand(QUndoCommand):
@@ -1614,7 +1619,11 @@ class DrawingView(QWidget):
             return True
         if not path.exists():
             return True  # arquivo removido/movido externamente: não recria
-        text = dumps_document(background=self.canvas.background, pages=self.canvas.export_pages())
+        text = dumps_document(
+            background=self.canvas.background,
+            pages=self.canvas.export_pages(),
+            background_color=self.canvas.background_color,
+        )
         self.aboutToSave.emit()
         try:
             storage.write_note(path, text)
