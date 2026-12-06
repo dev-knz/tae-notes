@@ -9,10 +9,12 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPointF
+from PySide6.QtGui import QPainterPath
 from PySide6.QtWidgets import QApplication
 
-from mdnotes.drawing_canvas import DrawingCanvas
+from mdnotes.drawing_canvas import DrawingCanvas, StrokeItem
 from mdnotes.drawing_model import (
+    DEFAULT_SMOOTHING,
     OneEuroStrokeFilter,
     PenSettings,
     catmull_rom_smooth_points,
@@ -112,6 +114,96 @@ class OneEuroAndCatmullRomTests(unittest.TestCase):
 
         popover.close()
         popover.deleteLater()
+
+    def test_one_euro_calibrated_for_high_freq_windows_digitizers(self) -> None:
+        # Digitalizadores modernos no Windows operam em 200–240 Hz (dt ≈ 4.17 ms)
+        hz = 240.0
+        dt = 1.0 / hz
+        slow_filter = OneEuroStrokeFilter.from_smoothing(DEFAULT_SMOOTHING)
+        raw_err: list[float] = []
+        filt_err: list[float] = []
+        for i in range(120):
+            x = 50.0 + i * (40.0 * dt)  # escrita lenta (~40 px/s)
+            jitter = 2.0 * (1.0 if i % 2 == 0 else -1.0)
+            y = 100.0 + jitter
+            _fx, fy, _fp = slow_filter.filter(x, y, 0.6, timestamp=i * dt)
+            if i >= 20:
+                raw_err.append(abs(y - 100.0))
+                filt_err.append(abs(fy - 100.0))
+        self.assertLess(sum(filt_err) / len(filt_err), (sum(raw_err) / len(raw_err)) * 0.45)
+
+        # Movimento rápido a 240 Hz (~1500 px/s): ponta permanece colada sem lag perceptível
+        fast_filter = OneEuroStrokeFilter.from_smoothing(DEFAULT_SMOOTHING)
+        lags: list[float] = []
+        for i in range(80):
+            rx = 50.0 + i * (1500.0 * dt)
+            fx, _fy, _fp = fast_filter.filter(rx, 200.0, 0.7, timestamp=i * dt)
+            if i >= 15:
+                lags.append(abs(rx - fx))
+        self.assertLess(sum(lags) / len(lags), 3.5)
+
+    def test_realtime_incremental_quadratic_rendering_without_release_snap(self) -> None:
+        canvas = DrawingCanvas(use_opengl=False)
+        canvas.resize(800, 600)
+        canvas.show()
+        canvas.reset_view()
+        self._app.processEvents()
+        try:
+            canvas.set_pen_settings(PenSettings(espessura=3.5, sensibilidade_pressao=75, suavizacao=DEFAULT_SMOOTHING))
+            canvas.begin_stroke(QPointF(100.0, 120.0), 0.35, timestamp=0.0)
+            for i in range(1, 14):
+                x = 100.0 + i * 14.0
+                y = 120.0 + 26.0 * math.sin(i * 0.55)
+                p = 0.35 + 0.5 * (i / 14.0)
+                canvas.extend_stroke(QPointF(x, y), p, timestamp=i * 0.005)
+
+            active = canvas._current
+            self.assertIsNotNone(active)
+            assert active is not None
+            # Durante o movimento (antes de soltar), o caminho ativo já usa curvas quadráticas suaves
+            poly_types = [active._poly.elementAt(k).type for k in range(active._poly.elementCount())]
+            self.assertIn(QPainterPath.ElementType.CurveToElement, poly_types)
+            bucket_types = [
+                path.elementAt(k).type
+                for _pen, path in active._width_buckets.values()
+                for k in range(path.elementCount())
+            ]
+            self.assertIn(QPainterPath.ElementType.CurveToElement, bucket_types)
+            self.assertIsNotNone(active._live_tail)
+            self.assertFalse(canvas.grab().isNull())
+
+            pre_release_points = list(active.stroke.points)
+            stroke = canvas.end_stroke()
+            self.assertIsNotNone(stroke)
+            assert stroke is not None
+            # Ao soltar a caneta, os pontos não sofrem "estalo" nem reescrita pós-soltura
+            self.assertEqual(stroke.points, pre_release_points)
+            finalized = canvas._items[stroke.id]
+            self.assertIsNone(finalized._live_tail)
+
+            # A geometria incremental finalizada coincide exatamente com um StrokeItem reconstruído do disco
+            rebuilt = StrokeItem(stroke, dark=False)
+            self.assertEqual(finalized._poly.elementCount(), rebuilt._poly.elementCount())
+            for k in range(finalized._poly.elementCount()):
+                e_fin = finalized._poly.elementAt(k)
+                e_reb = rebuilt._poly.elementAt(k)
+                self.assertEqual(e_fin.type, e_reb.type)
+                self.assertAlmostEqual(e_fin.x, e_reb.x, places=4)
+                self.assertAlmostEqual(e_fin.y, e_reb.y, places=4)
+
+            # Marca-texto também renderiza incrementalmente sem falhas antes e depois de soltar
+            canvas.set_pen(16.0, True)
+            canvas.begin_stroke(QPointF(100.0, 260.0), 0.7, timestamp=1.0)
+            for i in range(1, 8):
+                canvas.extend_stroke(QPointF(100.0 + i * 16.0, 260.0 + 12.0 * math.sin(i)), 0.7, timestamp=1.0 + i * 0.005)
+            self.assertFalse(canvas.grab().isNull())
+            hl = canvas.end_stroke()
+            self.assertIsNotNone(hl)
+            self.assertFalse(canvas.grab().isNull())
+        finally:
+            canvas.close()
+            canvas.deleteLater()
+            self._app.processEvents()
 
 
 class ShapeRecognitionPrecisionTests(unittest.TestCase):

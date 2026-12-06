@@ -62,7 +62,6 @@ from .drawing_model import (
     normalize_background_color,
     resolve_color,
     segment_width_for_pressure,
-    smooth_stroke_points,
 )
 from .pdf_engine import PDF_RENDER_SCALE, PdfDocumentCache, resolve_pdf_path
 from .shape_recognition import RecognizedShape, is_scribble_erase, recognize_shape
@@ -78,7 +77,7 @@ TOOL_LASER = "laser"
 
 MIN_SCALE = 0.25
 MAX_SCALE = 6.0
-MIN_POINT_DISTANCE = 0.85        # em unidades de cena: descarta pontos redundantes (escalado no zoom)
+MIN_POINT_DISTANCE = 0.65        # em unidades de cena: descarta pontos redundantes (escalado no zoom)
 ERASER_RADIUS_PX = 7.0           # raio da borracha em pixels de tela
 SCRIBBLE_ERASE_MARGIN_PX = 4.0   # margem justa da área de apagamento do rabisco
 TABLET_MOUSE_GUARD_S = 0.15      # ignora mouse "fantasma" logo após eventos de caneta
@@ -132,6 +131,10 @@ class StrokeItem(QGraphicsPathItem):
         self._poly = QPainterPath()
         self._width_buckets: dict[int, tuple[QPen, QPainterPath]] = {}
         self._last_bucket_key: int | None = None
+        self._committed_x = 0.0
+        self._committed_y = 0.0
+        # Cauda viva (x0, y0, x1, y1, width) entre o último ponto médio consolidado e a ponta atual
+        self._live_tail: tuple[float, float, float, float, float] | None = None
         self._min_x = 0.0
         self._max_x = 0.0
         self._min_y = 0.0
@@ -241,10 +244,13 @@ class StrokeItem(QGraphicsPathItem):
         """Reconstrói o QPainterPath (com curvas quadráticas suaves), os baldes de largura e o bounding rect."""
         pts = self.stroke.points
         path = QPainterPath()
+        self._live_tail = None
         if not pts:
             self._poly = path
             self._width_buckets.clear()
             self._last_bucket_key = None
+            self._committed_x = 0.0
+            self._committed_y = 0.0
             self._bounds = QRectF()
             self._bounds_padded = False
             self._shape_cache = None
@@ -268,19 +274,39 @@ class StrokeItem(QGraphicsPathItem):
             path.lineTo(pts[-1][0], pts[-1][1])
 
         self._poly = path
+        self._committed_x, self._committed_y = pts[-1][0], pts[-1][1]
         self._shape_cache = None
         self._rebuild_width_buckets()
 
     def rebuild_from_points(self, points: list[tuple[float, float, float]]) -> None:
-        """Substitui os pontos do traço (ex.: após suavização Chaikin ou Shape Snap) e consolida o QPainterPath."""
+        """Substitui os pontos do traço (ex.: após Shape Snap ou transformação) e consolida o QPainterPath."""
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         self.prepareGeometryChange()
         self.stroke.points = list(points)
         self._rebuild_path()
         self.update()
 
+    def commit_live_tail(self) -> None:
+        """Consolida o último meio-segmento vivo no caminho quadrático sem alterar a geometria visível."""
+        tail = self._live_tail
+        if tail is None:
+            return
+        tx0, ty0, tx1, ty1, w_tail = tail
+        self._live_tail = None
+        self._poly.lineTo(tx1, ty1)
+        if not self.stroke.highlighter:
+            key, bucket_path = self._bucket_for_width(w_tail)
+            if key != self._last_bucket_key:
+                bucket_path.moveTo(tx0, ty0)
+                self._last_bucket_key = key
+            bucket_path.lineTo(tx1, ty1)
+        self._committed_x = tx1
+        self._committed_y = ty1
+        self._shape_cache = None
+
     def finalize(self) -> None:
-        """Ajusta o retângulo delimitador final e ativa cache em pixmap para traços concluídos."""
+        """Consolida a cauda viva, ajusta o retângulo delimitador final e ativa cache em pixmap."""
+        self.commit_live_tail()
         if self._bounds_padded and self.stroke.points:
             self.prepareGeometryChange()
             self._bounds = self._tight_bounds()
@@ -309,12 +335,13 @@ class StrokeItem(QGraphicsPathItem):
         return self.stroke.width / 2.0 + extra
 
     def add_point(self, x: float, y: float, pressure: float) -> None:
+        """Anexa um ponto com interpolação quadrática incremental por pontos médios em tempo real."""
         pts = self.stroke.points
-        last = pts[-1] if pts else None
+        n_before = len(pts)
         pts.append((x, y, pressure))
         self._shape_cache = None
 
-        if last is None:
+        if n_before == 0:
             self._min_x = self._max_x = x
             self._min_y = self._max_y = y
             self.prepareGeometryChange()
@@ -326,6 +353,9 @@ class StrokeItem(QGraphicsPathItem):
             )
             self._bounds_padded = True
             self._poly.moveTo(x, y)
+            self._committed_x = x
+            self._committed_y = y
+            self._live_tail = None
             pad = self._pad()
             self.update(QRectF(x - pad, y - pad, 2 * pad, 2 * pad))
             return
@@ -354,17 +384,44 @@ class StrokeItem(QGraphicsPathItem):
             )
             self._bounds_padded = True
 
-        self._poly.lineTo(x, y)
-        if not self.stroke.highlighter:
-            w = self.segment_width(0.5 * (last[2] + pressure))
-            key, bucket_path = self._bucket_for_width(w)
-            if key != self._last_bucket_key:
-                bucket_path.moveTo(last[0], last[1])
-                self._last_bucket_key = key
-            bucket_path.lineTo(x, y)
-
         pad = self._pad()
-        dirty = QRectF(QPointF(last[0], last[1]), QPointF(x, y)).normalized()
+        if n_before == 1:
+            p0 = pts[0]
+            w = self.segment_width(0.5 * (p0[2] + pressure))
+            self._live_tail = (p0[0], p0[1], x, y, w)
+            dirty = QRectF(QPointF(p0[0], p0[1]), QPointF(x, y)).normalized()
+            dirty.adjust(-pad, -pad, pad, pad)
+            self.update(dirty)
+            return
+
+        # A partir do 3º ponto, consolida a curva quadrática suave até o ponto médio (ctrl, novo)
+        # e mantém apenas o último meio-segmento como cauda viva — idêntico ao caminho finalizado.
+        prev_pt = pts[-3]
+        cx, cy, cp = pts[-2]
+        mx = 0.5 * (cx + x)
+        my = 0.5 * (cy + y)
+        old_cx, old_cy = self._committed_x, self._committed_y
+
+        self._poly.quadTo(cx, cy, mx, my)
+        if not self.stroke.highlighter:
+            w_seg = self.segment_width(0.5 * (prev_pt[2] + cp))
+            key, bucket_path = self._bucket_for_width(w_seg)
+            if key != self._last_bucket_key:
+                bucket_path.moveTo(old_cx, old_cy)
+                self._last_bucket_key = key
+            bucket_path.quadTo(cx, cy, mx, my)
+
+        self._committed_x = mx
+        self._committed_y = my
+        w_tail = self.segment_width(0.5 * (cp + pressure))
+        self._live_tail = (mx, my, x, y, w_tail)
+
+        # Envoltória convexa de {old_c, ctrl, novo} cobre integralmente a cauda anterior, o quadTo e a nova cauda
+        d_min_x = min(old_cx, cx, x)
+        d_max_x = max(old_cx, cx, x)
+        d_min_y = min(old_cy, cy, y)
+        d_max_y = max(old_cy, cy, y)
+        dirty = QRectF(d_min_x, d_min_y, d_max_x - d_min_x, d_max_y - d_min_y)
         dirty.adjust(-pad, -pad, pad, pad)
         self.update(dirty)
 
@@ -400,11 +457,15 @@ class StrokeItem(QGraphicsPathItem):
             if len(pts) == 1:
                 path.addEllipse(QPointF(pts[0][0], pts[0][1]), radius, radius)
             elif pts:
+                base = self._poly
+                if self._live_tail is not None:
+                    base = QPainterPath(self._poly)
+                    base.lineTo(self._live_tail[2], self._live_tail[3])
                 stroker = QPainterPathStroker()
                 stroker.setWidth(radius * 2.0)
                 stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
                 stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-                path = stroker.createStroke(self._poly)
+                path = stroker.createStroke(base)
             self._shape_cache = path
         return self._shape_cache
 
@@ -443,7 +504,12 @@ class StrokeItem(QGraphicsPathItem):
             else:
                 painter.setPen(self._hl_pen)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawPath(self._poly)
+                if self._live_tail is not None:
+                    live_path = QPainterPath(self._poly)
+                    live_path.lineTo(self._live_tail[2], self._live_tail[3])
+                    painter.drawPath(live_path)
+                else:
+                    painter.drawPath(self._poly)
             return
 
         if len(pts) == 1:
@@ -456,6 +522,14 @@ class StrokeItem(QGraphicsPathItem):
         for pen, path in self._width_buckets.values():
             painter.setPen(pen)
             painter.drawPath(path)
+
+        if self._live_tail is not None:
+            tx0, ty0, tx1, ty1, w_tail = self._live_tail
+            key = max(1, int(round(w_tail * _WIDTH_QUANT_STEPS)))
+            entry = self._width_buckets.get(key)
+            tail_pen = entry[0] if entry is not None else self._make_pen_for_width(key / _WIDTH_QUANT_STEPS)
+            painter.setPen(tail_pen)
+            painter.drawLine(QPointF(tx0, ty0), QPointF(tx1, ty1))
 
 
 class CanvasImageItem(QGraphicsItem):
@@ -2203,18 +2277,10 @@ class DrawingCanvas(QGraphicsView):
         self._raw_points = []
         if item is None:
             return None
-        if not was_snapped and self._try_scribble_erase(item):
-            return None
-        if not was_snapped and len(item.stroke.points) >= 3:
-            if self._pen_settings.suavizacao > 0:
-                smoothed = smooth_stroke_points(
-                    item.stroke.points,
-                    self._pen_settings.suavizacao,
-                    min_distance=MIN_POINT_DISTANCE,
-                )
-                item.rebuild_from_points(smoothed)
-            else:
-                item.rebuild_from_points(item.stroke.points)
+        if not was_snapped:
+            item.commit_live_tail()
+            if self._try_scribble_erase(item):
+                return None
         if self._pulse_item is not item:
             item.finalize()
         self._items[item.stroke.id] = item

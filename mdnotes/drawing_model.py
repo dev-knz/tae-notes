@@ -665,6 +665,12 @@ def ema_step(
     return alpha * raw_x + inv * prev_x, alpha * raw_y + inv * prev_y
 
 
+_ONE_EURO_MIN_DT = 0.003   # suporta digitalizadores de até ~333 Hz (200/240/266 Hz no Windows)
+_ONE_EURO_MAX_DT = 0.25
+ONE_EURO_DEFAULT_MIN_CUTOFF = 1.65
+ONE_EURO_DEFAULT_BETA = 0.062
+
+
 def _one_euro_alpha(cutoff: float, dt: float) -> float:
     tau = 1.0 / (2.0 * math.pi * max(cutoff, 1e-6))
     return 1.0 / (1.0 + tau / max(dt, 1e-6))
@@ -675,7 +681,12 @@ class OneEuroFilter1D:
 
     __slots__ = ("min_cutoff", "beta", "d_cutoff", "_x_prev", "_dx_prev", "_t_prev", "_has_deriv")
 
-    def __init__(self, min_cutoff: float = 1.5, beta: float = 0.02, d_cutoff: float = 1.0) -> None:
+    def __init__(
+        self,
+        min_cutoff: float = ONE_EURO_DEFAULT_MIN_CUTOFF,
+        beta: float = ONE_EURO_DEFAULT_BETA,
+        d_cutoff: float = 1.0,
+    ) -> None:
         self.min_cutoff = max(0.05, float(min_cutoff))
         self.beta = max(0.0, float(beta))
         self.d_cutoff = max(0.05, float(d_cutoff))
@@ -698,7 +709,7 @@ class OneEuroFilter1D:
             self._has_deriv = False
             return self._x_prev
 
-        dt = max(0.008, min(0.25, float(timestamp) - self._t_prev))
+        dt = max(_ONE_EURO_MIN_DT, min(_ONE_EURO_MAX_DT, float(timestamp) - self._t_prev))
         dx = (float(value) - self._x_prev) / dt
         if not self._has_deriv:
             edx = dx
@@ -717,7 +728,7 @@ class OneEuroFilter1D:
 
 
 class OneEuroStrokeFilter:
-    """Filtro 1€ 2D isotrópico para coordenadas (x, y) com suavização leve de pressão em 100Hz+."""
+    """Filtro 1€ 2D isotrópico para coordenadas (x, y) com suavização leve de pressão em 100–300Hz+."""
 
     __slots__ = (
         "enabled",
@@ -737,11 +748,11 @@ class OneEuroStrokeFilter:
         self,
         *,
         enabled: bool = True,
-        min_cutoff: float = 2.4,
-        beta: float = 0.045,
+        min_cutoff: float = ONE_EURO_DEFAULT_MIN_CUTOFF,
+        beta: float = ONE_EURO_DEFAULT_BETA,
         d_cutoff: float = 1.0,
-        pressure_min_cutoff: float = 4.5,
-        pressure_beta: float = 0.8,
+        pressure_min_cutoff: float = 5.0,
+        pressure_beta: float = 1.0,
     ) -> None:
         self.enabled = bool(enabled)
         self.min_cutoff = max(0.05, float(min_cutoff))
@@ -761,22 +772,27 @@ class OneEuroStrokeFilter:
 
     @classmethod
     def from_smoothing(cls, smoothing: float) -> "OneEuroStrokeFilter":
-        """Constrói um filtro 1€ calibrado para o nível de estabilização [0, 100]."""
+        """Constrói um filtro 1€ calibrado para o nível de estabilização [0, 100].
+
+        Calibrado para digitalizadores no Windows (120–266 Hz): `min_cutoff` mais baixo
+        elimina micro-tremores em traços lentos/diagonais, enquanto `beta` responsivo
+        mantém a ponta do traço colada à caneta em movimentos rápidos sem lag perceptível.
+        """
         s = max(0.0, min(100.0, float(smoothing))) / 100.0
         if s <= 0.0:
             return cls(enabled=False)
-        # Lento: min_cutoff decai exponencialmente de ~5 Hz (suave) a ~0.55 Hz (firme)
-        # Rápido: beta eleva o corte proporcionalmente à velocidade 2D para eliminar lag
-        min_cutoff = 5.0 * (0.11 ** s)
-        beta = 0.014 + 0.046 * (1.0 - s)
-        p_cutoff = 6.0 - 3.5 * s
+        # Lento: min_cutoff decai exponencialmente de ~2.6 Hz (suave) a ~0.44 Hz (firme)
+        # Rápido: beta responsivo (0.076 -> 0.020) abre o corte de imediato para evitar lag
+        min_cutoff = 2.6 * (0.17 ** s)
+        beta = 0.020 + 0.056 * (1.0 - s)
+        p_cutoff = 5.5 - 2.5 * s
         return cls(
             enabled=True,
             min_cutoff=min_cutoff,
             beta=beta,
             d_cutoff=1.0,
             pressure_min_cutoff=p_cutoff,
-            pressure_beta=0.8,
+            pressure_beta=1.0,
         )
 
     def reset(self) -> None:
@@ -808,7 +824,7 @@ class OneEuroStrokeFilter:
             fp = self._p_filter.filter(pressure, timestamp)
             return self._x_prev, self._y_prev, max(0.0, min(1.0, fp))
 
-        dt = max(0.008, min(0.25, float(timestamp) - self._t_prev))
+        dt = max(_ONE_EURO_MIN_DT, min(_ONE_EURO_MAX_DT, float(timestamp) - self._t_prev))
         vx = (float(x) - self._x_prev) / dt
         vy = (float(y) - self._y_prev) / dt
         if not self._has_deriv:
