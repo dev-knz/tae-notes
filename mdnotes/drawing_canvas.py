@@ -657,6 +657,15 @@ class PageItem(QGraphicsItem):
             self.page.height = h
             self.update()
 
+    def set_size(self, width: float, height: float) -> None:
+        w = max(200.0, float(width))
+        h = max(200.0, float(height))
+        if abs(w - self.page.width) > 0.5 or abs(h - self.page.height) > 0.5:
+            self.prepareGeometryChange()
+            self.page.width = w
+            self.page.height = h
+            self.update()
+
     def boundingRect(self) -> QRectF:
         return QRectF(0.0, 0.0, self.page.width, self.page.height)
 
@@ -1473,6 +1482,31 @@ class DrawingCanvas(QGraphicsView):
             self._ensure_default_page()
         idx = max(0, min(int(index), len(self._pages) - 1))
         return self._pages[idx].page_id
+
+    def current_page_item(self) -> PageItem | None:
+        if not self._pages:
+            return None
+        idx = self.current_page_index
+        if 0 <= idx < len(self._pages):
+            return self._pages[idx]
+        return self._pages[0]
+
+    def page_stroke_count(self, page_id: str) -> int:
+        return sum(1 for pid in self._stroke_page.values() if pid == page_id)
+
+    def page_image_count(self, page_id: str) -> int:
+        return sum(1 for pid in self._image_page.values() if pid == page_id)
+
+    def set_page_size(self, page_id: str, width: float, height: float) -> bool:
+        """Redimensiona uma página em branco (`blank`) e realinha o caderno."""
+        pi = self._pages_by_id.get(page_id)
+        if pi is None or pi.is_pdf:
+            return False
+        pi.set_size(width, height)
+        self._relayout_pages()
+        self.resetCachedContent()
+        self.viewport().update()
+        return True
 
     def stroke_page_id(self, stroke_id: str) -> str:
         return self._stroke_page.get(stroke_id) or self.page_id_at(0)
@@ -3189,7 +3223,9 @@ class DrawingCanvas(QGraphicsView):
 
     def fit_scale(self) -> float:
         available = max(200.0, self.viewport().width() - 48.0)
-        return min(max(available / PAGE_WIDTH, MIN_SCALE), 1.6)
+        cur = self.current_page_item()
+        page_w = cur.page.width if cur is not None else PAGE_WIDTH
+        return min(max(available / max(page_w, 1.0), MIN_SCALE), 1.6)
 
     def zoom_percent(self) -> int:
         base = self.fit_scale()
@@ -3226,11 +3262,13 @@ class DrawingCanvas(QGraphicsView):
     def reset_view(self, scroll_to_top: bool = True) -> None:
         """Ajusta a página à largura visível, centraliza na horizontal e (opcionalmente) volta ao topo."""
         self._manual_zoom = False
+        cur = self.current_page_item()
+        page_w = cur.page.width if cur is not None else PAGE_WIDTH
         scale = self.fit_scale()
         if scroll_to_top:
             self.resetTransform()
             self.scale(scale, scale)
-            self.centerOn(PAGE_WIDTH / 2.0, 0.0)
+            self.centerOn(page_w / 2.0, 0.0)
             self.verticalScrollBar().setValue(self.verticalScrollBar().minimum())
         else:
             vp = self.viewport()
@@ -3240,7 +3278,7 @@ class DrawingCanvas(QGraphicsView):
             target_y = max(0.0, min(cur_y, max_y))
             self.resetTransform()
             self.scale(scale, scale)
-            self.centerOn(PAGE_WIDTH / 2.0, target_y)
+            self.centerOn(page_w / 2.0, target_y)
             if target_y <= half_view_h:
                 self.verticalScrollBar().setValue(self.verticalScrollBar().minimum())
         self.zoomChanged.emit(self.scale_factor)

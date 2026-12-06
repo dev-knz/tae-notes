@@ -743,7 +743,7 @@ QToolButton#DrawToolBtn {{
     background: transparent;
     border: 1px solid transparent;
     border-radius: 7px;
-    padding: 4px;
+    padding: 3px;
 }}
 QToolButton#DrawToolBtn:hover {{
     background: {p.hover};

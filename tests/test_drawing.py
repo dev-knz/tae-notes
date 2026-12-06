@@ -41,6 +41,7 @@ from mdnotes.drawing_view import COLOR_PALETTE_KEY, PEN_SETTINGS_KEY, DrawingVie
 from mdnotes.shape_recognition import EllipseShape, LineShape, PolygonShape, is_scribble_erase, recognize_shape
 from mdnotes.sidebar import PATH_ROLE, Sidebar
 from mdnotes.drawing_model import (
+    PAGE_WIDTH,
     DrawingFormatError,
     DrawingImage,
     PenSettings,
@@ -916,7 +917,7 @@ class DrawingViewTests(unittest.TestCase):
         v.reset_zoom_btn.click()
         self.assertEqual(v.reset_zoom_btn.text(), "100%")
         vp_center = QPointF(c.viewport().width() / 2.0, c.viewport().height() / 2.0)
-        self.assertAlmostEqual(c._to_scene(vp_center).x(), 500.0, delta=6.0)
+        self.assertAlmostEqual(c._to_scene(vp_center).x(), PAGE_WIDTH / 2.0, delta=6.0)
 
     def test_pen_popover_toggle_positioning_and_autoclose(self) -> None:
         v = self.view

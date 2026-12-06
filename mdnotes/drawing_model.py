@@ -11,12 +11,46 @@ from dataclasses import dataclass, field
 FORMAT_NAME = "taedraw"
 FORMAT_VERSION = 2
 
-# Dimensões lógicas padrão da página (proporção A4: 1000 x 1414).
-PAGE_WIDTH = 1000.0
-DEFAULT_BLANK_PAGE_HEIGHT = 1414.0
+# Dimensões lógicas padrão da página (proporção A4 ampliada: 1120 x 1584).
+PAGE_WIDTH = 1120.0
+DEFAULT_BLANK_PAGE_HEIGHT = 1584.0
 PAGE_TYPE_BLANK = "blank"
 PAGE_TYPE_PDF = "pdf"
 PAGE_TYPES: tuple[str, ...] = (PAGE_TYPE_BLANK, PAGE_TYPE_PDF)
+
+PAGE_SIZE_A4 = "a4"
+PAGE_SIZE_A3 = "a3"
+PAGE_SIZE_WIDESCREEN = "widescreen"
+ORIENTATION_PORTRAIT = "portrait"
+ORIENTATION_LANDSCAPE = "landscape"
+
+# Dimensões base em Retrato (lado_menor, lado_maior); Widescreen 16:9 em Paisagem = 1920 x 1080.
+PAGE_SIZES: dict[str, tuple[float, float]] = {
+    PAGE_SIZE_A4: (1120.0, 1584.0),
+    PAGE_SIZE_A3: (1584.0, 2240.0),
+    PAGE_SIZE_WIDESCREEN: (1080.0, 1920.0),
+}
+
+
+def page_dimensions_for(size_key: str, orientation: str = ORIENTATION_PORTRAIT) -> tuple[float, float]:
+    """Retorna `(width, height)` para o preset de tamanho e orientação informados."""
+    short_side, long_side = PAGE_SIZES.get(size_key, PAGE_SIZES[PAGE_SIZE_A4])
+    if orientation == ORIENTATION_LANDSCAPE:
+        return long_side, short_side
+    return short_side, long_side
+
+
+def detect_page_size_and_orientation(width: float, height: float) -> tuple[str | None, str]:
+    """Identifica o preset de tamanho (ou None se customizado) e a orientação de uma página."""
+    orientation = ORIENTATION_LANDSCAPE if width > height else ORIENTATION_PORTRAIT
+    short_side, long_side = (height, width) if width > height else (width, height)
+    # Compatibilidade com A4 legado (1000 x 1414)
+    if abs(short_side - 1000.0) <= 12.0 and abs(long_side - 1414.0) <= 24.0:
+        return PAGE_SIZE_A4, orientation
+    for key, (sw, sh) in PAGE_SIZES.items():
+        if abs(short_side - sw) <= 12.0 and abs(long_side - sh) <= 24.0:
+            return key, orientation
+    return None, orientation
 
 # Cores sóbrias; "ink" (preto/branco) se adapta ao tema. Valores: (claro, escuro).
 COLOR_TOKENS: dict[str, tuple[str, str]] = {
