@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Callable
 from urllib.parse import unquote
 
@@ -16,7 +16,8 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QMenu
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
-INDEX_URL = QUrl.fromLocalFile(str(WEB_DIR / "index.html"))
+INDEX_PATH = (WEB_DIR / "index.html").resolve()
+INDEX_URL = QUrl.fromLocalFile(str(INDEX_PATH))
 
 
 class _Bridge(QObject):
@@ -62,8 +63,13 @@ class _Page(QWebEnginePage):
         self._editor_view = editor_view
 
     def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame: bool) -> bool:
-        if url.isLocalFile() and url.path() == INDEX_URL.path():
-            return True
+        if url.isLocalFile():
+            try:
+                if Path(url.toLocalFile()).resolve() == INDEX_PATH:
+                    return True
+            except OSError:
+                if url.path() == INDEX_URL.path():
+                    return True
         if nav_type == QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
             self._editor_view._open_link(url.toString())
         return False
@@ -186,7 +192,7 @@ class EditorView(QWebEngineView):
             QDesktopServices.openUrl(url)
             return
 
-        if clean_path.lower().endswith(".md") or not Path(clean_path).suffix:
+        if clean_path.lower().endswith(".md") or not PureWindowsPath(clean_path).suffix:
             self.noteLinkClicked.emit(clean_path)
             return
 
@@ -304,7 +310,8 @@ class EditorView(QWebEngineView):
             self._call("setTheme", name)
 
     def set_base_dir(self, folder: Path) -> None:
-        url = QUrl.fromLocalFile(str(folder) + "/").toString()
+        base_posix = folder.resolve().as_posix()
+        url = QUrl.fromLocalFile(base_posix if base_posix.endswith("/") else f"{base_posix}/").toString()
         self._base_url = url
         if self._ready:
             self._call("setBaseUrl", url)

@@ -9,11 +9,17 @@ import shutil
 import tempfile
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from PySide6.QtCore import QFile
 
-from .drawing_model import PAGE_TYPE_PDF, dumps_document, loads_document
+from .drawing_model import (
+    PAGE_TYPE_PDF,
+    dumps_document,
+    loads_document,
+    normalize_portable_path,
+    resolve_portable_path,
+)
 from .pdf_engine import create_pdf_notebook_pages
 
 NOTE_SUFFIX = ".md"
@@ -29,7 +35,7 @@ IGNORED_DIRS = {"assets", ".assets", ".git", "__pycache__", "node_modules"}
 # Caracteres proibidos em nomes de arquivo (cobre Linux, macOS e Windows).
 _INVALID_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _DATA_URL_RE = re.compile(r"^data:image/([a-zA-Z0-9+.-]+);base64,(.+)$", re.DOTALL)
-_ASSET_REF_RE = re.compile(r"assets/([^\s)\"'<>]+)")
+_ASSET_REF_RE = re.compile(r"assets[/\\]([^\s)\"'<>]+)")
 
 # Cache em memória para busca rápida: Path -> (mtime_ns, tamanho_bytes, texto_casefold)
 _SEARCH_CACHE: dict[Path, tuple[int, int, str]] = {}
@@ -81,7 +87,7 @@ def ensure_pdf_notebook(pdf_path: Path) -> Path:
     if notebook.is_file():
         return notebook
     pages = create_pdf_notebook_pages(pdf_path, base_dir=pdf_path.parent)
-    write_note(notebook, dumps_document(pages=pages))
+    write_note(notebook, dumps_document(pages=pages, base_dir=notebook.parent))
     return notebook
 
 
@@ -168,7 +174,7 @@ def search_notes(folder: Path, query: str) -> set[Path]:
     matches: set[Path] = set()
     for note in all_notes:
         try:
-            rel = str(note.relative_to(folder).with_suffix("")).casefold()
+            rel = note.relative_to(folder).with_suffix("").as_posix().casefold()
         except ValueError:
             rel = note.stem.casefold()
         if q in rel:
@@ -206,14 +212,15 @@ def write_note(path: Path, text: str) -> bool:
         pass
 
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
         if path.exists():
-            os.chmod(tmp, path.stat().st_mode & 0o777)
-        os.replace(tmp, path)
+            os.chmod(tmp_path, path.stat().st_mode & 0o777)
+        os.replace(tmp_path, path)
         try:
             st = path.stat()
             with _CACHE_LOCK:
@@ -225,7 +232,7 @@ def write_note(path: Path, text: str) -> bool:
                 _INFINITE_CACHE.pop(path, None)
     except BaseException:
         try:
-            os.unlink(tmp)
+            tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
         raise
@@ -330,16 +337,32 @@ def _rewrite_pdf_reference(notebook_path: Path, old_pdf: Path, new_pdf: Path) ->
     except Exception:  # noqa: BLE001
         return
     changed = False
-    old_resolved = str(old_pdf.resolve())
+    base_dir = notebook_path.parent
+    old_resolved = old_pdf.resolve()
+    new_stored = normalize_portable_path(new_pdf, base_dir=base_dir)
     for page in doc.pages:
         if page.type != PAGE_TYPE_PDF or not page.pdf_path:
             continue
-        if page.pdf_path == old_pdf.name or page.pdf_path == old_resolved:
-            page.pdf_path = new_pdf.name
+        resolved = resolve_portable_path(page.pdf_path, base_dir=base_dir)
+        raw_name = PureWindowsPath(page.pdf_path).name
+        if (
+            raw_name == old_pdf.name
+            or (resolved is not None and resolved.resolve() == old_resolved)
+        ):
+            page.pdf_path = new_stored
             changed = True
     if changed:
         try:
-            write_note(notebook_path, dumps_document(background=doc.background, pages=doc.pages))
+            write_note(
+                notebook_path,
+                dumps_document(
+                    background=doc.background,
+                    pages=doc.pages,
+                    background_color=doc.background_color,
+                    mode=doc.mode,
+                    base_dir=base_dir,
+                ),
+            )
         except OSError:
             pass
 
@@ -351,7 +374,7 @@ def rename_note(path: Path, new_name: str) -> Path:
     target = path.with_name(name if is_dir else f"{name}{suffix}")
     if target == path:
         return path
-    same_file = target.exists() and path.exists() and os.path.samefile(target, path)
+    same_file = target.exists() and path.exists() and target.samefile(path)
     if target.exists() and not same_file:
         kind = _kind_label(path)
         raise NoteError(f'Já existe {kind} chamada "{name}".')
@@ -393,7 +416,7 @@ def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
         content = read_note(note_path)
     except OSError:
         return
-    referenced = set(_ASSET_REF_RE.findall(content))
+    referenced = {PureWindowsPath(m).name for m in _ASSET_REF_RE.findall(content)}
     if not referenced:
         return
 
@@ -403,7 +426,7 @@ def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
         if sibling == note_path:
             continue
         try:
-            still_used.update(_ASSET_REF_RE.findall(read_note(sibling)))
+            still_used.update(PureWindowsPath(m).name for m in _ASSET_REF_RE.findall(read_note(sibling)))
         except OSError:
             pass
 
@@ -501,7 +524,7 @@ def save_image_bytes(base_dir: Path, raw: bytes, ext: str = "png") -> str:
     stem = f"img-{stamp}"
     target = unique_path(assets_dir, stem, suffix=f".{clean_ext}")
     target.write_bytes(raw)
-    return f"assets/{target.name}"
+    return (Path("assets") / target.name).as_posix()
 
 
 def copy_image_file(base_dir: Path, src_path: Path) -> str:
@@ -539,7 +562,7 @@ def clean_orphan_assets(root_folder: Path) -> list[Path]:
             except OSError:
                 continue
             for match in _ASSET_REF_RE.findall(content):
-                referenced_names.add(Path(match).name)
+                referenced_names.add(PureWindowsPath(match).name)
 
     removed: list[Path] = []
     for directory in iter_all_dirs(root_folder):

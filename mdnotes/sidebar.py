@@ -342,7 +342,7 @@ class Sidebar(QFrame):
         label = path.stem
         try:
             rel = path.relative_to(self._root_folder) if self._root_folder else Path(path.name)
-            rel_tip = str(rel)
+            rel_tip = rel.as_posix()
             if show_rel_folder and len(rel.parts) > 1:
                 folder_prefix = " / ".join(rel.parts[:-1])
                 label = f"{path.stem}  ({folder_prefix})"
@@ -440,7 +440,7 @@ class Sidebar(QFrame):
             dir_item.setIcon(0, folder_icon)
             dir_item.setData(0, PATH_ROLE, str(sub))
             dir_item.setData(0, IS_DIR_ROLE, True)
-            dir_item.setToolTip(0, str(sub.relative_to(self._root_folder)))
+            dir_item.setToolTip(0, sub.relative_to(self._root_folder).as_posix())
             dir_item.setFlags(
                 dir_item.flags()
                 | Qt.ItemFlag.ItemIsEditable

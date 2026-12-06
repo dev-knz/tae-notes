@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from PySide6.QtCore import (
     QByteArray,
@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 
 from . import __app_name__, icons, storage, theme
 from .calendar_view import CalendarView
-from .drawing_model import DrawingFormatError
+from .drawing_model import DrawingFormatError, resolve_portable_path
 from .drawing_view import DrawingView
 from .editor import EditorView
 from .pdf_engine import PdfEngineError
@@ -337,7 +337,7 @@ class MainWindow(QMainWindow):
     def start(self) -> None:
         """Chamado após a janela aparecer: carrega a pasta salva ou pergunta."""
         saved = self.settings.value("folder", "", str)
-        folder = Path(saved) if saved else None
+        folder = Path(saved).expanduser().resolve() if saved else None
         if folder is None or not folder.is_dir():
             folder = self._ask_folder(first_run=True) or DEFAULT_FOLDER
         self.set_folder(folder)
@@ -364,7 +364,7 @@ class MainWindow(QMainWindow):
         raw = self.settings.value("pinnedNotes", [], list)
         if not isinstance(raw, list):
             return set()
-        return {Path(p) for p in raw if isinstance(p, str) and p}
+        return {Path(p).expanduser().resolve() for p in raw if isinstance(p, str) and p}
 
     def _save_pinned(self) -> None:
         self.settings.setValue("pinnedNotes", sorted(str(p) for p in self.pinned))
@@ -677,25 +677,25 @@ class MainWindow(QMainWindow):
             return None
 
         base_dir = self.current.parent if self.current else self.folder
-        raw_path = Path(href)
         candidates: list[Path] = []
-        if raw_path.is_absolute():
-            candidates.append(raw_path)
-            if raw_path.suffix.lower() != storage.NOTE_SUFFIX:
-                candidates.append(raw_path.with_suffix(storage.NOTE_SUFFIX))
-        else:
-            for root in (base_dir, self.folder):
-                c = (root / raw_path).resolve()
+        for root in (base_dir, self.folder):
+            resolved = resolve_portable_path(href, base_dir=root)
+            if resolved is None:
+                continue
+            c = resolved.resolve()
+            if c not in candidates:
                 candidates.append(c)
-                if c.suffix.lower() != storage.NOTE_SUFFIX:
-                    candidates.append(c.with_suffix(storage.NOTE_SUFFIX))
+            if c.suffix.lower() != storage.NOTE_SUFFIX:
+                with_md = c.with_suffix(storage.NOTE_SUFFIX)
+                if with_md not in candidates:
+                    candidates.append(with_md)
 
         for cand in candidates:
             if cand.is_file() and cand.suffix.lower() == storage.NOTE_SUFFIX:
                 return cand
 
         # Busca por nome (stem) case-insensitive em toda a pasta de notas
-        target_stem = raw_path.stem.casefold()
+        target_stem = PureWindowsPath(href).stem.casefold()
         for note in storage.list_notes(self.folder, recursive=True):
             if note.suffix.lower() == storage.NOTE_SUFFIX and note.stem.casefold() == target_stem:
                 return note
@@ -712,7 +712,7 @@ class MainWindow(QMainWindow):
 
         # Se a nota referenciada não existir, oferece criá-la
         base_dir = self.current.parent if self.current else self.folder
-        raw_name = Path(raw_href).stem or raw_href.strip()
+        raw_name = PureWindowsPath(raw_href.strip()).stem or raw_href.strip()
         try:
             clean_name = storage.validate_name(raw_name)
         except storage.NoteError:
@@ -750,7 +750,7 @@ class MainWindow(QMainWindow):
         title = "Escolha a pasta das suas notas" if first_run else "Escolher pasta de notas"
         start = str(self.folder or Path.home())
         chosen = QFileDialog.getExistingDirectory(self, title, start)
-        return Path(chosen) if chosen else None
+        return Path(chosen).expanduser().resolve() if chosen else None
 
     def choose_folder(self) -> None:
         folder = self._ask_folder()
@@ -832,6 +832,7 @@ class MainWindow(QMainWindow):
             pass
 
     def set_folder(self, folder: Path) -> None:
+        folder = Path(folder).expanduser().resolve()
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -851,7 +852,7 @@ class MainWindow(QMainWindow):
         self.sidebar.set_notes(notes, None)
 
         last = self.settings.value("lastNote", "", str)
-        target = Path(last) if last else None
+        target = Path(last).expanduser().resolve() if last else None
         if target not in notes:
             target = notes[0] if notes else None
         if target:
