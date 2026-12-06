@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QPointF, QRectF, Qt, QTimer, Signal
@@ -665,6 +666,60 @@ class CanvasImageItem(QGraphicsItem):
                 painter.drawRoundedRect(QRectF(pt.x() - half, pt.y() - half, hs, hs), hs * 0.25, hs * 0.25)
 
 
+_PATTERN_TILE_CACHE_MAX = 64
+_PATTERN_TILE_DPR = 2.0
+_PATTERN_TILE_CACHE: OrderedDict[tuple[str, str, str, int], QPixmap] = OrderedDict()
+
+
+def pattern_tile_pixmap(
+    background_style: str,
+    paper_hex: str,
+    grid_hex: str,
+    spacing: float = PATTERN_SPACING,
+) -> QPixmap:
+    """Retorna um tile `QPixmap` em cache LRU para pauta, grade ou pontilhado.
+
+    Renderizado em 2x DPR (ex.: 64×64 px físicos para 32×32 lógicos) para nitidez em HiDPI/zoom,
+    permitindo pintar qualquer região exposta com uma única chamada `fillRect(..., QBrush(tile))`.
+    """
+    step = max(4, int(round(float(spacing))))
+    key = (background_style, paper_hex.lower(), grid_hex.lower(), step)
+    cached = _PATTERN_TILE_CACHE.get(key)
+    if cached is not None:
+        _PATTERN_TILE_CACHE.move_to_end(key)
+        return cached
+
+    phys = int(round(step * _PATTERN_TILE_DPR))
+    tile = QPixmap(phys, phys)
+    tile.setDevicePixelRatio(_PATTERN_TILE_DPR)
+    tile.fill(QColor(paper_hex))
+
+    painter = QPainter(tile)
+    grid = QColor(grid_hex)
+    if background_style == "dots":
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(grid)
+        half = step / 2.0
+        painter.drawEllipse(QPointF(half, half), 1.2, 1.2)
+    elif background_style == "lines":
+        painter.setPen(QPen(grid, 0.85))
+        y = step - 0.5
+        painter.drawLine(QPointF(0.0, y), QPointF(float(step), y))
+    elif background_style == "grid":
+        painter.setPen(QPen(grid, 0.85))
+        pos = step - 0.5
+        painter.drawLine(QPointF(0.0, pos), QPointF(float(step), pos))
+        painter.drawLine(QPointF(pos, 0.0), QPointF(pos, float(step)))
+    painter.end()
+
+    _PATTERN_TILE_CACHE[key] = tile
+    _PATTERN_TILE_CACHE.move_to_end(key)
+    while len(_PATTERN_TILE_CACHE) > _PATTERN_TILE_CACHE_MAX:
+        _PATTERN_TILE_CACHE.popitem(last=False)
+    return tile
+
+
 class PageItem(QGraphicsItem):
     """Container visual de uma página individual (folha em branco/pautada ou página de PDF com renderização lazy)."""
 
@@ -814,45 +869,12 @@ class PageItem(QGraphicsItem):
         else:
             paper_hex = self.effective_paper_color()
             grid_hex = self.effective_grid_color()
-            painter.fillRect(exposed, QColor(paper_hex))
             bg = self.effective_background()
-            grid = QColor(grid_hex)
-            step = PATTERN_SPACING
-            if bg == "dots":
-                first_x = max(step, int(exposed.left() // step) * step)
-                first_y = max(step, int(exposed.top() // step) * step)
-                points = QPolygonF()
-                x = first_x
-                while x <= exposed.right():
-                    if 0.0 < x < self.page.width:
-                        y = first_y
-                        while y <= exposed.bottom():
-                            if 0.0 < y < self.page.height:
-                                points.append(QPointF(x, y))
-                            y += step
-                    x += step
-                if not points.isEmpty():
-                    painter.setPen(QPen(grid, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                    painter.drawPoints(points)
-            elif bg == "lines":
-                painter.setPen(QPen(grid, 0))
-                y = max(step, int(exposed.top() // step) * step)
-                while y <= exposed.bottom():
-                    if y < self.page.height:
-                        painter.drawLine(QPointF(exposed.left(), y), QPointF(exposed.right(), y))
-                    y += step
-            elif bg == "grid":
-                painter.setPen(QPen(grid, 0))
-                y = max(step, int(exposed.top() // step) * step)
-                while y <= exposed.bottom():
-                    if y < self.page.height:
-                        painter.drawLine(QPointF(exposed.left(), y), QPointF(exposed.right(), y))
-                    y += step
-                x = max(step, int(exposed.left() // step) * step)
-                while x <= exposed.right():
-                    if x < self.page.width:
-                        painter.drawLine(QPointF(x, exposed.top()), QPointF(x, exposed.bottom()))
-                    x += step
+            if bg in ("dots", "lines", "grid"):
+                tile = pattern_tile_pixmap(bg, paper_hex, grid_hex, PATTERN_SPACING)
+                painter.fillRect(exposed, QBrush(tile))
+            else:
+                painter.fillRect(exposed, QColor(paper_hex))
             border_color = grid_hex
 
         border_pen = QPen(QColor(border_color), 0)
@@ -3629,40 +3651,8 @@ class DrawingCanvas(QGraphicsView):
             grid_hex = adaptive_pattern_color(self._background_color) if self._background_color is not None else self._grid
             bg = self._background
 
-        painter.fillRect(rect, QColor(paper_hex))
-        if bg == "plain":
-            return
-
-        grid = QColor(grid_hex)
-        step = float(PATTERN_SPACING)
-        first_x = math.floor(rect.left() / step) * step
-        first_y = math.floor(rect.top() / step) * step
-
-        if bg == "dots":
-            points = QPolygonF()
-            x = first_x
-            while x <= rect.right():
-                y = first_y
-                while y <= rect.bottom():
-                    points.append(QPointF(x, y))
-                    y += step
-                x += step
-            if not points.isEmpty():
-                painter.setPen(QPen(grid, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                painter.drawPoints(points)
-        elif bg == "lines":
-            painter.setPen(QPen(grid, 0))
-            y = first_y
-            while y <= rect.bottom():
-                painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
-                y += step
-        elif bg == "grid":
-            painter.setPen(QPen(grid, 0))
-            y = first_y
-            while y <= rect.bottom():
-                painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
-                y += step
-            x = first_x
-            while x <= rect.right():
-                painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
-                x += step
+        if bg in ("dots", "lines", "grid"):
+            tile = pattern_tile_pixmap(bg, paper_hex, grid_hex, PATTERN_SPACING)
+            painter.fillRect(rect, QBrush(tile))
+        else:
+            painter.fillRect(rect, QColor(paper_hex))
