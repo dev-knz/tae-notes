@@ -891,8 +891,11 @@ class DrawingViewTests(unittest.TestCase):
 
     def test_toolbar_floats_over_canvas_in_both_themes(self) -> None:
         v = self.view
+        v.resize(1024, 768)
+        self._app.processEvents()
         for name in (theme.LIGHT, theme.DARK):
             v.apply_theme(theme.palette(name))
+            self._app.processEvents()
             self.assertFalse(v.grab().isNull())
         tb = v._toolbar
         self.assertTrue(tb.isVisible())
