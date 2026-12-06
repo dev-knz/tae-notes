@@ -6,10 +6,8 @@ barra de ferramentas e persistência ficam em `drawing_view.DrawingView`.
 
 from __future__ import annotations
 
-import atexit
 import math
 import time
-from collections import OrderedDict
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QPointF, QRectF, Qt, QTimer, Signal
@@ -39,6 +37,14 @@ from PySide6.QtWidgets import (
 )
 
 from . import storage
+from .drawing.tiles import (
+    PATTERN_SPACING,
+    _PATTERN_TILE_CACHE,
+    _PATTERN_TILE_CACHE_MAX,
+    _PATTERN_TILE_DPR,
+    clear_pattern_tile_cache,
+    pattern_tile_pixmap,
+)
 from .drawing_model import (
     BACKGROUNDS,
     DEFAULT_BACKGROUND,
@@ -94,7 +100,6 @@ LASER_DOT_FADE_DURATION_S = 0.28 # duração do fade-out do ponto principal apó
 LASER_MIN_DIST_PX = 3.0          # distância mínima em pixels de tela entre segmentos do rastro
 LASER_FALLBACK_LIGHT = "#0097b2" # ciano de alto contraste no papel claro quando a cor ativa é "ink"
 LASER_FALLBACK_DARK = "#22d3ee"  # ciano luminoso no papel escuro quando a cor ativa é "ink"
-PATTERN_SPACING = 32.0
 PAGE_GAP = 36.0                  # espaçamento vertical entre páginas consecutivas
 SCENE_MARGIN_X = 80.0
 SCENE_MIN_HEIGHT = 1800.0
@@ -666,81 +671,6 @@ class CanvasImageItem(QGraphicsItem):
             painter.setBrush(QColor(self._input_bg))
             for pt in self.corner_points().values():
                 painter.drawRoundedRect(QRectF(pt.x() - half, pt.y() - half, hs, hs), hs * 0.25, hs * 0.25)
-
-
-_PATTERN_TILE_CACHE_MAX = 64
-_PATTERN_TILE_DPR = 2.0
-_PATTERN_TILE_CACHE: OrderedDict[tuple[str, str, str, int], QPixmap] = OrderedDict()
-_PATTERN_TILE_HOOKED_APP_ID: int | None = None
-
-
-def clear_pattern_tile_cache() -> None:
-    """Esvazia o cache global de tiles `QPixmap` antes do encerramento do Qt."""
-    _PATTERN_TILE_CACHE.clear()
-
-
-atexit.register(clear_pattern_tile_cache)
-
-
-def _ensure_pattern_cache_shutdown_hook() -> None:
-    global _PATTERN_TILE_HOOKED_APP_ID
-    app = QCoreApplication.instance()
-    if app is None:
-        return
-    app_id = id(app)
-    if _PATTERN_TILE_HOOKED_APP_ID != app_id:
-        _PATTERN_TILE_HOOKED_APP_ID = app_id
-        app.aboutToQuit.connect(clear_pattern_tile_cache)
-
-
-def pattern_tile_pixmap(
-    background_style: str,
-    paper_hex: str,
-    grid_hex: str,
-    spacing: float = PATTERN_SPACING,
-) -> QPixmap:
-    """Retorna um tile `QPixmap` em cache LRU para pauta, grade ou pontilhado.
-
-    Renderizado em 2x DPR (ex.: 64×64 px físicos para 32×32 lógicos) para nitidez em HiDPI/zoom,
-    permitindo pintar qualquer região exposta com uma única chamada `fillRect(..., QBrush(tile))`.
-    """
-    _ensure_pattern_cache_shutdown_hook()
-    step = max(4, int(round(float(spacing))))
-    key = (background_style, paper_hex.lower(), grid_hex.lower(), step)
-    cached = _PATTERN_TILE_CACHE.get(key)
-    if cached is not None:
-        _PATTERN_TILE_CACHE.move_to_end(key)
-        return cached
-
-    phys = int(round(step * _PATTERN_TILE_DPR))
-    tile = QPixmap(phys, phys)
-    tile.setDevicePixelRatio(_PATTERN_TILE_DPR)
-    tile.fill(QColor(paper_hex))
-
-    painter = QPainter(tile)
-    grid = QColor(grid_hex)
-    if background_style == "dots":
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(grid)
-        half = step / 2.0
-        painter.drawEllipse(QPointF(half, half), 1.2, 1.2)
-    elif background_style == "lines":
-        painter.setPen(QPen(grid, 0.85))
-        y = step - 0.5
-        painter.drawLine(QPointF(0.0, y), QPointF(float(step), y))
-    elif background_style == "grid":
-        painter.setPen(QPen(grid, 0.85))
-        pos = step - 0.5
-        painter.drawLine(QPointF(0.0, pos), QPointF(float(step), pos))
-        painter.drawLine(QPointF(pos, 0.0), QPointF(pos, float(step)))
-    painter.end()
-
-    _PATTERN_TILE_CACHE[key] = tile
-    _PATTERN_TILE_CACHE.move_to_end(key)
-    while len(_PATTERN_TILE_CACHE) > _PATTERN_TILE_CACHE_MAX:
-        _PATTERN_TILE_CACHE.popitem(last=False)
-    return tile
 
 
 class PageItem(QGraphicsItem):
