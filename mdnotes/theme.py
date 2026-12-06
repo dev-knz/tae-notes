@@ -791,6 +791,25 @@ QToolButton#MinimapToggleBtn:checked {{
     background: {p.selected};
     border: 1px solid {p.border};
 }}
+QToolButton#MinimapZoomBtn {{
+    background: {p.input_bg};
+    color: {p.muted};
+    border: 1px solid {p.border};
+    border-radius: 5px;
+    padding: 0px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+QToolButton#MinimapZoomBtn:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+}}
+QToolButton#MinimapZoomBtn:pressed {{
+    background: {p.selected};
+}}
+QToolButton#MinimapZoomBtn:disabled {{
+    color: {p.border};
+}}
 QFrame#PenPopover, QFrame#ColorPopover, QFrame#PagePopover {{
     background: {p.input_bg};
     border: 1px solid {p.border};

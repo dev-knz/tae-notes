@@ -421,7 +421,7 @@ class PanAndHandToolTests(unittest.TestCase):
         self.assertFalse(self.view.minimap.isVisible())
         self.assertFalse(self.view.minimap_toggle_btn.isVisible())
 
-        # Em quadro infinito vazio: map_bounds usa área padrão [-2000, -2000, 4000, 4000]
+        # Em quadro infinito vazio: map_bounds usa área mínima padrão 1600x1200 [-800, -600, 1600, 1200]
         p_inf = storage.create_drawing(self.root, "InfinitoMapa", mode=MODE_INFINITE)
         self.view.load_file(p_inf)
         mm = self.view.minimap
@@ -429,6 +429,7 @@ class PanAndHandToolTests(unittest.TestCase):
         self.assertTrue(mm.isVisible())
         self.assertTrue(self.view.minimap_toggle_btn.isVisible())
         self.assertEqual(mm.map_bounds(), mm.DEFAULT_EMPTY_BOUNDS)
+        self.assertEqual((mm.map_bounds().width(), mm.map_bounds().height()), (1600.0, 1200.0))
 
         # Arrastar para muito fora da borda do minimapa faz clamp dentro de map_bounds e NUNCA altera sceneRect
         sr_before = c.scene().sceneRect()
@@ -443,7 +444,7 @@ class PanAndHandToolTests(unittest.TestCase):
         self.assertEqual(c.scene().sceneRect(), sr_before)
         self.assertEqual(mm.map_bounds(), bounds_before)
 
-        # Desenha dois traços distantes: map_bounds acompanha traços + margem fixa de 1500px
+        # Desenha dois traços distantes: map_bounds acompanha traços + margem fixa de 500px
         c.begin_stroke(QPointF(-1200.0, -800.0), 0.6)
         c.extend_stroke(QPointF(-1000.0, -700.0), 0.6)
         c.end_stroke()
@@ -453,7 +454,7 @@ class PanAndHandToolTests(unittest.TestCase):
 
         content = c.content_bounding_rect()
         assert content is not None
-        expected_bounds = content.adjusted(-1500.0, -1500.0, 1500.0, 1500.0)
+        expected_bounds = content.adjusted(-500.0, -500.0, 500.0, 500.0)
         self.assertEqual(mm.map_bounds(), expected_bounds)
 
         for tname in (theme.LIGHT, theme.DARK):
@@ -481,6 +482,32 @@ class PanAndHandToolTests(unittest.TestCase):
         cam_center = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
         self.assertAlmostEqual(cam_center.x(), expected_scene.x(), delta=30.0)
         self.assertAlmostEqual(cam_center.y(), expected_scene.y(), delta=30.0)
+
+        # Zoom interno do minimapa (+ / -) altera apenas o recorte do minimapa, nunca câmera ou sceneRect
+        cam_scale_before = c.scale_factor
+        mm.zoom_in_btn.click()
+        mm.zoom_in_btn.click()
+        self.assertEqual(mm.minimap_zoom, 1.5)
+        self.assertEqual(c.scale_factor, cam_scale_before)
+        self.assertEqual(c.scene().sceneRect(), sr_with_strokes)
+
+        # Quando minimap_zoom > 1.0, o recorte centraliza na posição atual do viewport principal
+        c.pan_to_scene_point(QPointF(1000.0, 600.0))
+        vb_zoomed = mm.view_bounds()
+        self.assertAlmostEqual(vb_zoomed.width(), expected_bounds.width() / 1.5, delta=1.0)
+        self.assertAlmostEqual(vb_zoomed.center().x(), 1000.0, delta=30.0)
+        self.assertAlmostEqual(vb_zoomed.center().y(), 600.0, delta=30.0)
+
+        # Limites de zoom (0.5x a 3.0x) e estado dos botões
+        mm.set_minimap_zoom(5.0)
+        self.assertEqual(mm.minimap_zoom, 3.0)
+        self.assertFalse(mm.zoom_in_btn.isEnabled())
+        mm.set_minimap_zoom(0.1)
+        self.assertEqual(mm.minimap_zoom, 0.5)
+        self.assertFalse(mm.zoom_out_btn.isEnabled())
+        self.assertTrue(mm.zoom_in_btn.isEnabled())
+        self.assertEqual(c.scale_factor, cam_scale_before)
+        self.assertEqual(c.scene().sceneRect(), sr_with_strokes)
 
         # Botão de ocultar/mostrar minimapa funciona
         self.view.minimap_toggle_btn.click()
