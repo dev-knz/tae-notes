@@ -6,6 +6,7 @@ barra de ferramentas e persistência ficam em `drawing_view.DrawingView`.
 
 from __future__ import annotations
 
+import atexit
 import math
 import time
 from collections import OrderedDict
@@ -146,6 +147,7 @@ class StrokeItem(QGraphicsPathItem):
         self._bounds_padded = False
         self._shape_cache: QPainterPath | None = None
         self._cached_dict: dict | None = None
+        self._order = 0
         self._snap_pulse_alpha = 0.0
         self._snap_pulse_color = "#9aa7b4"
         self.setZValue(Z_HIGHLIGHTER if stroke.highlighter else Z_PEN)
@@ -669,6 +671,26 @@ class CanvasImageItem(QGraphicsItem):
 _PATTERN_TILE_CACHE_MAX = 64
 _PATTERN_TILE_DPR = 2.0
 _PATTERN_TILE_CACHE: OrderedDict[tuple[str, str, str, int], QPixmap] = OrderedDict()
+_PATTERN_TILE_HOOKED_APP_ID: int | None = None
+
+
+def clear_pattern_tile_cache() -> None:
+    """Esvazia o cache global de tiles `QPixmap` antes do encerramento do Qt."""
+    _PATTERN_TILE_CACHE.clear()
+
+
+atexit.register(clear_pattern_tile_cache)
+
+
+def _ensure_pattern_cache_shutdown_hook() -> None:
+    global _PATTERN_TILE_HOOKED_APP_ID
+    app = QCoreApplication.instance()
+    if app is None:
+        return
+    app_id = id(app)
+    if _PATTERN_TILE_HOOKED_APP_ID != app_id:
+        _PATTERN_TILE_HOOKED_APP_ID = app_id
+        app.aboutToQuit.connect(clear_pattern_tile_cache)
 
 
 def pattern_tile_pixmap(
@@ -682,6 +704,7 @@ def pattern_tile_pixmap(
     Renderizado em 2x DPR (ex.: 64×64 px físicos para 32×32 lógicos) para nitidez em HiDPI/zoom,
     permitindo pintar qualquer região exposta com uma única chamada `fillRect(..., QBrush(tile))`.
     """
+    _ensure_pattern_cache_shutdown_hook()
     step = max(4, int(round(float(spacing))))
     key = (background_style, paper_hex.lower(), grid_hex.lower(), step)
     cached = _PATTERN_TILE_CACHE.get(key)
@@ -1281,6 +1304,8 @@ class DrawingCanvas(QGraphicsView):
         self._pages_by_id: dict[str, PageItem] = {}
         self._items: dict[str, StrokeItem] = {}
         self._stroke_page: dict[str, str] = {}
+        self._page_strokes: dict[str, set[str]] = {}
+        self._stroke_seq = 0
         self._image_items: dict[str, CanvasImageItem] = {}
         self._image_page: dict[str, str] = {}
         self._last_erased_pages: dict[str, str] = {}
@@ -1503,6 +1528,7 @@ class DrawingCanvas(QGraphicsView):
         self._scene.addItem(pi)
         self._pages.append(pi)
         self._pages_by_id[page.page_id] = pi
+        self._page_strokes.setdefault(page.page_id, set())
         self._relayout_pages()
         return pi
 
@@ -1614,6 +1640,7 @@ class DrawingCanvas(QGraphicsView):
         self._scene.addItem(pi)
         self._pages.insert(idx, pi)
         self._pages_by_id[meta.page_id] = pi
+        self._page_strokes.setdefault(meta.page_id, set())
         for img in page.images:
             self.add_image(img, page_id=meta.page_id)
         for st in page.strokes:
@@ -1644,6 +1671,7 @@ class DrawingCanvas(QGraphicsView):
             self._stroke_page.pop(st.id, None)
             if item is not None and self._pulse_item is item:
                 self._stop_snap_pulse()
+        self._page_strokes.pop(page_id, None)
         for img in snapshot.images:
             self._image_items.pop(img.id, None)
             self._image_page.pop(img.id, None)
@@ -1665,9 +1693,18 @@ class DrawingCanvas(QGraphicsView):
         self.centerOn(pi.page.width / 2.0, target_y)
         self._emit_current_page(force=True)
 
+    def _page_stroke_items(self, page_id: str) -> list[StrokeItem]:
+        """Retorna os `StrokeItem` pertencentes à página em O(k), preservando a ordem de desenho."""
+        sids = self._page_strokes.get(page_id)
+        if not sids:
+            return []
+        items = [self._items[sid] for sid in sids if sid in self._items]
+        items.sort(key=lambda it: it._order)
+        return items
+
     def _snapshot_page(self, pi: PageItem) -> DrawingPage:
         pid = pi.page_id
-        page_strokes = [item.stroke for sid, item in self._items.items() if self._stroke_page.get(sid) == pid]
+        page_strokes = [item.stroke for item in self._page_stroke_items(pid)]
         page_images = [item.image for iid, item in self._image_items.items() if self._image_page.get(iid) == pid]
         return DrawingPage(
             page_id=pid,
@@ -1689,17 +1726,13 @@ class DrawingCanvas(QGraphicsView):
         return [self._snapshot_page(pi) for pi in self._pages]
 
     def export_pages_with_cached_dicts(self) -> list[tuple[DrawingPage, tuple[dict, ...]]]:
-        """Retorna `(DrawingPage_meta, stroke_dicts)` usando o cache O(1) de cada `StrokeItem` finalizado."""
+        """Retorna `(DrawingPage_meta, stroke_dicts)` usando o índice por página e o cache O(1) de cada `StrokeItem`."""
         if not self._pages:
             self._ensure_default_page()
         out: list[tuple[DrawingPage, tuple[dict, ...]]] = []
         for pi in self._pages:
             pid = pi.page_id
-            stroke_dicts = tuple(
-                item.serialized_dict()
-                for sid, item in self._items.items()
-                if self._stroke_page.get(sid) == pid
-            )
+            stroke_dicts = tuple(item.serialized_dict() for item in self._page_stroke_items(pid))
             page_images = [
                 DrawingImage(
                     id=item.image.id,
@@ -1747,7 +1780,7 @@ class DrawingCanvas(QGraphicsView):
         return self._pages[0]
 
     def page_stroke_count(self, page_id: str) -> int:
-        return sum(1 for pid in self._stroke_page.values() if pid == page_id)
+        return len(self._page_strokes.get(page_id, ()))
 
     def page_image_count(self, page_id: str) -> int:
         return sum(1 for pid in self._image_page.values() if pid == page_id)
@@ -1900,17 +1933,29 @@ class DrawingCanvas(QGraphicsView):
     def add_stroke(self, stroke: Stroke, page_id: str | None = None) -> StrokeItem:
         """Insere um traço já pronto na página especificada (carregamento, desfazer/refazer). Não emite sinais."""
         pi = self._page_item_for(page_id)
+        prev_pid = self._stroke_page.get(stroke.id)
+        if prev_pid is not None and prev_pid != pi.page_id:
+            prev_set = self._page_strokes.get(prev_pid)
+            if prev_set is not None:
+                prev_set.discard(stroke.id)
         item = StrokeItem(stroke, pi.is_dark_surface(), parent=pi, page_id=pi.page_id)
         item.finalize()
+        self._stroke_seq += 1
+        item._order = self._stroke_seq
         self._items[stroke.id] = item
         self._stroke_page[stroke.id] = pi.page_id
+        self._page_strokes.setdefault(pi.page_id, set()).add(stroke.id)
         if stroke.points:
             self._maybe_grow_single_blank_page(pi, item.boundingRect().bottom())
         return item
 
     def remove_stroke(self, stroke_id: str) -> Stroke | None:
         item = self._items.pop(stroke_id, None)
-        self._stroke_page.pop(stroke_id, None)
+        pid = self._stroke_page.pop(stroke_id, None)
+        if pid is not None:
+            page_set = self._page_strokes.get(pid)
+            if page_set is not None:
+                page_set.discard(stroke_id)
         if item is None:
             return None
         if self._pulse_item is item:
@@ -2070,6 +2115,8 @@ class DrawingCanvas(QGraphicsView):
         self._pages_by_id.clear()
         self._items.clear()
         self._stroke_page.clear()
+        self._page_strokes.clear()
+        self._stroke_seq = 0
         self._image_items.clear()
         self._image_page.clear()
         self._last_erased_pages.clear()
@@ -2126,6 +2173,7 @@ class DrawingCanvas(QGraphicsView):
             self._scene.addItem(pi)
             self._pages.append(pi)
             self._pages_by_id[meta.page_id] = pi
+            self._page_strokes.setdefault(meta.page_id, set())
             for img in page.images:
                 self.add_image(img, page_id=meta.page_id)
             for st in page.strokes:
@@ -2407,9 +2455,12 @@ class DrawingCanvas(QGraphicsView):
             item.finalize()
         else:
             item.freeze_for_snapshot()
+        self._stroke_seq += 1
+        item._order = self._stroke_seq
         self._items[item.stroke.id] = item
         pid = pi.page_id if pi is not None else (item.page_id or self.page_id_at(0))
         self._stroke_page[item.stroke.id] = pid
+        self._page_strokes.setdefault(pid, set()).add(item.stroke.id)
         if pi is not None:
             self._maybe_grow_single_blank_page(pi, item.boundingRect().bottom())
         self.strokeAdded.emit(item.stroke)
@@ -2849,7 +2900,11 @@ class DrawingCanvas(QGraphicsView):
             pi = self._pages_by_id.get(pid)
             if pi is not None:
                 bottom = max(
-                    (it.boundingRect().bottom() for s_id, it in self._items.items() if self._stroke_page.get(s_id) == pid and it.stroke.points),
+                    (
+                        it.boundingRect().bottom()
+                        for s_id in self._page_strokes.get(pid, ())
+                        if (it := self._items.get(s_id)) is not None and it.stroke.points
+                    ),
                     default=0.0,
                 )
                 self._maybe_grow_single_blank_page(pi, bottom)
@@ -2901,8 +2956,9 @@ class DrawingCanvas(QGraphicsView):
 
         selected: list[str] = []
         pid = pi.page_id
-        for sid, item in self._items.items():
-            if self._stroke_page.get(sid) != pid:
+        for sid in self._page_strokes.get(pid, ()):
+            item = self._items.get(sid)
+            if item is None:
                 continue
             pts = item.stroke.points
             if not pts:
@@ -3112,8 +3168,9 @@ class DrawingCanvas(QGraphicsView):
         affected: list[str] = []
         min_top = float("inf")
         max_bottom = 0.0
-        for sid, item in self._items.items():
-            if self._stroke_page.get(sid) != pid:
+        for sid in self._page_strokes.get(pid, ()):
+            item = self._items.get(sid)
+            if item is None:
                 continue
             pts = item.stroke.points
             if not pts:
