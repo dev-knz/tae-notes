@@ -10,7 +10,7 @@ import math
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -109,7 +109,7 @@ SELECTION_BOX_PAD = 6.0          # folga visual discreta da caixa delimitadora d
 HANDLE_SIZE_PX = 9.0             # tamanho visual das alças de redimensionamento em pixels de tela
 _EPS = 0.01  # QRectF nulo (largura/altura 0) é ignorado por united(); usa-se tamanho mínimo
 _LIVE_BOUNDS_CHUNK = 48.0        # folga temporária durante o traço para evitar rebuild de BSP a cada ponto
-_STROKE_CACHE_MAX_AREA = 400_000.0  # área máxima em px² de cena para ativar DeviceCoordinateCache
+_STROKE_CACHE_MAX_AREA = 1_200_000.0  # área máxima em px² de cena para ativar DeviceCoordinateCache
 _WIDTH_QUANT_STEPS = 4.0         # quantização de largura em 0,25 px para agrupar segmentos em poucos QPainterPaths
 
 
@@ -148,6 +148,7 @@ class StrokeItem(QGraphicsPathItem):
         self.setZValue(Z_HIGHLIGHTER if stroke.highlighter else Z_PEN)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption, True)
+        self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         self._rebuild_path()
 
     def _make_highlighter_pen(self) -> QPen:
@@ -317,6 +318,7 @@ class StrokeItem(QGraphicsPathItem):
             self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
         else:
             self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+        self.update()
 
     def set_snap_pulse(self, alpha: float, color_hex: str | None = None) -> None:
         clamped = max(0.0, min(1.0, float(alpha)))
@@ -337,6 +339,8 @@ class StrokeItem(QGraphicsPathItem):
 
     def add_point(self, x: float, y: float, pressure: float) -> None:
         """Anexa um ponto com interpolação quadrática incremental por pontos médios em tempo real."""
+        if self.cacheMode() != QGraphicsItem.CacheMode.NoCache:
+            self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         pts = self.stroke.points
         n_before = len(pts)
         pts.append((x, y, pressure))
@@ -1199,6 +1203,7 @@ class DrawingCanvas(QGraphicsView):
             # Raster com repintura parcial e cache de fundo evita redesenhar a cena inteira a cada evento da caneta
             self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate)
             self.setCacheMode(QGraphicsView.CacheMode.CacheBackground)
+        self._configure_tablet_viewport()
 
         # Ferramenta e estilo atuais
         self._tool = TOOL_PEN
@@ -1319,6 +1324,19 @@ class DrawingCanvas(QGraphicsView):
     # Infra                                                              #
     # ------------------------------------------------------------------ #
 
+    def _configure_tablet_viewport(self) -> None:
+        """Habilita rastreamento de caneta e desativa compressão de eventos para captura real em alta frequência."""
+        QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_CompressTabletEvents, False)
+        QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_CompressHighFrequencyEvents, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_TabletTracking, True)
+        vp = self.viewport()
+        if vp is not None:
+            vp.setAttribute(Qt.WidgetAttribute.WA_TabletTracking, True)
+            if hasattr(Qt.WidgetAttribute, "WA_CompressTabletEvents"):
+                vp.setAttribute(Qt.WidgetAttribute.WA_CompressTabletEvents, False)
+            if hasattr(Qt.WidgetAttribute, "WA_NoX11EventCompression"):
+                vp.setAttribute(Qt.WidgetAttribute.WA_NoX11EventCompression, True)
+
     def _install_opengl_viewport(self) -> None:
         try:
             from PySide6.QtOpenGLWidgets import QOpenGLWidget
@@ -1330,6 +1348,7 @@ class DrawingCanvas(QGraphicsView):
             self.setViewport(gl)
             self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
             self.uses_opengl = True
+            self._configure_tablet_viewport()
         except Exception as exc:  # noqa: BLE001 - OpenGL indisponível: mantém viewport raster
             print(f"[drawing] OpenGL indisponível, usando renderização raster: {exc}")
 
@@ -2831,10 +2850,15 @@ class DrawingCanvas(QGraphicsView):
         self._lasso_drag_scale = None
         if mode == "move":
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
-        elif mode in ("tl", "br"):
-            self.viewport().setCursor(Qt.CursorShape.SizeFDiagCursor)
         else:
-            self.viewport().setCursor(Qt.CursorShape.SizeBDiagCursor)
+            for sid in self._selected_stroke_ids:
+                it = self._items.get(sid)
+                if it is not None:
+                    it.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+            if mode in ("tl", "br"):
+                self.viewport().setCursor(Qt.CursorShape.SizeFDiagCursor)
+            else:
+                self.viewport().setCursor(Qt.CursorShape.SizeBDiagCursor)
         self.strokeSelectionChanged.emit(True)
 
     def _do_lasso_drag(self, scene_pos: QPointF) -> None:
@@ -2959,6 +2983,8 @@ class DrawingCanvas(QGraphicsView):
                     it.rebuild_from_points(new_pts)
                     it.finalize()
                     changes.append((sid, old_pts, new_pts))
+                else:
+                    it.finalize()
             self._refresh_selection_box()
             if changes:
                 self.strokesTransformed.emit(changes, "Redimensionar seleção")

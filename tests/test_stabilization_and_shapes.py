@@ -8,9 +8,9 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPointF
+from PySide6.QtCore import QCoreApplication, QPointF, Qt
 from PySide6.QtGui import QPainterPath
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QGraphicsItem
 
 from mdnotes.drawing_canvas import DrawingCanvas, StrokeItem
 from mdnotes.drawing_model import (
@@ -253,6 +253,63 @@ class OneEuroAndCatmullRomTests(unittest.TestCase):
         for i in range(10):
             self.assertEqual(mono.update(i * 20.0, 0.0, 0.0, timestamp=i * 0.01), 1.0)
             self.assertEqual(hl.update(i * 20.0, 0.0, 0.2, timestamp=i * 0.01), 1.0)
+
+    def test_high_freq_tablet_capture_and_stroke_item_cache_lifecycle(self) -> None:
+        canvas = DrawingCanvas(use_opengl=False)
+        canvas.resize(800, 600)
+        canvas.show()
+        canvas.reset_view()
+        self._app.processEvents()
+        try:
+            # 1. Rastreamento de caneta ativo no canvas/viewport e compressão desativada
+            self.assertTrue(canvas.testAttribute(Qt.WidgetAttribute.WA_TabletTracking))
+            self.assertTrue(canvas.viewport().testAttribute(Qt.WidgetAttribute.WA_TabletTracking))
+            self.assertFalse(QCoreApplication.testAttribute(Qt.ApplicationAttribute.AA_CompressTabletEvents))
+            self.assertFalse(QCoreApplication.testAttribute(Qt.ApplicationAttribute.AA_CompressHighFrequencyEvents))
+
+            # 2. Durante o desenho ativo o StrokeItem permanece em NoCache; ao finalizar ativa DeviceCoordinateCache
+            canvas.begin_stroke(QPointF(100.0, 140.0), 0.5, timestamp=0.0)
+            active = canvas._current
+            self.assertIsNotNone(active)
+            assert active is not None
+            self.assertEqual(active.cacheMode(), QGraphicsItem.CacheMode.NoCache)
+            for i in range(1, 10):
+                canvas.extend_stroke(QPointF(100.0 + i * 16.0, 140.0 + i * 5.0), 0.5 + i * 0.03, timestamp=i * 0.005)
+                self.assertEqual(active.cacheMode(), QGraphicsItem.CacheMode.NoCache)
+
+            stroke = canvas.end_stroke()
+            self.assertIsNotNone(stroke)
+            assert stroke is not None
+            item = canvas._items[stroke.id]
+            self.assertEqual(item.cacheMode(), QGraphicsItem.CacheMode.DeviceCoordinateCache)
+
+            # 3. Editar cor mantém DeviceCoordinateCache e atualiza a cor renderizada
+            canvas.set_strokes_color({stroke.id: "blue"})
+            self.assertEqual(item.stroke.color, "blue")
+            self.assertEqual(item.cacheMode(), QGraphicsItem.CacheMode.DeviceCoordinateCache)
+            self.assertFalse(canvas.grab().isNull())
+
+            # 4. Redimensionar via laço desativa cache durante o arraste interativo e reativa ao concluir
+            canvas.select_strokes([stroke.id])
+            self.assertIsNotNone(canvas._selection_box)
+            assert canvas._selection_box is not None
+            br_scene = canvas._selection_box.mapToScene(canvas._selection_box.rect().bottomRight())
+            canvas._begin_lasso_drag("br", br_scene)
+            self.assertEqual(item.cacheMode(), QGraphicsItem.CacheMode.NoCache)
+            canvas._do_lasso_drag(QPointF(br_scene.x() + 45.0, br_scene.y() + 30.0))
+            canvas._end_lasso_drag()
+            self.assertEqual(item.cacheMode(), QGraphicsItem.CacheMode.DeviceCoordinateCache)
+
+            # 5. Soltar alça sem alterar escala também restaura DeviceCoordinateCache
+            br_scene2 = canvas._selection_box.mapToScene(canvas._selection_box.rect().bottomRight())
+            canvas._begin_lasso_drag("br", br_scene2)
+            self.assertEqual(item.cacheMode(), QGraphicsItem.CacheMode.NoCache)
+            canvas._end_lasso_drag()
+            self.assertEqual(item.cacheMode(), QGraphicsItem.CacheMode.DeviceCoordinateCache)
+        finally:
+            canvas.close()
+            canvas.deleteLater()
+            self._app.processEvents()
 
 
 class ShapeRecognitionPrecisionTests(unittest.TestCase):

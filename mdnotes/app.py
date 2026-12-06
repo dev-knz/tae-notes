@@ -126,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
         return uninstall_desktop_entry()
 
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
+    QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_CompressTabletEvents, False)
+    QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_CompressHighFrequencyEvents, False)
     QCoreApplication.setOrganizationName(ORG_NAME)
     QCoreApplication.setApplicationName(APP_SETTINGS_NAME)
     QCoreApplication.setApplicationVersion(__version__)
