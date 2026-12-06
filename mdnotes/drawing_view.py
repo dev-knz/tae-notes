@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -9,6 +10,7 @@ from PySide6.QtCore import (
     QByteArray,
     QEvent,
     QIODevice,
+    QMimeData,
     QPoint,
     QPointF,
     QRectF,
@@ -67,6 +69,7 @@ from .drawing_model import (
     WIDTH_HIGHLIGHTER,
     WIDTH_MEDIUM,
     WIDTH_THIN,
+    DrawingFormatError,
     DrawingImage,
     DrawingPage,
     PenSettings,
@@ -77,6 +80,7 @@ from .drawing_model import (
     loads_document,
     new_image_id,
     new_page_id,
+    new_stroke_id,
     normalize_palette_slot,
     resolve_color,
 )
@@ -87,6 +91,7 @@ from .theme import DARK, Palette
 AUTOSAVE_DEBOUNCE_MS = 700
 PEN_SETTINGS_KEY = "drawingPenSettings"
 COLOR_PALETTE_KEY = "drawingColorPalette"
+STROKES_CLIPBOARD_MIME = "application/x-taenotes-strokes"
 
 COLOR_LABELS = {
     "ink": "Preto / Branco (adapta ao tema)",
@@ -154,6 +159,31 @@ class _StrokeGeometryCommand(QUndoCommand):
 
     def undo(self) -> None:
         self._canvas.set_strokes_points(self._old_points)
+
+
+class _StrokeColorCommand(QUndoCommand):
+    """Comando de desfazer/refazer para alteração em lote da cor de traços selecionados."""
+
+    def __init__(
+        self,
+        canvas: DrawingCanvas,
+        old_colors: dict[str, str],
+        new_color: str,
+    ) -> None:
+        super().__init__("Alterar cor da seleção")
+        self._canvas = canvas
+        self._old_colors = dict(old_colors)
+        self._new_colors = {sid: new_color for sid in old_colors}
+        self._first = True
+
+    def redo(self) -> None:
+        if self._first:
+            self._first = False
+            return
+        self._canvas.set_strokes_color(self._new_colors)
+
+    def undo(self) -> None:
+        self._canvas.set_strokes_color(self._old_colors)
 
 
 class _ImageChangeCommand(QUndoCommand):
@@ -377,6 +407,8 @@ class DrawingView(QWidget):
         self._editing_color_slot: int = 0
         self._color_popover_anchor: QWidget | None = None
         self._palette_dirty: bool = False
+        self._paste_repeat_count: int = 0
+        self._last_copied_page_id: str | None = None
 
         self.canvas = DrawingCanvas(self, use_opengl=use_opengl)
         self._undo = QUndoStack(self)
@@ -386,11 +418,15 @@ class DrawingView(QWidget):
         self.canvas.strokeAdded.connect(self._on_stroke_added)
         self.canvas.strokesErased.connect(self._on_strokes_erased)
         self.canvas.strokesTransformed.connect(self._on_strokes_transformed)
+        self.canvas.strokeSelectionChanged.connect(self._update_selection_bar)
+        self.canvas.strokeDeleteRequested.connect(self.delete_selected_strokes)
         self.canvas.imageAdded.connect(self._on_image_added)
         self.canvas.imageRemoved.connect(self._on_image_removed)
         self.canvas.imageTransformed.connect(self._on_image_transformed)
         self.canvas.imageFilesDropped.connect(self._on_image_files_dropped)
         self.canvas.zoomChanged.connect(self._update_zoom_label)
+        self.canvas.verticalScrollBar().valueChanged.connect(self._update_selection_bar)
+        self.canvas.horizontalScrollBar().valueChanged.connect(self._update_selection_bar)
         self.canvas.currentPageChanged.connect(self._on_current_page_changed)
         self.canvas.interactionStarted.connect(self.hide_pen_popover)
         self.canvas.interactionStarted.connect(self.hide_color_popover)
@@ -402,6 +438,7 @@ class DrawingView(QWidget):
         layout.addWidget(self.canvas, 1)
 
         self._build_toolbar()
+        self._build_selection_bar()
         self._build_pen_popover()
         self._build_color_popover()
         self._build_shortcuts()
@@ -581,6 +618,96 @@ class DrawingView(QWidget):
         self._toolbar.adjustSize()
         self._toolbar.raise_()
 
+    def _build_selection_bar(self) -> None:
+        """Mini barra flutuante embutida (overlay QFrame, sem Qt.Popup) acima da caixa de seleção."""
+        self.selection_bar = QFrame(self)
+        self.selection_bar.setObjectName("SelectionActionBar")
+        row = QHBoxLayout(self.selection_bar)
+        row.setContentsMargins(5, 3, 5, 3)
+        row.setSpacing(2)
+
+        self.selection_color_btns: list[QToolButton] = []
+        for idx in range(len(DEFAULT_PALETTE_SLOTS)):
+            btn = QToolButton(self.selection_bar)
+            btn.setObjectName("DrawToolBtn")
+            btn.setAutoRaise(True)
+            btn.setIconSize(QSize(14, 14))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.clicked.connect(lambda _=False, i=idx: self._on_selection_color_slot_clicked(i))
+            self.selection_color_btns.append(btn)
+            row.addWidget(btn)
+
+        sep = QFrame(self.selection_bar)
+        sep.setObjectName("DrawToolbarSep")
+        sep.setFixedSize(1, 16)
+        row.addWidget(sep)
+
+        self.selection_duplicate_btn = QToolButton(self.selection_bar)
+        self.selection_duplicate_btn.setObjectName("DrawToolBtn")
+        self.selection_duplicate_btn.setAutoRaise(True)
+        self.selection_duplicate_btn.setIconSize(QSize(14, 14))
+        self.selection_duplicate_btn.setToolTip("Duplicar seleção  (Ctrl+D)")
+        self.selection_duplicate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.selection_duplicate_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.selection_duplicate_btn.clicked.connect(self.duplicate_selected_strokes)
+        row.addWidget(self.selection_duplicate_btn)
+
+        self.selection_delete_btn = QToolButton(self.selection_bar)
+        self.selection_delete_btn.setObjectName("DrawToolBtn")
+        self.selection_delete_btn.setAutoRaise(True)
+        self.selection_delete_btn.setIconSize(QSize(14, 14))
+        self.selection_delete_btn.setToolTip("Excluir seleção  (Delete)")
+        self.selection_delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.selection_delete_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.selection_delete_btn.clicked.connect(self.delete_selected_strokes)
+        row.addWidget(self.selection_delete_btn)
+
+        self.selection_bar.adjustSize()
+        self.selection_bar.hide()
+
+    def _on_selection_color_slot_clicked(self, slot_index: int) -> None:
+        if 0 <= slot_index < len(self._color_slots):
+            self.recolor_selected_strokes(self._color_slots[slot_index])
+
+    def _update_selection_bar(self, *_args) -> None:
+        if not hasattr(self, "selection_bar"):
+            return
+        if not self.canvas.has_stroke_selection or self.canvas.is_lasso_dragging:
+            self.selection_bar.hide()
+            return
+        vp_rect = self.canvas.selection_viewport_rect()
+        if vp_rect is None or vp_rect.isNull():
+            self.selection_bar.hide()
+            return
+
+        vp = self.canvas.viewport()
+        top_left = vp.mapTo(self, vp_rect.topLeft().toPoint())
+        bottom_right = vp.mapTo(self, vp_rect.bottomRight().toPoint())
+        # Oculta se a caixa estiver completamente fora da área visível
+        if bottom_right.y() < 0 or top_left.y() > self.height() or bottom_right.x() < 0 or top_left.x() > self.width():
+            self.selection_bar.hide()
+            return
+
+        self.selection_bar.adjustSize()
+        bw = self.selection_bar.width()
+        bh = self.selection_bar.height()
+        cx = (top_left.x() + bottom_right.x()) // 2
+        x = max(8, min(cx - bw // 2, max(8, self.width() - bw - 8)))
+
+        toolbar_bottom = self._toolbar.y() + self._toolbar.height() + 8
+        above_y = top_left.y() - bh - 10
+        if above_y >= toolbar_bottom:
+            y = above_y
+        else:
+            below_y = bottom_right.y() + 10
+            y = min(below_y, max(toolbar_bottom, self.height() - bh - 8))
+        y = max(8, min(y, max(8, self.height() - bh - 8)))
+
+        self.selection_bar.move(x, y)
+        self.selection_bar.show()
+        self.selection_bar.raise_()
+
     def _build_pen_popover(self) -> None:
         self.pen_popover = PenSettingsPopover(self)
         self.pen_popover.hide()
@@ -598,6 +725,8 @@ class DrawingView(QWidget):
             ("Ctrl+Z", self.undo),
             ("Ctrl+Y", self.redo),
             ("Ctrl+Shift+Z", self.redo),
+            ("Ctrl+C", self.copy_selected_strokes),
+            ("Ctrl+D", self.duplicate_selected_strokes),
             ("Ctrl+V", self.paste_from_clipboard),
         ):
             sc = QShortcut(QKeySequence(keys), self)
@@ -613,6 +742,7 @@ class DrawingView(QWidget):
             self._reposition_pen_popover()
         if hasattr(self, "color_popover") and self.color_popover.isVisible():
             self._reposition_color_popover()
+        self._update_selection_bar()
 
     def _reposition_pen_popover(self) -> None:
         self.pen_popover.adjustSize()
@@ -771,12 +901,14 @@ class DrawingView(QWidget):
     def hideEvent(self, event) -> None:
         self.hide_pen_popover()
         self.hide_color_popover()
+        self.selection_bar.hide()
         self.canvas.clear_laser()
         super().hideEvent(event)
 
     def closeEvent(self, event) -> None:
         self.hide_pen_popover()
         self.hide_color_popover()
+        self.selection_bar.hide()
         self.canvas.clear_laser()
         super().closeEvent(event)
 
@@ -848,12 +980,19 @@ class DrawingView(QWidget):
     def _refresh_color_slot_button(self, slot_index: int) -> None:
         slot_val = self._color_slots[slot_index]
         resolved = resolve_color(slot_val, self._is_dark())
+        icon = _swatch_icon(resolved, self._swatch_border_hex())
         btn = self.color_slot_buttons[slot_index]
-        btn.setIcon(_swatch_icon(resolved, self._swatch_border_hex()))
+        btn.setIcon(icon)
         if slot_val in COLOR_LABELS:
             btn.setToolTip(f"Cor: {COLOR_LABELS[slot_val]}  (duplo clique para personalizar)")
+            sel_tip = f"Aplicar cor à seleção: {COLOR_LABELS[slot_val]}"
         else:
             btn.setToolTip(f"Cor personalizada: {slot_val.upper()}  (duplo clique para editar)")
+            sel_tip = f"Aplicar cor à seleção: {slot_val.upper()}"
+        if hasattr(self, "selection_color_btns") and 0 <= slot_index < len(self.selection_color_btns):
+            sel_btn = self.selection_color_btns[slot_index]
+            sel_btn.setIcon(icon)
+            sel_btn.setToolTip(sel_tip)
 
     def _refresh_all_color_slot_buttons(self) -> None:
         for idx in range(len(self._color_slots)):
@@ -1057,14 +1196,182 @@ class DrawingView(QWidget):
         pm = QPixmap(str(self._path.parent / rel_src))
         return self._place_image_item(rel_src, pm, center=center)
 
-    def paste_from_clipboard(self) -> bool:
-        """Cola imagem (ou arquivo de imagem) da área de transferência no canvas (Ctrl+V)."""
-        if self._path is None:
+    # ------------------------------------------------------------------ #
+    # Ações da seleção do laço (cor, duplicar, excluir, copiar/colar)    #
+    # ------------------------------------------------------------------ #
+
+    def recolor_selected_strokes(self, color: str) -> bool:
+        """Aplica `color` a todos os traços selecionados em um único comando desfazível."""
+        strokes = self.canvas.selected_strokes()
+        if not strokes:
+            return False
+        old_colors = {s.id: s.color for s in strokes if s.color != color}
+        if not old_colors:
+            return False
+        self.canvas.set_strokes_color({sid: color for sid in old_colors})
+        self._undo.push(_StrokeColorCommand(self.canvas, old_colors, color))
+        return True
+
+    def duplicate_selected_strokes(self, offset_x: float = 20.0, offset_y: float = 20.0) -> list[Stroke]:
+        """Duplica todos os traços selecionados levemente deslocados e seleciona a cópia (Ctrl+D)."""
+        strokes = self.canvas.selected_strokes()
+        if not strokes:
+            return []
+        pid = self.canvas.selection_page_id or self.canvas.stroke_page_id(strokes[0].id)
+        page_w, page_h, can_grow = self.canvas.page_dimensions(pid)
+
+        all_pts = [pt for s in strokes for pt in s.points]
+        if not all_pts:
+            return []
+        min_x = min(p[0] for p in all_pts)
+        max_x = max(p[0] for p in all_pts)
+        min_y = min(p[1] for p in all_pts)
+        max_y = max(p[1] for p in all_pts)
+
+        dx = offset_x if (max_x + offset_x <= page_w) else max(-min_x, page_w - max_x)
+        if can_grow or (max_y + offset_y <= page_h):
+            dy = offset_y
+        else:
+            dy = max(-min_y, page_h - max_y)
+
+        added: list[tuple[str, Stroke]] = []
+        new_strokes: list[Stroke] = []
+        for s in strokes:
+            copy_stroke = Stroke(
+                id=new_stroke_id(),
+                color=s.color,
+                width=s.width,
+                highlighter=s.highlighter,
+                points=[(x + dx, y + dy, p) for x, y, p in s.points],
+            )
+            self.canvas.add_stroke(copy_stroke, page_id=pid)
+            added.append((pid, copy_stroke))
+            new_strokes.append(copy_stroke)
+
+        self._undo.push(_StrokeChangeCommand(self.canvas, added, [], "Duplicar seleção"))
+        self.canvas.select_strokes([s.id for s in new_strokes], page_id=pid)
+        return new_strokes
+
+    def delete_selected_strokes(self) -> list[Stroke]:
+        """Remove todos os traços selecionados em uma única ação desfazível (Delete / Backspace)."""
+        strokes = self.canvas.selected_strokes()
+        if not strokes:
+            return []
+        removed: list[tuple[str, Stroke]] = []
+        ids_to_remove = [(s.id, self.canvas.stroke_page_id(s.id)) for s in strokes]
+        self.canvas.clear_stroke_selection()
+        for sid, pid in ids_to_remove:
+            removed_stroke = self.canvas.remove_stroke(sid)
+            if removed_stroke is not None:
+                removed.append((pid, removed_stroke))
+        if not removed:
+            return []
+        self._undo.push(_StrokeChangeCommand(self.canvas, [], removed, "Excluir seleção"))
+        return [s for _pid, s in removed]
+
+    def copy_selected_strokes(self) -> bool:
+        """Copia os traços selecionados para a área de transferência (Ctrl+C)."""
+        strokes = self.canvas.selected_strokes()
+        if not strokes:
             return False
         clipboard = QApplication.clipboard()
         if clipboard is None:
             return False
+        pid = self.canvas.selection_page_id or self.canvas.stroke_page_id(strokes[0].id)
+        payload = {
+            "page_id": pid,
+            "strokes": [s.to_dict() for s in strokes],
+        }
+        mime = QMimeData()
+        mime.setData(STROKES_CLIPBOARD_MIME, QByteArray(json.dumps(payload, ensure_ascii=False).encode("utf-8")))
+        clipboard.setMimeData(mime)
+        self._paste_repeat_count = 0
+        self._last_copied_page_id = pid
+        return True
+
+    def _paste_strokes_from_mime(self, mime: QMimeData) -> bool:
+        if not mime.hasFormat(STROKES_CLIPBOARD_MIME):
+            return False
+        try:
+            raw = bytes(mime.data(STROKES_CLIPBOARD_MIME)).decode("utf-8")
+            parsed = json.loads(raw)
+            raw_strokes = parsed.get("strokes", [])
+            if not isinstance(raw_strokes, list) or not raw_strokes:
+                return False
+            source_strokes = [Stroke.from_dict(item) for item in raw_strokes]
+            source_pid = str(parsed.get("page_id") or "")
+        except (UnicodeDecodeError, ValueError, TypeError, DrawingFormatError):
+            return False
+
+        all_pts = [pt for s in source_strokes for pt in s.points]
+        if not all_pts:
+            return False
+
+        target_pid = self.canvas.page_id_at(self.canvas.current_page_index)
+        page_w, page_h, can_grow = self.canvas.page_dimensions(target_pid)
+        min_x = min(p[0] for p in all_pts)
+        max_x = max(p[0] for p in all_pts)
+        min_y = min(p[1] for p in all_pts)
+        max_y = max(p[1] for p in all_pts)
+        span_w = max_x - min_x
+        span_h = max_y - min_y
+
+        if target_pid == source_pid:
+            self._paste_repeat_count += 1
+            step = 20.0 * self._paste_repeat_count
+            dx = step
+            dy = step
+        else:
+            # Ao colar em outra página, posiciona centralizado na área visível da página alvo
+            self._paste_repeat_count = 0
+            center_scene = self.canvas.visible_center_scene()
+            _pid, local_center, _pw, _ph = self.canvas.scene_pos_to_page_local(center_scene)
+            if _pid != target_pid:
+                local_center = QPointF(page_w / 2.0, page_h / 2.0)
+            cx = 0.5 * (min_x + max_x)
+            cy = 0.5 * (min_y + max_y)
+            dx = local_center.x() - cx
+            dy = local_center.y() - cy
+
+        # Clamp gentil dentro dos limites da página alvo
+        if span_w <= page_w:
+            dx = min(max(dx, -min_x), page_w - max_x)
+        else:
+            dx = max(dx, -min_x)
+        dy = max(dy, -min_y)
+        if not can_grow and span_h <= page_h:
+            dy = min(dy, page_h - max_y)
+
+        added: list[tuple[str, Stroke]] = []
+        new_ids: list[str] = []
+        for s in source_strokes:
+            pasted = Stroke(
+                id=new_stroke_id(),
+                color=s.color,
+                width=s.width,
+                highlighter=s.highlighter,
+                points=[(x + dx, y + dy, p) for x, y, p in s.points],
+            )
+            self.canvas.add_stroke(pasted, page_id=target_pid)
+            added.append((target_pid, pasted))
+            new_ids.append(pasted.id)
+
+        self._undo.push(_StrokeChangeCommand(self.canvas, added, [], "Colar traços"))
+        if self.canvas.tool != TOOL_LASSO:
+            self.set_tool(TOOL_LASSO)
+        self.canvas.select_strokes(new_ids, page_id=target_pid)
+        return True
+
+    def paste_from_clipboard(self) -> bool:
+        """Cola traços selecionados ou imagem da área de transferência no canvas (Ctrl+V)."""
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return False
         mime = clipboard.mimeData()
+        if mime is not None and self._paste_strokes_from_mime(mime):
+            return True
+        if self._path is None:
+            return False
         if mime is not None and mime.hasUrls():
             inserted = False
             base_center = self.canvas.visible_center_scene()
@@ -1336,6 +1643,8 @@ class DrawingView(QWidget):
         self.invert_pdf_btn.setIcon(icons.icon("contrast", strong))
         self.export_pdf_btn.setIcon(icons.icon("download", strong))
         self.reset_zoom_btn.setIcon(icons.icon("rotate_ccw", p.muted))
+        self.selection_duplicate_btn.setIcon(icons.icon("copy", strong, size=14))
+        self.selection_delete_btn.setIcon(icons.icon("trash", strong, size=14))
         self._refresh_all_color_slot_buttons()
         self.color_picker_btn.setIcon(_color_wheel_icon(p.border))
         self.width_btns["thin"].setIcon(_width_icon(strong, 1.4, False))

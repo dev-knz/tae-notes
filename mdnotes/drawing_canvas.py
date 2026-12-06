@@ -967,6 +967,7 @@ class DrawingCanvas(QGraphicsView):
     strokesErased = Signal(object)                 # list[Stroke] apagados em um gesto de borracha
     strokesTransformed = Signal(object, str)       # (list[(id, old_pts, new_pts)], descrição)
     strokeSelectionChanged = Signal(bool)          # True quando há traços selecionados via laço
+    strokeDeleteRequested = Signal()               # Delete/Backspace pressionado com traços selecionados
     imageAdded = Signal(object)                    # DrawingImage inserida/colada
     imageRemoved = Signal(object)                  # DrawingImage removida
     imageTransformed = Signal(str, object, object) # (id, old_rect, new_rect)
@@ -2221,6 +2222,15 @@ class DrawingCanvas(QGraphicsView):
     def selected_stroke_ids(self) -> list[str]:
         return list(self._selected_stroke_ids)
 
+    def selected_strokes(self) -> list[Stroke]:
+        return [self._items[sid].stroke for sid in self._selected_stroke_ids if sid in self._items]
+
+    def page_dimensions(self, page_id: str | None) -> tuple[float, float, bool]:
+        """Retorna `(largura, altura, pode_crescer_verticalmente)` da página."""
+        pi = self._page_item_for(page_id)
+        can_grow = len(self._pages) == 1 and not pi.is_pdf
+        return pi.page.width, pi.page.height, can_grow
+
     @property
     def selection_page_id(self) -> str | None:
         return self._selection_page_id
@@ -2830,10 +2840,15 @@ class DrawingCanvas(QGraphicsView):
                     self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
             event.accept()
             return
-        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self._selected_image_id is not None:
-            self.delete_selected_image()
-            event.accept()
-            return
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            if self._selected_stroke_ids:
+                self.strokeDeleteRequested.emit()
+                event.accept()
+                return
+            if self._selected_image_id is not None:
+                self.delete_selected_image()
+                event.accept()
+                return
         if event.key() == Qt.Key.Key_Escape:
             if self._selected_stroke_ids or self._lasso_path_item is not None:
                 self._cancel_lasso_path()

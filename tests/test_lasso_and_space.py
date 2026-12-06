@@ -166,6 +166,93 @@ class LassoSelectTests(unittest.TestCase):
         )
         self.assertAlmostEqual(restored_span_x, orig_span_x, delta=0.5)
 
+    def test_selection_action_bar_overlay_recolor_duplicate_delete_and_undo(self) -> None:
+        self._add_sample_strokes()
+        # Overlay embutido QFrame (nunca Qt.Popup)
+        self.assertIs(self.view.selection_bar.parent(), self.view)
+        self.assertFalse(bool(self.view.selection_bar.windowFlags() & Qt.WindowType.Popup))
+        self.assertTrue(self.view.selection_bar.isHidden())
+
+        self._draw_lasso_polygon([
+            (80.0, 80.0),
+            (200.0, 80.0),
+            (200.0, 180.0),
+            (80.0, 180.0),
+        ])
+        self.assertFalse(self.view.selection_bar.isHidden())
+
+        # Trocar cor em lote via botão da barra (slot 2 = green)
+        self.view.selection_color_btns[2].click()
+        self.assertEqual(self.canvas._items["s1"].stroke.color, "green")
+        self.assertEqual(self.canvas._items["s2"].stroke.color, "green")
+        self.view.undo()
+        self.assertEqual(self.canvas._items["s1"].stroke.color, "ink")
+        self.assertEqual(self.canvas._items["s2"].stroke.color, "blue")
+        self.view.redo()
+        self.assertEqual(self.canvas._items["s1"].stroke.color, "green")
+        self.assertEqual(self.canvas._items["s2"].stroke.color, "green")
+
+        # Duplicar seleção (Ctrl+D)
+        self.assertEqual(self.canvas.stroke_count, 3)
+        dups = self.view.duplicate_selected_strokes()
+        self.assertEqual(len(dups), 2)
+        self.assertEqual(self.canvas.stroke_count, 5)
+        self.assertEqual(set(self.canvas.selected_stroke_ids), {d.id for d in dups})
+        # Verifica deslocamento para baixo/direita
+        orig_x0, orig_y0, _ = self.canvas._items["s1"].stroke.points[0]
+        dup_s1 = next(d for d in dups if len(d.points) == 3)
+        self.assertGreater(dup_s1.points[0][0], orig_x0)
+        self.assertGreater(dup_s1.points[0][1], orig_y0)
+
+        # Excluir seleção duplicada em uma única ação desfazível
+        removed = self.view.delete_selected_strokes()
+        self.assertEqual(len(removed), 2)
+        self.assertEqual(self.canvas.stroke_count, 3)
+        self.assertFalse(self.canvas.has_stroke_selection)
+        self.assertTrue(self.view.selection_bar.isHidden())
+
+        # Desfazer restaura os dois traços removidos de uma vez
+        self.view.undo()
+        self.assertEqual(self.canvas.stroke_count, 5)
+
+    def test_copy_and_paste_strokes_across_pages_with_undo(self) -> None:
+        self._add_sample_strokes()
+        self._draw_lasso_polygon([
+            (80.0, 80.0),
+            (200.0, 80.0),
+            (200.0, 180.0),
+            (80.0, 180.0),
+        ])
+        self.assertTrue(self.view.copy_selected_strokes())
+
+        # Cola na mesma página
+        self.assertTrue(self.view.paste_from_clipboard())
+        self.assertEqual(self.canvas.stroke_count, 5)
+        p1_id = self.canvas.page_id_at(0)
+        self.assertEqual(self.canvas.selection_page_id, p1_id)
+
+        # Insere segunda página e navega até ela
+        page2 = self.view.insert_blank_page_after_current()
+        self.canvas.scroll_to_page(1)
+        self.assertEqual(self.canvas.page_id_at(self.canvas.current_page_index), page2.page_id)
+
+        # Cola na página 2
+        self.assertTrue(self.view.paste_from_clipboard())
+        self.assertEqual(self.canvas.stroke_count, 7)
+        self.assertEqual(self.canvas.selection_page_id, page2.page_id)
+        for sid in self.canvas.selected_stroke_ids:
+            self.assertEqual(self.canvas.stroke_page_id(sid), page2.page_id)
+
+        # Salva e recarrega para garantir persistência correta por página
+        self.assertTrue(self.view.flush())
+        reloaded = loads_document(storage.read_note(self.drawing_path))
+        self.assertEqual(len(reloaded.pages), 2)
+        self.assertEqual(len(reloaded.pages[1].strokes), 2)
+
+        # Ctrl+Z desfaz a colagem na página 2 em uma única operação
+        self.view.undo()
+        self.assertEqual(self.canvas.stroke_count, 5)
+
 
 if __name__ == "__main__":
     unittest.main()
