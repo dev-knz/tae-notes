@@ -189,8 +189,9 @@ class Sidebar(QFrame):
             lambda: self.newDrawingRequested.emit(self.target_directory())
         )
 
-        self.new_infinite_btn = QToolButton()
-        self.new_infinite_btn.setToolTip("Novo quadro infinito (tela livre sem limites)")
+        self.new_infinite_btn = QPushButton("Quadro infinito")
+        self.new_infinite_btn.setObjectName("SidebarAction")
+        self.new_infinite_btn.setToolTip("Criar quadro infinito (tela livre sem limites)")
         self.new_infinite_btn.setIconSize(QSize(15, 15))
         self.new_infinite_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_infinite_btn.clicked.connect(
@@ -222,12 +223,11 @@ class Sidebar(QFrame):
         new_row.setSpacing(2)
         new_row.addWidget(self.new_btn, 1)
         new_row.addWidget(self.new_drawing_btn, 1)
-        new_row.addWidget(self.new_infinite_btn)
 
         tools_row = QHBoxLayout()
-        tools_row.setContentsMargins(8, 0, 8, 6)
+        tools_row.setContentsMargins(8, 2, 8, 6)
         tools_row.setSpacing(2)
-        tools_row.addStretch(1)
+        tools_row.addWidget(self.new_infinite_btn, 1)
         tools_row.addWidget(self.new_folder_btn)
         tools_row.addWidget(self.rename_btn)
         tools_row.addWidget(self.delete_btn)

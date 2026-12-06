@@ -270,7 +270,6 @@ class MainWindow(QMainWindow):
         self.drawing_view.metaChanged.connect(self._on_drawing_meta)
         self.drawing_view.aboutToSave.connect(self._on_drawing_about_to_save)
         self.drawing_view.saveFailed.connect(self._on_drawing_save_failed)
-        self.drawing_view.modeChanged.connect(self._on_drawing_mode_changed)
 
         self.central_stack = QStackedWidget()
         self.central_stack.addWidget(self.editor)
@@ -1093,9 +1092,6 @@ class MainWindow(QMainWindow):
 
     def new_infinite_drawing(self, target_dir: Path | None = None) -> None:
         self.new_drawing(target_dir, mode="infinite")
-
-    def _on_drawing_mode_changed(self, path: Path, mode: str) -> None:
-        self.sidebar.refresh_item_icon(path, is_infinite=(mode == "infinite"))
 
     def new_subfolder(self, target_dir: Path | None = None) -> None:
         if not self.folder:

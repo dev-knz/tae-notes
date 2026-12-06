@@ -66,8 +66,6 @@ from .drawing_model import (
     DEFAULT_BLANK_PAGE_HEIGHT,
     DEFAULT_PALETTE_SLOTS,
     HIGHLIGHTER_ALPHA,
-    MODE_INFINITE,
-    MODE_PAGED,
     ORIENTATION_LANDSCAPE,
     ORIENTATION_PORTRAIT,
     PAGE_SIZE_A3,
@@ -478,7 +476,6 @@ class PageStylePopover(QFrame):
     customColorRequested = Signal()
     pageSizeSelected = Signal(str)      # "a4", "a3", "widescreen"
     orientationSelected = Signal(str)   # "portrait", "landscape"
-    modeSelected = Signal(str)          # "paged", "infinite"
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -492,37 +489,9 @@ class PageStylePopover(QFrame):
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
 
-        title = QLabel("Página", self)
-        title.setObjectName("PagePopoverTitle")
-        layout.addWidget(title)
-
-        mode_label = QLabel("Modo do quadro", self)
-        mode_label.setObjectName("PenPopoverLabel")
-        layout.addWidget(mode_label)
-
-        mode_row = QHBoxLayout()
-        mode_row.setContentsMargins(0, 0, 0, 0)
-        mode_row.setSpacing(4)
-        self.mode_btns: dict[str, QToolButton] = {}
-        for key, text, tip in (
-            (MODE_PAGED, "Paginado", "Folhas com tamanho e orientação definidos"),
-            (MODE_INFINITE, "Quadro Infinito", "Tela livre sem bordas ou limites"),
-        ):
-            btn = QToolButton(self)
-            btn.setObjectName("PenPresetBtn")
-            btn.setText(text)
-            btn.setToolTip(tip)
-            btn.setCheckable(True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.clicked.connect(lambda _=False, k=key: self.modeSelected.emit(k))
-            self.mode_btns[key] = btn
-            mode_row.addWidget(btn, 1)
-        layout.addLayout(mode_row)
-
-        mode_div = QFrame(self)
-        mode_div.setObjectName("PenPopoverDivider")
-        layout.addWidget(mode_div)
+        self._title_label = QLabel("Página", self)
+        self._title_label.setObjectName("PagePopoverTitle")
+        layout.addWidget(self._title_label)
 
         pat_label = QLabel("Estilo da folha", self)
         pat_label.setObjectName("PenPopoverLabel")
@@ -684,26 +653,15 @@ class PageStylePopover(QFrame):
         size_key: str | None = PAGE_SIZE_A4,
         orientation: str = ORIENTATION_PORTRAIT,
         can_resize: bool = True,
-        mode: str = MODE_PAGED,
-        can_toggle_infinite: bool = True,
+        is_infinite: bool = False,
     ) -> None:
         self._current_pattern = pattern
         self._current_paper_color = normalize_background_color(paper_color)
-        for key, btn in self.mode_btns.items():
-            btn.setChecked(key == mode)
-        inf_btn = self.mode_btns[MODE_INFINITE]
-        inf_enabled = can_toggle_infinite or mode == MODE_INFINITE
-        inf_btn.setEnabled(inf_enabled)
-        inf_btn.setToolTip(
-            "Tela livre sem bordas ou limites"
-            if inf_enabled
-            else "Disponível apenas em desenhos de página única em branco (sem PDF)"
-        )
+        self._title_label.setText("Quadro Infinito" if is_infinite else "Página")
 
         for key, btn in self.pattern_btns.items():
             btn.setChecked(key == pattern)
 
-        is_infinite = mode == MODE_INFINITE
         self.size_section.setVisible(not is_infinite)
         self.size_section.setEnabled(can_resize and not is_infinite)
         for key, btn in self.page_size_btns.items():
@@ -735,7 +693,6 @@ class DrawingView(QWidget):
     metaChanged = Signal(int, bool)   # (nº de traços, tem alterações não salvas)
     aboutToSave = Signal()            # emitido imediatamente antes de gravar no disco
     saveFailed = Signal(str)
-    modeChanged = Signal(Path, str)   # (caminho do arquivo, "paged" | "infinite")
 
     def __init__(
         self,
@@ -1096,7 +1053,6 @@ class DrawingView(QWidget):
         self.page_popover.customColorRequested.connect(self.open_paper_color_popover)
         self.page_popover.pageSizeSelected.connect(self.set_current_page_size)
         self.page_popover.orientationSelected.connect(self.set_current_page_orientation)
-        self.page_popover.modeSelected.connect(self.set_canvas_mode)
 
     def _build_shortcuts(self) -> None:
         for keys, slot in (
@@ -1210,8 +1166,7 @@ class DrawingView(QWidget):
             size_key=size_key,
             orientation=orientation,
             can_resize=can_resize,
-            mode=self.canvas.mode,
-            can_toggle_infinite=self.canvas.can_toggle_infinite,
+            is_infinite=self.canvas.is_infinite,
         )
 
     def _sync_mode_ui(self) -> None:
@@ -1227,23 +1182,6 @@ class DrawingView(QWidget):
         )
         self._sync_page_popover_state()
         self._reposition_toolbar()
-
-    def set_canvas_mode(self, mode: str) -> bool:
-        """Alterna o desenho atual entre Paginado e Quadro Infinito (quando página única em branco)."""
-        prev_mode = self.canvas.mode
-        if not self.canvas.set_mode(mode):
-            self._sync_page_popover_state()
-            return False
-        if self.canvas.mode == prev_mode:
-            self._sync_page_popover_state()
-            return True
-        self._extra_dirty = True
-        self._sync_mode_ui()
-        self.canvas.reset_view()
-        self._after_change()
-        if self._path is not None:
-            self.modeChanged.emit(self._path, self.canvas.mode)
-        return True
 
     def show_page_popover(self) -> None:
         self.hide_pen_popover()
@@ -1400,6 +1338,8 @@ class DrawingView(QWidget):
         if self._needs_fit:
             self._needs_fit = False
             self.canvas.reset_view()
+            if self.canvas.is_infinite:
+                QTimer.singleShot(0, self.canvas.reset_view)
 
     def hideEvent(self, event) -> None:
         self.hide_pen_popover()

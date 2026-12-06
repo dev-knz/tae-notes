@@ -250,71 +250,75 @@ class InfiniteCanvasTests(unittest.TestCase):
         sidebar.deleteLater()
         self._app.processEvents()
 
-    def test_toggle_paged_and_infinite_via_popover_and_toolbar_visibility(self) -> None:
-        path = storage.create_drawing(self.root, "Alternavel")
-        self.view.load_file(path)
+    def test_popover_has_no_mode_switcher_and_adapts_by_document_mode(self) -> None:
+        # Não há mais alternância de modo na toolbar / popover
+        self.assertFalse(hasattr(self.view.page_popover, "mode_btns"))
+        self.assertFalse(hasattr(self.view, "set_canvas_mode"))
 
-        # Começa paginado com controles de paginação visíveis
+        # Caderno paginado: controles de paginação e tamanho/orientação visíveis
+        p_paged = storage.create_drawing(self.root, "Paginado")
+        self.view.load_file(p_paged)
         self.assertFalse(self.view.canvas.is_infinite)
         self.assertTrue(self.view.add_page_btn.isVisible())
         self.assertTrue(self.view.remove_page_btn.isVisible())
         self.assertTrue(self.view.page_label.isVisible())
-
-        # Alterna para Quadro Infinito pelo menu de página
-        modes_emitted: list[tuple[Path, str]] = []
-        self.view.modeChanged.connect(lambda p, m: modes_emitted.append((p, m)))
         self.view.show_page_popover()
-        self.assertTrue(self.view.page_popover.mode_btns[MODE_INFINITE].isEnabled())
-        self.view.page_popover.mode_btns[MODE_INFINITE].click()
+        self.assertTrue(self.view.page_popover.size_section.isVisible())
+        self.assertTrue(self.view.page_popover.pattern_btns["grid"].isVisible())
+        self.assertTrue(self.view.page_popover.paper_preset_btns["Creme"].isVisible())
 
+        # Quadro infinito: paginação e tamanho/orientação ocultos; pauta e cor do papel disponíveis
+        p_inf = storage.create_drawing(self.root, "Infinito", mode=MODE_INFINITE)
+        self.view.load_file(p_inf)
         self.assertTrue(self.view.canvas.is_infinite)
         self.assertFalse(self.view.add_page_btn.isVisible())
         self.assertFalse(self.view.remove_page_btn.isVisible())
         self.assertFalse(self.view.page_label.isVisible())
-        self.assertFalse(self.view.page_popover.size_section.isVisible())
-        self.assertEqual(modes_emitted, [(path, MODE_INFINITE)])
-
-        # Persistência no arquivo .taedraw
-        self.assertTrue(self.view.flush())
-        self.assertTrue(storage.is_infinite_drawing(path))
-        self.assertEqual(loads_document(storage.read_note(path)).mode, MODE_INFINITE)
-
-        # Volta para Paginado e adiciona uma 2ª página -> Quadro Infinito fica desabilitado
-        self.view.page_popover.mode_btns[MODE_PAGED].click()
-        self.assertFalse(self.view.canvas.is_infinite)
-        self.assertTrue(self.view.add_page_btn.isVisible())
-
-        self.view.insert_blank_page_after_current()
-        self.assertFalse(self.view.canvas.can_toggle_infinite)
         self.view.show_page_popover()
-        self.assertFalse(self.view.page_popover.mode_btns[MODE_INFINITE].isEnabled())
-        self.assertFalse(self.view.set_canvas_mode(MODE_INFINITE))
+        self.assertFalse(self.view.page_popover.size_section.isVisible())
+        self.assertTrue(self.view.page_popover.pattern_btns["grid"].isVisible())
+        self.assertTrue(self.view.page_popover.paper_preset_btns["Creme"].isVisible())
 
-    def test_infinite_canvas_negative_coordinates_reset_view_and_rendering(self) -> None:
-        path = storage.create_drawing(self.root, "InfinitoCoords", mode=MODE_INFINITE, background_color="#f8f7e9")
-        self.view.load_file(path)
+        # Alterar cor/pauta no quadro infinito persiste mantendo mode="infinite"
+        self.view.page_popover.pattern_btns["grid"].click()
+        self.view.page_popover.paper_preset_btns["Creme"].click()
+        self.assertTrue(self.view.flush())
+        reloaded = loads_document(storage.read_note(p_inf))
+        self.assertEqual(reloaded.mode, MODE_INFINITE)
+        self.assertEqual(reloaded.background, "grid")
+        self.assertEqual(reloaded.background_color, "#f8f7e9")
+
+    def test_infinite_canvas_auto_centers_on_open_and_reset_view(self) -> None:
+        # 1) Quadro infinito vazio: ao abrir, centraliza automaticamente em (0, 0)
+        p_empty = storage.create_drawing(self.root, "InfinitoVazio", mode=MODE_INFINITE)
+        self.view.load_file(p_empty)
         c = self.view.canvas
-        self.assertTrue(c.is_infinite)
-
-        # Quadro vazio: reset_view centraliza na origem (0, 0) com escala 100%
-        c.reset_view()
         vp = c.viewport()
         center_empty = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
         self.assertAlmostEqual(center_empty.x(), 0.0, delta=4.0)
         self.assertAlmostEqual(center_empty.y(), 0.0, delta=4.0)
 
-        # Desenhar em coordenadas negativas (-600, -400) não é limitado a >= 0
+        # 2) Desenhar em coordenadas negativas (-600, -400), salvar e reabrir: centraliza nos traços
         c.begin_stroke(QPointF(-650.0, -420.0), 0.6)
         c.extend_stroke(QPointF(-550.0, -380.0), 0.6)
         stroke = c.end_stroke()
         assert stroke is not None
         self.assertTrue(all(x < 0.0 and y < 0.0 for x, y, _ in stroke.points))
+        self.assertTrue(self.view.flush())
 
-        # Clicar em 100% / Centralizar enquadra o centro dos traços existentes
+        # Reabre o arquivo salvo: câmera já inicia centrada na bounding box dos traços
+        self.view.load_file(p_empty)
+        center_on_open = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+        self.assertAlmostEqual(center_on_open.x(), -600.0, delta=20.0)
+        self.assertAlmostEqual(center_on_open.y(), -400.0, delta=20.0)
+
+        # Mesmo após navegar para longe e dar zoom, clicar em 100% / Centralizar volta para os traços
+        c.zoom_by(2.0)
+        c.centerOn(2000.0, 2000.0)
         self.view.reset_zoom_btn.click()
-        center_filled = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
-        self.assertAlmostEqual(center_filled.x(), -600.0, delta=20.0)
-        self.assertAlmostEqual(center_filled.y(), -400.0, delta=20.0)
+        center_after_reset = c._to_scene(QPointF(vp.width() / 2.0, vp.height() / 2.0))
+        self.assertAlmostEqual(center_after_reset.x(), -600.0, delta=20.0)
+        self.assertAlmostEqual(center_after_reset.y(), -400.0, delta=20.0)
 
         # Renderização de fundo infinito funciona em todos os padrões e temas
         for bg in ("plain", "dots", "lines", "grid"):

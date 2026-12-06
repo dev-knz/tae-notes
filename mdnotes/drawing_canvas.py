@@ -42,7 +42,6 @@ from .drawing_model import (
     DEFAULT_BACKGROUND,
     DEFAULT_BLANK_PAGE_HEIGHT,
     DEFAULT_COLOR,
-    DRAWING_MODES,
     HIGHLIGHTER_ALPHA,
     MODE_INFINITE,
     MODE_PAGED,
@@ -1320,26 +1319,6 @@ class DrawingCanvas(QGraphicsView):
     @property
     def is_infinite(self) -> bool:
         return self._mode == MODE_INFINITE
-
-    @property
-    def can_toggle_infinite(self) -> bool:
-        return len(self._pages) == 1 and not self._pages[0].is_pdf
-
-    def set_mode(self, mode: str) -> bool:
-        """Alterna o canvas entre modo paginado ('paged') e quadro infinito ('infinite')."""
-        if mode not in DRAWING_MODES:
-            return False
-        if mode == MODE_INFINITE and not self.can_toggle_infinite:
-            return False
-        if mode == self._mode:
-            return True
-        self._mode = mode
-        for pi in self._pages:
-            pi.set_infinite_mode(self.is_infinite)
-        self._update_scene_rect()
-        self.resetCachedContent()
-        self.viewport().update()
-        return True
 
     def _ensure_default_page(self) -> PageItem:
         if self._pages:
