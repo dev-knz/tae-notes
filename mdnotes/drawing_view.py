@@ -47,7 +47,15 @@ from PySide6.QtWidgets import (
 
 from . import icons, storage
 from .color_popover import ColorPickerPopover
-from .drawing_canvas import MIN_IMAGE_SIZE, TOOL_ERASER, TOOL_LASER, TOOL_PEN, TOOL_SELECT, DrawingCanvas
+from .drawing_canvas import (
+    MIN_IMAGE_SIZE,
+    TOOL_ERASER,
+    TOOL_LASER,
+    TOOL_LASSO,
+    TOOL_PEN,
+    TOOL_SELECT,
+    DrawingCanvas,
+)
 from .drawing_model import (
     BACKGROUNDS,
     COLOR_TOKENS,
@@ -121,6 +129,31 @@ class _StrokeChangeCommand(QUndoCommand):
             self._canvas.remove_stroke(stroke.id)
         for pid, stroke in self._removed:
             self._canvas.add_stroke(stroke, page_id=pid)
+
+
+class _StrokeGeometryCommand(QUndoCommand):
+    """Comando de desfazer/refazer para movimentação, escala ou deslocamento em lote de traços."""
+
+    def __init__(
+        self,
+        canvas: DrawingCanvas,
+        changes: list[tuple[str, list[tuple[float, float, float]], list[tuple[float, float, float]]]],
+        text: str,
+    ) -> None:
+        super().__init__(text)
+        self._canvas = canvas
+        self._old_points = {sid: list(old_pts) for sid, old_pts, _new_pts in changes}
+        self._new_points = {sid: list(new_pts) for sid, _old_pts, new_pts in changes}
+        self._first = True
+
+    def redo(self) -> None:
+        if self._first:
+            self._first = False
+            return
+        self._canvas.set_strokes_points(self._new_points)
+
+    def undo(self) -> None:
+        self._canvas.set_strokes_points(self._old_points)
 
 
 class _ImageChangeCommand(QUndoCommand):
@@ -352,6 +385,7 @@ class DrawingView(QWidget):
 
         self.canvas.strokeAdded.connect(self._on_stroke_added)
         self.canvas.strokesErased.connect(self._on_strokes_erased)
+        self.canvas.strokesTransformed.connect(self._on_strokes_transformed)
         self.canvas.imageAdded.connect(self._on_image_added)
         self.canvas.imageRemoved.connect(self._on_image_removed)
         self.canvas.imageTransformed.connect(self._on_image_transformed)
@@ -417,27 +451,31 @@ class DrawingView(QWidget):
         row.setContentsMargins(5, 3, 5, 3)
         row.setSpacing(1)
 
-        # Ferramentas: caneta (com indicador de menu flutuante) / borracha / selecionar imagem / laser
+        # Ferramentas: caneta / borracha / laço / selecionar imagem / laser
         self.pen_btn = self._tool_button(
             "Caneta — clique novamente para ajustar espessura, pressão e estabilização"
         )
         self.pen_btn.setIconSize(QSize(22, 15))
         self.pen_btn.installEventFilter(self)
         self.eraser_btn = self._tool_button("Borracha de traço (apaga o traço inteiro)")
+        self.lasso_btn = self._tool_button("Laço — selecionar, mover, redimensionar ou editar traços")
         self.select_btn = self._tool_button("Selecionar / mover imagens  (Delete para remover)")
         self.laser_btn = self._tool_button("Ponteira laser (rastro luminoso temporário)")
         tool_group = QButtonGroup(self)
         tool_group.setExclusive(True)
         tool_group.addButton(self.pen_btn)
         tool_group.addButton(self.eraser_btn)
+        tool_group.addButton(self.lasso_btn)
         tool_group.addButton(self.select_btn)
         tool_group.addButton(self.laser_btn)
         self.pen_btn.clicked.connect(self._on_pen_button_clicked)
         self.eraser_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_ERASER))
+        self.lasso_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_LASSO))
         self.select_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_SELECT))
         self.laser_btn.clicked.connect(lambda _=False: self.set_tool(TOOL_LASER))
         row.addWidget(self.pen_btn)
         row.addWidget(self.eraser_btn)
+        row.addWidget(self.lasso_btn)
         row.addWidget(self.select_btn)
         row.addWidget(self.laser_btn)
         row.addWidget(self._separator())
@@ -745,6 +783,7 @@ class DrawingView(QWidget):
     def _sync_toolbar_state(self) -> None:
         self.pen_btn.setChecked(self.canvas.tool == TOOL_PEN)
         self.eraser_btn.setChecked(self.canvas.tool == TOOL_ERASER)
+        self.lasso_btn.setChecked(self.canvas.tool == TOOL_LASSO)
         self.select_btn.setChecked(self.canvas.tool == TOOL_SELECT)
         self.laser_btn.setChecked(self.canvas.tool == TOOL_LASER)
 
@@ -1169,6 +1208,14 @@ class DrawingView(QWidget):
         removed = [(page_map.get(s.id, fallback), s) for s in strokes]
         self._undo.push(_StrokeChangeCommand(self.canvas, [], removed, "Apagar traço"))
 
+    def _on_strokes_transformed(
+        self,
+        changes: list[tuple[str, list[tuple[float, float, float]], list[tuple[float, float, float]]]],
+        label: str,
+    ) -> None:
+        if changes:
+            self._undo.push(_StrokeGeometryCommand(self.canvas, changes, label or "Transformar seleção"))
+
     def _on_image_added(self, image: DrawingImage) -> None:
         pid = self.canvas.image_page_id(image.id)
         self._undo.push(_ImageChangeCommand(self.canvas, image, pid, added=True, text="Inserir imagem"))
@@ -1278,6 +1325,7 @@ class DrawingView(QWidget):
         strong = p.text_strong
         self.pen_btn.setIcon(_pen_dropdown_icon(strong, p.muted))
         self.eraser_btn.setIcon(icons.icon("eraser", strong))
+        self.lasso_btn.setIcon(icons.icon("lasso", strong))
         self.select_btn.setIcon(icons.icon("pointer", strong))
         self.laser_btn.setIcon(icons.icon("laser", strong))
         self.image_btn.setIcon(icons.icon("image_plus", strong))

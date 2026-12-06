@@ -66,6 +66,7 @@ from .theme import DARK, Palette
 TOOL_PEN = "pen"
 TOOL_ERASER = "eraser"
 TOOL_SELECT = "select"
+TOOL_LASSO = "lasso"
 TOOL_LASER = "laser"
 
 MIN_SCALE = 0.25
@@ -92,9 +93,12 @@ Z_PAGE = 0.0                     # container da página (filhos ficam acima orde
 Z_IMAGE = -10.0                  # imagens sempre atrás de marca-textos e tinta
 Z_HIGHLIGHTER = 1.0              # marca-texto sempre abaixo da tinta normal
 Z_PEN = 10.0                     # traços de caneta sempre acima do marca-texto
+Z_LASSO = 90.0                   # contorno de laço e caixa de seleção acima dos traços
 Z_LASER = 100.0                  # rastro do laser sempre acima das páginas e traços
 Z_LASER_DOT = 101.0              # ponto brilhante do laser acima do rastro
 MIN_IMAGE_SIZE = 32.0            # dimensão mínima (em unidades de cena) ao redimensionar imagem
+MIN_SELECTION_SIZE = 16.0        # dimensão mínima ao redimensionar seleção de traços
+SELECTION_BOX_PAD = 6.0          # folga visual discreta da caixa delimitadora do laço
 HANDLE_SIZE_PX = 9.0             # tamanho visual das alças de redimensionamento em pixels de tela
 _EPS = 0.01  # QRectF nulo (largura/altura 0) é ignorado por united(); usa-se tamanho mínimo
 _LIVE_BOUNDS_CHUNK = 48.0        # folga temporária durante o traço para evitar rebuild de BSP a cada ponto
@@ -361,6 +365,15 @@ class StrokeItem(QGraphicsPathItem):
         if dark != self._dark:
             self._dark = dark
             self._qcolor = QColor(resolve_color(self.stroke.color, dark))
+            self._hl_pen = self._make_highlighter_pen()
+            for pen, _path in self._width_buckets.values():
+                pen.setColor(self._qcolor)
+            self.update()
+
+    def set_color(self, color: str) -> None:
+        if color != self.stroke.color:
+            self.stroke.color = color
+            self._qcolor = QColor(resolve_color(color, self._dark))
             self._hl_pen = self._make_highlighter_pen()
             for pen, _path in self._width_buckets.values():
                 pen.setColor(self._qcolor)
@@ -807,11 +820,153 @@ class LaserDotItem(QGraphicsItem):
         painter.drawEllipse(QRectF(-r, -r, 2.0 * r, 2.0 * r))
 
 
+class LassoPathItem(QGraphicsItem):
+    """Contorno tracejado fechado automaticamente durante o desenho da seleção por laço."""
+
+    def __init__(self, accent: str, parent: QGraphicsItem | None = None) -> None:
+        super().__init__(parent)
+        self._accent = accent
+        self._points: list[QPointF] = []
+        self._path = QPainterPath()
+        self._bounds = QRectF()
+        self.setZValue(Z_LASSO)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    @property
+    def points(self) -> list[QPointF]:
+        return self._points
+
+    def add_point(self, pt: QPointF) -> None:
+        p = QPointF(pt)
+        self.prepareGeometryChange()
+        self._points.append(p)
+        path = QPainterPath()
+        if self._points:
+            path.moveTo(self._points[0])
+            for q in self._points[1:]:
+                path.lineTo(q)
+            if len(self._points) >= 3:
+                path.closeSubpath()
+        self._path = path
+        self._bounds = path.boundingRect().adjusted(-8.0, -8.0, 8.0, 8.0) if self._points else QRectF()
+        self.update()
+
+    def closed_path(self) -> QPainterPath:
+        path = QPainterPath()
+        if len(self._points) >= 3:
+            path.addPolygon(QPolygonF(self._points))
+            path.closeSubpath()
+        return path
+
+    def set_accent(self, accent: str) -> None:
+        if accent != self._accent:
+            self._accent = accent
+            self.update()
+
+    def boundingRect(self) -> QRectF:
+        return self._bounds
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        if len(self._points) < 2:
+            return
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        accent = QColor(self._accent)
+        fill = QColor(accent)
+        fill.setAlpha(22)
+        pen = QPen(accent, 1.6, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(fill if len(self._points) >= 3 else Qt.BrushStyle.NoBrush)
+        painter.drawPath(self._path)
+
+
+class StrokeSelectionBoxItem(QGraphicsItem):
+    """Caixa delimitadora discreta com alças de redimensionamento proporcional ao redor de traços selecionados."""
+
+    def __init__(
+        self,
+        rect: QRectF,
+        accent: str,
+        input_bg: str,
+        parent: QGraphicsItem | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._rect = QRectF(rect)
+        self._accent = accent
+        self._input_bg = input_bg
+        self.setZValue(Z_LASSO)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def rect(self) -> QRectF:
+        return QRectF(self._rect)
+
+    def set_rect(self, rect: QRectF) -> None:
+        self.prepareGeometryChange()
+        self._rect = QRectF(rect)
+        self.update()
+
+    def set_theme_colors(self, accent: str, input_bg: str) -> None:
+        self._accent = accent
+        self._input_bg = input_bg
+        self.update()
+
+    def corner_points(self) -> dict[str, QPointF]:
+        r = self._rect
+        return {
+            "tl": r.topLeft(),
+            "tr": r.topRight(),
+            "bl": r.bottomLeft(),
+            "br": r.bottomRight(),
+        }
+
+    def hit_handle(self, local_pos: QPointF, scale_factor: float) -> str | None:
+        tol = max(8.0, 13.0 / max(scale_factor, 1e-6))
+        for name, pt in self.corner_points().items():
+            if abs(local_pos.x() - pt.x()) <= tol and abs(local_pos.y() - pt.y()) <= tol:
+                return name
+        return None
+
+    def boundingRect(self) -> QRectF:
+        pad = 24.0
+        return self._rect.adjusted(-pad, -pad, pad, pad)
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        r = self._rect
+        if r.isNull():
+            return
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        accent = QColor(self._accent)
+        fill = QColor(accent)
+        fill.setAlpha(14)
+
+        border_pen = QPen(accent, 1.4, Qt.PenStyle.DashLine)
+        border_pen.setCosmetic(True)
+        painter.setPen(border_pen)
+        painter.setBrush(fill)
+        painter.drawRect(r)
+
+        scale = max(painter.worldTransform().m11(), 0.2)
+        hs = HANDLE_SIZE_PX / scale
+        half = hs / 2.0
+        handle_pen = QPen(accent, 1.5)
+        handle_pen.setCosmetic(True)
+        painter.setPen(handle_pen)
+        painter.setBrush(QColor(self._input_bg))
+        for pt in self.corner_points().values():
+            painter.drawRoundedRect(
+                QRectF(pt.x() - half, pt.y() - half, hs, hs),
+                hs * 0.28,
+                hs * 0.28,
+            )
+
+
 class DrawingCanvas(QGraphicsView):
     """Caderno vetorial multipágina (folhas em branco/pautadas + PDF), com caneta sensível à pressão, imagens, pan e zoom."""
 
     strokeAdded = Signal(object)                   # Stroke recém-desenhado
     strokesErased = Signal(object)                 # list[Stroke] apagados em um gesto de borracha
+    strokesTransformed = Signal(object, str)       # (list[(id, old_pts, new_pts)], descrição)
+    strokeSelectionChanged = Signal(bool)          # True quando há traços selecionados via laço
     imageAdded = Signal(object)                    # DrawingImage inserida/colada
     imageRemoved = Signal(object)                  # DrawingImage removida
     imageTransformed = Signal(str, object, object) # (id, old_rect, new_rect)
@@ -927,6 +1082,19 @@ class DrawingCanvas(QGraphicsView):
         self._laser_timer = QTimer(self)
         self._laser_timer.setInterval(LASER_TICK_MS)
         self._laser_timer.timeout.connect(self._tick_laser)
+
+        # Estado da seleção livre por Laço (Lasso Select)
+        self._lasso_path_item: LassoPathItem | None = None
+        self._lasso_page: PageItem | None = None
+        self._selected_stroke_ids: list[str] = []
+        self._selection_page_id: str | None = None
+        self._selection_box: StrokeSelectionBoxItem | None = None
+        self._lasso_drag_mode: str | None = None
+        self._lasso_drag_start_local = QPointF()
+        self._lasso_drag_orig_box: QRectF | None = None
+        self._lasso_drag_orig_points: dict[str, list[tuple[float, float, float]]] = {}
+        self._lasso_drag_delta = QPointF()
+        self._lasso_drag_scale: tuple[float, float, float] | None = None  # (ax, ay, s)
 
         self.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
         self._ensure_default_page()
@@ -1128,6 +1296,11 @@ class DrawingCanvas(QGraphicsView):
         idx = self._pages.index(pi)
         snapshot = self._snapshot_page(pi)
 
+        if self._lasso_page is pi:
+            self._cancel_lasso_path()
+        if self._selection_page_id == page_id:
+            self.clear_stroke_selection()
+
         # Remove traços e imagens pertencentes à página dos dicionários
         for st in snapshot.strokes:
             item = self._items.pop(st.id, None)
@@ -1202,9 +1375,12 @@ class DrawingCanvas(QGraphicsView):
         return self._tool
 
     def set_tool(self, tool: str) -> None:
-        if tool in (TOOL_PEN, TOOL_ERASER, TOOL_SELECT, TOOL_LASER):
+        if tool in (TOOL_PEN, TOOL_ERASER, TOOL_SELECT, TOOL_LASSO, TOOL_LASER):
             if tool != TOOL_LASER and self._laser_active:
                 self.end_laser()
+            if tool != TOOL_LASSO:
+                self._cancel_lasso_path()
+                self.clear_stroke_selection()
             self._tool = tool
             if tool != TOOL_SELECT:
                 self.select_image(None)
@@ -1280,6 +1456,10 @@ class DrawingCanvas(QGraphicsView):
         self._sync_stroke_surfaces()
         for img_item in self._image_items.values():
             img_item.set_theme_colors(p.accent, self._grid, p.input_bg, p.muted)
+        if self._lasso_path_item is not None:
+            self._lasso_path_item.set_accent(p.accent)
+        if self._selection_box is not None:
+            self._selection_box.set_theme_colors(p.accent, p.input_bg)
         self.resetCachedContent()
         self.viewport().update()
 
@@ -1308,6 +1488,9 @@ class DrawingCanvas(QGraphicsView):
         if self._pulse_item is item:
             self._stop_snap_pulse()
         self._scene.removeItem(item)
+        if stroke_id in self._selected_stroke_ids:
+            self._selected_stroke_ids = [sid for sid in self._selected_stroke_ids if sid != stroke_id]
+            self._refresh_selection_box()
         return item.stroke
 
     def strokes(self) -> list[Stroke]:
@@ -1421,9 +1604,20 @@ class DrawingCanvas(QGraphicsView):
         return pi.page_id, local, pi.page.width, pi.page.height
 
     def clear_strokes(self, reset_pages: bool = True) -> None:
+        had_selection = bool(self._selected_stroke_ids)
         self._hold_timer.stop()
         self._stop_snap_pulse()
         self.clear_laser()
+        self._lasso_path_item = None
+        self._lasso_page = None
+        self._selected_stroke_ids = []
+        self._selection_page_id = None
+        self._selection_box = None
+        self._lasso_drag_mode = None
+        self._lasso_drag_orig_box = None
+        self._lasso_drag_orig_points.clear()
+        self._lasso_drag_delta = QPointF()
+        self._lasso_drag_scale = None
         self._current = None
         self._active_page = None
         self._ema_pos = None
@@ -1449,6 +1643,8 @@ class DrawingCanvas(QGraphicsView):
             self._ensure_default_page()
         else:
             self._update_scene_rect()
+        if had_selection:
+            self.strokeSelectionChanged.emit(False)
 
     def load_document(self, doc: Drawing) -> None:
         """Carrega um caderno `Drawing` multipágina (páginas em branco e/ou PDF)."""
@@ -2017,6 +2213,368 @@ class DrawingCanvas(QGraphicsView):
         if any(abs(a - b) > 0.5 for a, b in zip(orig, new_rect)):
             self.imageTransformed.emit(item.image.id, orig, new_rect)
 
+    # ------------------------------------------------------------------ #
+    # Seleção livre por Laço (Lasso Select): seleção, mover, escalar     #
+    # ------------------------------------------------------------------ #
+
+    @property
+    def selected_stroke_ids(self) -> list[str]:
+        return list(self._selected_stroke_ids)
+
+    @property
+    def selection_page_id(self) -> str | None:
+        return self._selection_page_id
+
+    @property
+    def has_stroke_selection(self) -> bool:
+        return bool(self._selected_stroke_ids)
+
+    @property
+    def is_lasso_dragging(self) -> bool:
+        return self._lasso_drag_mode is not None or self._lasso_path_item is not None
+
+    def selection_viewport_rect(self) -> QRectF | None:
+        """Retorna o retângulo da caixa de seleção atual em coordenadas da viewport."""
+        if self._selection_box is None or not self._selected_stroke_ids:
+            return None
+        scene_rect = self._selection_box.mapRectToScene(self._selection_box.rect())
+        top_left = self.viewportTransform().map(scene_rect.topLeft())
+        bottom_right = self.viewportTransform().map(scene_rect.bottomRight())
+        return QRectF(top_left, bottom_right).normalized()
+
+    def _cancel_lasso_path(self) -> None:
+        if self._lasso_path_item is not None:
+            if self._lasso_path_item.scene() is self._scene:
+                self._scene.removeItem(self._lasso_path_item)
+            self._lasso_path_item = None
+        self._lasso_page = None
+
+    def _compute_selection_rect(self, stroke_ids: list[str]) -> QRectF:
+        rect = QRectF()
+        for sid in stroke_ids:
+            item = self._items.get(sid)
+            if item is None or not item.stroke.points:
+                continue
+            br = item.boundingRect()
+            rect = br if rect.isNull() else rect.united(br)
+        if rect.isNull():
+            return QRectF()
+        rect = rect.adjusted(
+            -SELECTION_BOX_PAD,
+            -SELECTION_BOX_PAD,
+            SELECTION_BOX_PAD,
+            SELECTION_BOX_PAD,
+        )
+        if rect.width() < MIN_SELECTION_SIZE:
+            cx = rect.center().x()
+            rect.setLeft(cx - MIN_SELECTION_SIZE / 2.0)
+            rect.setRight(cx + MIN_SELECTION_SIZE / 2.0)
+        if rect.height() < MIN_SELECTION_SIZE:
+            cy = rect.center().y()
+            rect.setTop(cy - MIN_SELECTION_SIZE / 2.0)
+            rect.setBottom(cy + MIN_SELECTION_SIZE / 2.0)
+        return rect
+
+    def _refresh_selection_box(self) -> None:
+        valid_ids = [sid for sid in self._selected_stroke_ids if sid in self._items]
+        self._selected_stroke_ids = valid_ids
+        if not valid_ids:
+            self.clear_stroke_selection()
+            return
+        pid = self._selection_page_id or self._stroke_page.get(valid_ids[0])
+        pi = self._pages_by_id.get(pid) if pid else None
+        if pi is None:
+            self.clear_stroke_selection()
+            return
+        self._selection_page_id = pi.page_id
+        rect = self._compute_selection_rect(valid_ids)
+        if rect.isNull():
+            self.clear_stroke_selection()
+            return
+        if self._selection_box is not None and self._selection_box.parentItem() is not pi:
+            if self._selection_box.scene() is self._scene:
+                self._scene.removeItem(self._selection_box)
+            self._selection_box = None
+        if self._selection_box is None:
+            self._selection_box = StrokeSelectionBoxItem(rect, self._accent, self._input_bg, parent=pi)
+        else:
+            self._selection_box.set_rect(rect)
+        self.strokeSelectionChanged.emit(True)
+
+    def select_strokes(self, stroke_ids: list[str], page_id: str | None = None) -> None:
+        """Seleciona explicitamente um conjunto de traços na página informada e exibe a caixa delimitadora."""
+        valid = [sid for sid in stroke_ids if sid in self._items]
+        if not valid:
+            self.clear_stroke_selection()
+            return
+        self.select_image(None)
+        pid = page_id or self._stroke_page.get(valid[0])
+        if pid is None:
+            self.clear_stroke_selection()
+            return
+        self._selected_stroke_ids = [sid for sid in valid if self._stroke_page.get(sid) == pid]
+        self._selection_page_id = pid
+        self._refresh_selection_box()
+
+    def clear_stroke_selection(self) -> None:
+        had = bool(self._selected_stroke_ids) or self._selection_box is not None
+        self._selected_stroke_ids = []
+        self._selection_page_id = None
+        self._lasso_drag_mode = None
+        self._lasso_drag_orig_box = None
+        self._lasso_drag_orig_points.clear()
+        self._lasso_drag_delta = QPointF()
+        self._lasso_drag_scale = None
+        if self._selection_box is not None:
+            if self._selection_box.scene() is self._scene:
+                self._scene.removeItem(self._selection_box)
+            self._selection_box = None
+        if had:
+            self.strokeSelectionChanged.emit(False)
+
+    def set_strokes_points(self, points_by_id: dict[str, list[tuple[float, float, float]]]) -> None:
+        """Atualiza coordenadas de múltiplos traços de uma só vez (usado por Undo/Redo)."""
+        touched_pages: set[str] = set()
+        for sid, pts in points_by_id.items():
+            item = self._items.get(sid)
+            if item is None:
+                continue
+            item.setPos(0.0, 0.0)
+            item.setTransform(QTransform())
+            item.rebuild_from_points(pts)
+            item.finalize()
+            pid = self._stroke_page.get(sid)
+            if pid:
+                touched_pages.add(pid)
+        for pid in touched_pages:
+            pi = self._pages_by_id.get(pid)
+            if pi is not None:
+                bottom = max(
+                    (it.boundingRect().bottom() for s_id, it in self._items.items() if self._stroke_page.get(s_id) == pid and it.stroke.points),
+                    default=0.0,
+                )
+                self._maybe_grow_single_blank_page(pi, bottom)
+        if self._selected_stroke_ids:
+            self._refresh_selection_box()
+
+    def set_strokes_color(self, colors_by_id: dict[str, str]) -> None:
+        """Atualiza a cor de múltiplos traços de uma só vez (usado pela barra de seleção e Undo/Redo)."""
+        for sid, color in colors_by_id.items():
+            item = self._items.get(sid)
+            if item is not None:
+                item.set_color(color)
+
+    def begin_lasso(self, scene_pos: QPointF) -> None:
+        self._cancel_lasso_path()
+        self.clear_stroke_selection()
+        pi = self.page_for_scene_pos(scene_pos)
+        self._lasso_page = pi
+        local_pos = self._scene_to_active_local(scene_pos, pi)
+        lasso = LassoPathItem(self._accent, parent=pi)
+        lasso.add_point(local_pos)
+        self._lasso_path_item = lasso
+
+    def extend_lasso(self, scene_pos: QPointF) -> None:
+        if self._lasso_path_item is None or self._lasso_page is None:
+            return
+        local_pos = self._scene_to_active_local(scene_pos, self._lasso_page)
+        pts = self._lasso_path_item.points
+        if pts:
+            last = pts[-1]
+            min_dist = 2.0 / max(self.scale_factor, 0.5)
+            if math.hypot(local_pos.x() - last.x(), local_pos.y() - last.y()) < min_dist:
+                return
+        self._lasso_path_item.add_point(local_pos)
+
+    def end_lasso(self) -> list[str]:
+        lasso = self._lasso_path_item
+        pi = self._lasso_page
+        self._cancel_lasso_path()
+        if lasso is None or pi is None or len(lasso.points) < 3:
+            self.clear_stroke_selection()
+            return []
+
+        poly_path = lasso.closed_path()
+        poly_bounds = poly_path.boundingRect()
+        if poly_bounds.width() < 4.0 and poly_bounds.height() < 4.0:
+            self.clear_stroke_selection()
+            return []
+
+        selected: list[str] = []
+        pid = pi.page_id
+        for sid, item in self._items.items():
+            if self._stroke_page.get(sid) != pid:
+                continue
+            pts = item.stroke.points
+            if not pts:
+                continue
+            if not item.boundingRect().intersects(poly_bounds):
+                continue
+            n = len(pts)
+            cx = sum(p[0] for p in pts) / n
+            cy = sum(p[1] for p in pts) / n
+            if poly_path.contains(QPointF(cx, cy)):
+                selected.append(sid)
+                continue
+            inside = sum(1 for x, y, _p in pts if poly_path.contains(QPointF(x, y)))
+            if inside * 2 >= n:
+                selected.append(sid)
+
+        if selected:
+            self.select_strokes(selected, page_id=pid)
+        else:
+            self.clear_stroke_selection()
+        return list(self._selected_stroke_ids)
+
+    def _begin_lasso_drag(self, mode: str, scene_pos: QPointF) -> None:
+        if self._selection_box is None or self._selection_page_id is None:
+            return
+        pi = self._pages_by_id.get(self._selection_page_id)
+        if pi is None:
+            return
+        self._lasso_drag_mode = mode
+        self._lasso_drag_start_local = pi.mapFromScene(scene_pos)
+        self._lasso_drag_orig_box = self._selection_box.rect()
+        self._lasso_drag_orig_points = {
+            sid: list(self._items[sid].stroke.points)
+            for sid in self._selected_stroke_ids
+            if sid in self._items
+        }
+        self._lasso_drag_delta = QPointF(0.0, 0.0)
+        self._lasso_drag_scale = None
+        if mode == "move":
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+        elif mode in ("tl", "br"):
+            self.viewport().setCursor(Qt.CursorShape.SizeFDiagCursor)
+        else:
+            self.viewport().setCursor(Qt.CursorShape.SizeBDiagCursor)
+        self.strokeSelectionChanged.emit(True)
+
+    def _do_lasso_drag(self, scene_pos: QPointF) -> None:
+        if (
+            self._lasso_drag_mode is None
+            or self._lasso_drag_orig_box is None
+            or self._selection_box is None
+            or self._selection_page_id is None
+        ):
+            return
+        pi = self._pages_by_id.get(self._selection_page_id)
+        if pi is None:
+            return
+        local_pos = pi.mapFromScene(scene_pos)
+        page_w = pi.page.width
+        clamp_h = None if (len(self._pages) == 1 and not pi.is_pdf) else pi.page.height
+        orig = self._lasso_drag_orig_box
+        mode = self._lasso_drag_mode
+
+        if mode == "move":
+            dx = local_pos.x() - self._lasso_drag_start_local.x()
+            dy = local_pos.y() - self._lasso_drag_start_local.y()
+            if orig.width() <= page_w:
+                dx = min(max(dx, -orig.left()), page_w - orig.right())
+            else:
+                dx = max(dx, -orig.left())
+            dy = max(dy, -orig.top())
+            if clamp_h is not None and orig.height() <= clamp_h:
+                dy = min(dy, clamp_h - orig.bottom())
+            self._lasso_drag_delta = QPointF(dx, dy)
+            for sid in self._selected_stroke_ids:
+                it = self._items.get(sid)
+                if it is not None:
+                    it.setPos(dx, dy)
+            new_box = orig.translated(dx, dy)
+            self._selection_box.set_rect(new_box)
+            self._maybe_grow_single_blank_page(pi, new_box.bottom())
+        else:
+            ox, oy, ow, oh = orig.x(), orig.y(), orig.width(), orig.height()
+            anchors = {
+                "br": (ox, oy, 1.0, 1.0),
+                "bl": (ox + ow, oy, -1.0, 1.0),
+                "tr": (ox, oy + oh, 1.0, -1.0),
+                "tl": (ox + ow, oy + oh, -1.0, -1.0),
+            }
+            ax, ay, sx, sy = anchors[mode]
+            raw_w = sx * (local_pos.x() - ax)
+            raw_h = sy * (local_pos.y() - ay)
+            min_scale = max(MIN_SELECTION_SIZE / max(ow, 1.0), MIN_SELECTION_SIZE / max(oh, 1.0), 0.15)
+            max_w_avail = (page_w - ax) if sx > 0 else ax
+            max_scale_x = (max_w_avail / max(ow, 1.0)) if max_w_avail > 1.0 else 1.0
+            if clamp_h is not None:
+                max_h_avail = (clamp_h - ay) if sy > 0 else ay
+                max_scale_y = (max_h_avail / max(oh, 1.0)) if max_h_avail > 1.0 else 1.0
+            elif sy < 0:
+                max_scale_y = (ay / max(oh, 1.0)) if ay > 1.0 else 1.0
+            else:
+                max_scale_y = 8.0
+            max_scale = max(min_scale, min(max_scale_x, max_scale_y, 8.0))
+            scale = min(max(max(raw_w / max(ow, 1.0), raw_h / max(oh, 1.0)), min_scale), max_scale)
+            self._lasso_drag_scale = (ax, ay, scale)
+
+            t = QTransform()
+            t.translate(ax, ay)
+            t.scale(scale, scale)
+            t.translate(-ax, -ay)
+            for sid in self._selected_stroke_ids:
+                it = self._items.get(sid)
+                if it is not None:
+                    it.setTransform(t)
+
+            nw, nh = ow * scale, oh * scale
+            nx = ax if sx > 0 else ax - nw
+            ny = ay if sy > 0 else ay - nh
+            new_box = QRectF(nx, ny, nw, nh)
+            self._selection_box.set_rect(new_box)
+            self._maybe_grow_single_blank_page(pi, new_box.bottom())
+
+    def _end_lasso_drag(self) -> None:
+        mode = self._lasso_drag_mode
+        orig_points = dict(self._lasso_drag_orig_points)
+        delta = QPointF(self._lasso_drag_delta)
+        scale_info = self._lasso_drag_scale
+        self._lasso_drag_mode = None
+        self._lasso_drag_orig_box = None
+        self._lasso_drag_orig_points.clear()
+        self._lasso_drag_delta = QPointF()
+        self._lasso_drag_scale = None
+        self._apply_cursor()
+
+        if mode is None or not orig_points:
+            return
+
+        changes: list[tuple[str, list[tuple[float, float, float]], list[tuple[float, float, float]]]] = []
+        if mode == "move":
+            dx, dy = delta.x(), delta.y()
+            moved = abs(dx) > 0.25 or abs(dy) > 0.25
+            for sid, old_pts in orig_points.items():
+                it = self._items.get(sid)
+                if it is None:
+                    continue
+                it.setPos(0.0, 0.0)
+                if moved:
+                    new_pts = [(x + dx, y + dy, p) for x, y, p in old_pts]
+                    it.rebuild_from_points(new_pts)
+                    it.finalize()
+                    changes.append((sid, old_pts, new_pts))
+            self._refresh_selection_box()
+            if changes:
+                self.strokesTransformed.emit(changes, "Mover seleção")
+        else:
+            scaled = scale_info is not None and abs(scale_info[2] - 1.0) > 1e-4
+            ax, ay, s = scale_info if scale_info is not None else (0.0, 0.0, 1.0)
+            for sid, old_pts in orig_points.items():
+                it = self._items.get(sid)
+                if it is None:
+                    continue
+                it.setTransform(QTransform())
+                if scaled:
+                    new_pts = [(ax + (x - ax) * s, ay + (y - ay) * s, p) for x, y, p in old_pts]
+                    it.rebuild_from_points(new_pts)
+                    it.finalize()
+                    changes.append((sid, old_pts, new_pts))
+            self._refresh_selection_box()
+            if changes:
+                self.strokesTransformed.emit(changes, "Redimensionar seleção")
+
     def _begin_interaction(self, pos: QPointF, pressure: float) -> None:
         self.interactionStarted.emit()
         if self._space_down:
@@ -2037,6 +2595,22 @@ class DrawingCanvas(QGraphicsView):
                     self._begin_image_drag(sel, "move", scene_pos)
                     return
             self.select_image(None)
+
+        # Interação com seleção ativa por laço (mover ou redimensionar pelas alças)
+        if not self._temp_eraser and self._selection_box is not None and self._selected_stroke_ids:
+            box_local = self._selection_box.mapFromScene(scene_pos)
+            handle = self._selection_box.hit_handle(box_local, self.scale_factor)
+            if handle is not None:
+                self._begin_lasso_drag(handle, scene_pos)
+                return
+            if self._selection_box.rect().contains(box_local):
+                self._begin_lasso_drag("move", scene_pos)
+                return
+            self.clear_stroke_selection()
+
+        if self._tool == TOOL_LASSO and not self._temp_eraser:
+            self.begin_lasso(scene_pos)
+            return
 
         if self._tool == TOOL_SELECT and not self._temp_eraser:
             hit = self._image_at(scene_pos)
@@ -2063,6 +2637,10 @@ class DrawingCanvas(QGraphicsView):
             self._do_pan(pos)
         elif self._img_drag_mode is not None:
             self._do_image_drag(self._to_scene(pos))
+        elif self._lasso_drag_mode is not None:
+            self._do_lasso_drag(self._to_scene(pos))
+        elif self._lasso_path_item is not None:
+            self.extend_lasso(self._to_scene(pos))
         elif self._erasing:
             self.erase_at(self._to_scene(pos))
         elif self._laser_active:
@@ -2075,6 +2653,10 @@ class DrawingCanvas(QGraphicsView):
             self._end_pan()
         elif self._img_drag_mode is not None:
             self._end_image_drag()
+        elif self._lasso_drag_mode is not None:
+            self._end_lasso_drag()
+        elif self._lasso_path_item is not None:
+            self.end_lasso()
         elif self._erasing:
             self._erasing = False
             self._last_erase_pos = None
@@ -2252,10 +2834,16 @@ class DrawingCanvas(QGraphicsView):
             self.delete_selected_image()
             event.accept()
             return
-        if event.key() == Qt.Key.Key_Escape and self._selected_image_id is not None:
-            self.select_image(None)
-            event.accept()
-            return
+        if event.key() == Qt.Key.Key_Escape:
+            if self._selected_stroke_ids or self._lasso_path_item is not None:
+                self._cancel_lasso_path()
+                self.clear_stroke_selection()
+                event.accept()
+                return
+            if self._selected_image_id is not None:
+                self.select_image(None)
+                event.accept()
+                return
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event: QKeyEvent) -> None:
