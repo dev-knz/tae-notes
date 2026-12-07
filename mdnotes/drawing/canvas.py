@@ -77,6 +77,7 @@ from ..drawing_model import (
     DEFAULT_BACKGROUND,
     DEFAULT_BLANK_PAGE_HEIGHT,
     DEFAULT_COLOR,
+    DEFAULT_GRID_SPACING,
     HIGHLIGHTER_ALPHA,
     MODE_INFINITE,
     MODE_PAGED,
@@ -96,6 +97,7 @@ from ..drawing_model import (
     new_page_id,
     new_stroke_id,
     normalize_background_color,
+    normalize_grid_spacing,
     resolve_color,
     resolve_portable_path,
     segment_width_for_pressure,
@@ -183,6 +185,7 @@ class DrawingCanvas(QGraphicsView):
         self._highlighter = False
         self._background = DEFAULT_BACKGROUND
         self._background_color: str | None = None
+        self._grid_spacing: int = DEFAULT_GRID_SPACING
         self._mode: str = MODE_PAGED
         self._base_dir: Path | None = None
         self._invert_pdf_colors = False
@@ -398,6 +401,7 @@ class DrawingCanvas(QGraphicsView):
             muted=self._muted,
             invert_pdf=self._invert_pdf_colors,
             default_bg_color=self._background_color,
+            default_grid_spacing=self._grid_spacing,
         )
         pi.set_infinite_mode(self.is_infinite)
         return pi
@@ -533,6 +537,11 @@ class DrawingCanvas(QGraphicsView):
             height=page.height,
             background=page.background,
             background_color=None if page.type == PAGE_TYPE_PDF else normalize_background_color(page.background_color),
+            grid_spacing=(
+                None
+                if (page.type == PAGE_TYPE_PDF or page.grid_spacing is None)
+                else normalize_grid_spacing(page.grid_spacing)
+            ),
         )
         pi = self._make_page_item(meta)
         self._scene.addItem(pi)
@@ -613,6 +622,7 @@ class DrawingCanvas(QGraphicsView):
             height=pi.page.height,
             background=pi.page.background,
             background_color=None if pi.is_pdf else pi.page.background_color,
+            grid_spacing=None if pi.is_pdf else pi.page.grid_spacing,
             strokes=page_strokes,
             images=page_images,
         )
@@ -652,6 +662,7 @@ class DrawingCanvas(QGraphicsView):
                 height=pi.page.height,
                 background=pi.page.background,
                 background_color=None if pi.is_pdf else pi.page.background_color,
+                grid_spacing=None if pi.is_pdf else pi.page.grid_spacing,
                 strokes=[],
                 images=page_images,
             )
@@ -793,6 +804,19 @@ class DrawingCanvas(QGraphicsView):
         for pi in self._pages:
             pi.set_default_background_color(norm)
         self._sync_stroke_surfaces()
+        self.resetCachedContent()
+        self.viewport().update()
+
+    @property
+    def grid_spacing(self) -> int:
+        return self._grid_spacing
+
+    def set_grid_spacing(self, spacing: int) -> None:
+        """Define o espaçamento (em px lógicos) das linhas/grade/pontilhado e repinta o canvas."""
+        norm = normalize_grid_spacing(spacing)
+        self._grid_spacing = norm
+        for pi in self._pages:
+            pi.set_default_grid_spacing(norm)
         self.resetCachedContent()
         self.viewport().update()
 
@@ -1045,6 +1069,7 @@ class DrawingCanvas(QGraphicsView):
         self.clear_strokes(reset_pages=False)
         self._background = doc.background if doc.background in BACKGROUNDS else DEFAULT_BACKGROUND
         self._background_color = normalize_background_color(doc.background_color)
+        self._grid_spacing = normalize_grid_spacing(doc.grid_spacing)
         pages = doc.pages if doc.pages else [
             DrawingPage(
                 page_id="page-1",
@@ -1077,6 +1102,11 @@ class DrawingCanvas(QGraphicsView):
                 height=page.height,
                 background=page.background,
                 background_color=None if page.type == PAGE_TYPE_PDF else normalize_background_color(page.background_color),
+                grid_spacing=(
+                    None
+                    if (page.type == PAGE_TYPE_PDF or page.grid_spacing is None)
+                    else normalize_grid_spacing(page.grid_spacing)
+                ),
             )
             pi = self._make_page_item(meta)
             self._scene.addItem(pi)
@@ -2612,13 +2642,15 @@ class DrawingCanvas(QGraphicsView):
             paper_hex = pi.effective_paper_color()
             grid_hex = pi.effective_grid_color()
             bg = pi.effective_background()
+            spacing = pi.effective_grid_spacing()
         else:
             paper_hex = self._background_color if self._background_color is not None else self._paper
             grid_hex = adaptive_pattern_color(self._background_color) if self._background_color is not None else self._grid
             bg = self._background
+            spacing = self._grid_spacing
 
         if bg in ("dots", "lines", "grid"):
-            tile = pattern_tile_pixmap(bg, paper_hex, grid_hex, PATTERN_SPACING)
+            tile = pattern_tile_pixmap(bg, paper_hex, grid_hex, spacing)
             painter.fillRect(rect, QBrush(tile))
         else:
             painter.fillRect(rect, QColor(paper_hex))

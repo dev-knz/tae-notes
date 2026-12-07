@@ -23,6 +23,7 @@ from ..drawing_model import (
     BACKGROUNDS,
     DEFAULT_BACKGROUND,
     DEFAULT_COLOR,
+    DEFAULT_GRID_SPACING,
     HIGHLIGHTER_ALPHA,
     PAGE_TYPE_PDF,
     DrawingImage,
@@ -31,6 +32,7 @@ from ..drawing_model import (
     adaptive_pattern_color,
     is_dark_color,
     normalize_background_color,
+    normalize_grid_spacing,
     resolve_color,
     segment_width_for_pressure,
 )
@@ -624,6 +626,7 @@ class PageItem(QGraphicsItem):
         muted: str,
         invert_pdf: bool,
         default_bg_color: str | None = None,
+        default_grid_spacing: int = DEFAULT_GRID_SPACING,
     ) -> None:
         super().__init__()
         self.page = page
@@ -631,6 +634,7 @@ class PageItem(QGraphicsItem):
         self._base_dir = base_dir
         self._default_bg = default_bg
         self._default_bg_color = normalize_background_color(default_bg_color)
+        self._default_grid_spacing = normalize_grid_spacing(default_grid_spacing)
         self._dark = dark
         self._paper = paper
         self._grid = grid
@@ -672,6 +676,11 @@ class PageItem(QGraphicsItem):
     def effective_background(self) -> str:
         return self.page.background if self.page.background in BACKGROUNDS else self._default_bg
 
+    def effective_grid_spacing(self) -> int:
+        if self.page.grid_spacing is not None:
+            return normalize_grid_spacing(self.page.grid_spacing)
+        return self._default_grid_spacing
+
     def set_base_dir(self, base_dir: Path | None) -> None:
         self._base_dir = base_dir
         if self.is_pdf:
@@ -689,6 +698,18 @@ class PageItem(QGraphicsItem):
             self._default_bg_color = norm
             self.page.background_color = norm
             self.update()
+
+    def set_default_grid_spacing(self, spacing: int) -> None:
+        norm = normalize_grid_spacing(spacing)
+        if not self.is_pdf:
+            changed = norm != self._default_grid_spacing or (
+                self.page.grid_spacing is not None and self.page.grid_spacing != norm
+            )
+            self._default_grid_spacing = norm
+            if self.page.grid_spacing is not None:
+                self.page.grid_spacing = norm
+            if changed:
+                self.update()
 
     def set_theme_colors(self, dark: bool, paper: str, grid: str, muted: str) -> None:
         self._dark = dark
@@ -760,7 +781,7 @@ class PageItem(QGraphicsItem):
             grid_hex = self.effective_grid_color()
             bg = self.effective_background()
             if bg in ("dots", "lines", "grid"):
-                tile = pattern_tile_pixmap(bg, paper_hex, grid_hex, PATTERN_SPACING)
+                tile = pattern_tile_pixmap(bg, paper_hex, grid_hex, self.effective_grid_spacing())
                 painter.fillRect(exposed, QBrush(tile))
             else:
                 painter.fillRect(exposed, QColor(paper_hex))

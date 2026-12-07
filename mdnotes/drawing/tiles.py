@@ -8,7 +8,9 @@ from collections import OrderedDict
 from PySide6.QtCore import QCoreApplication, QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 
-PATTERN_SPACING = 32.0
+from ..drawing_model import DEFAULT_GRID_SPACING
+
+PATTERN_SPACING = float(DEFAULT_GRID_SPACING)
 
 _PATTERN_TILE_CACHE_MAX = 64
 _PATTERN_TILE_DPR = 2.0
@@ -43,8 +45,9 @@ def pattern_tile_pixmap(
 ) -> QPixmap:
     """Retorna um tile `QPixmap` em cache LRU para pauta, grade ou pontilhado.
 
-    Renderizado em 2x DPR (ex.: 64×64 px físicos para 32×32 lógicos) para nitidez em HiDPI/zoom,
-    permitindo pintar qualquer região exposta com uma única chamada `fillRect(..., QBrush(tile))`.
+    Renderizado em 2x DPR com tamanho múltiplo exato do espaçamento (`spacing × spacing` lógicos,
+    ex.: 96×96 px físicos para 48×48 lógicos) para nitidez em HiDPI/zoom, permitindo pintar
+    qualquer região exposta com uma única chamada `fillRect(..., QBrush(tile))`.
     """
     _ensure_pattern_cache_shutdown_hook()
     step = max(4, int(round(float(spacing))))
