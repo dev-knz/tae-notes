@@ -92,6 +92,7 @@ from ..drawing_model import (
     BACKGROUNDS,
     COLOR_TOKENS,
     DEFAULT_BLANK_PAGE_HEIGHT,
+    DEFAULT_GRID_SPACING,
     DEFAULT_PALETTE_SLOTS,
     HIGHLIGHTER_ALPHA,
     PAGE_TYPE_BLANK,
@@ -116,6 +117,7 @@ from ..drawing_model import (
     new_page_id,
     new_stroke_id,
     normalize_background_color,
+    normalize_grid_spacing,
     normalize_palette_slot,
     resolve_color,
 )
@@ -151,6 +153,7 @@ class _DrawingSaveSnapshot:
     mode: str
     pages: tuple[DrawingPage, ...]
     page_stroke_dicts: tuple[tuple[dict, ...], ...] = ()
+    grid_spacing: int = DEFAULT_GRID_SPACING
 
 
 class _SaveRevisionTracker:
@@ -219,6 +222,7 @@ class _AsyncSaveWorker(QRunnable):
                     mode=snap.mode,
                     base_dir=snap.path.parent,
                     page_stroke_dicts=snap.page_stroke_dicts or None,
+                    grid_spacing=snap.grid_spacing,
                 )
                 # Checa novamente antes do I/O: revisão mais nova prevalece e evita sobrescrever dados recentes
                 if not self._tracker.is_current(snap.doc_token, snap.revision):
@@ -675,6 +679,7 @@ class DrawingView(QWidget):
         self.page_popover = PageStylePopover(self)
         self.page_popover.hide()
         self.page_popover.patternSelected.connect(self.set_background)
+        self.page_popover.gridSpacingSelected.connect(self.set_grid_spacing)
         self.page_popover.paperColorSelected.connect(self._on_paper_preset_selected)
         self.page_popover.customColorRequested.connect(self.open_paper_color_popover)
 
@@ -782,6 +787,7 @@ class DrawingView(QWidget):
         self.page_popover.sync_state(
             self.canvas.background,
             self.canvas.background_color,
+            grid_spacing=self.canvas.grid_spacing,
             is_infinite=self.canvas.is_infinite,
         )
 
@@ -1232,6 +1238,16 @@ class DrawingView(QWidget):
         self._sync_page_popover_state()
         self._update_bg_tooltip()
 
+    def set_grid_spacing(self, spacing: int) -> None:
+        """Atualiza o espaçamento da pauta/grade/pontilhado no canvas e agenda gravação no documento."""
+        norm = normalize_grid_spacing(spacing)
+        if norm != self.canvas.grid_spacing:
+            self.canvas.set_grid_spacing(norm)
+            self._extra_dirty = True
+            self._after_change()
+        self._sync_page_popover_state()
+        self._update_bg_tooltip()
+
     def set_paper_color(self, color: str | None, *, persist: bool = True) -> None:
         """Define a cor do papel do caderno atual e atualiza a preferência padrão global."""
         norm = normalize_background_color(color)
@@ -1642,6 +1658,7 @@ class DrawingView(QWidget):
                 target_path,
                 base_dir=base_dir,
                 default_background=self.canvas.background,
+                default_grid_spacing=self.canvas.grid_spacing,
             )
         except (PdfEngineError, OSError) as exc:
             self.saveFailed.emit(str(exc))
@@ -1782,6 +1799,7 @@ class DrawingView(QWidget):
             mode=self.canvas.mode,
             pages=pages,
             page_stroke_dicts=page_stroke_dicts,
+            grid_spacing=self.canvas.grid_spacing,
         )
 
     def save_async(self) -> bool:
@@ -1861,6 +1879,7 @@ class DrawingView(QWidget):
         self._extra_dirty = False
         self._last_text = text
         self._sync_mode_ui()
+        self._sync_page_popover_state()
         self._update_bg_tooltip()
         self._sync_toolbar_state()
         self._sync_pdf_controls()
@@ -1917,6 +1936,7 @@ class DrawingView(QWidget):
             mode=self.canvas.mode,
             base_dir=path.parent,
             page_stroke_dicts=[stroke_dicts for _meta, stroke_dicts in exported],
+            grid_spacing=self.canvas.grid_spacing,
         )
         self.aboutToSave.emit()
         try:

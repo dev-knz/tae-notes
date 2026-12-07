@@ -28,11 +28,14 @@ from PySide6.QtWidgets import (
 from .. import icons
 from ..drawing_model import (
     BACKGROUNDS,
+    DEFAULT_GRID_SPACING,
+    GRID_SPACING_PRESETS,
     HIGHLIGHTER_ALPHA,
     PAPER_COLOR_PRESETS,
     PAPER_DARK_DEFAULT,
     PAPER_LIGHT_DEFAULT,
     normalize_background_color,
+    normalize_grid_spacing,
 )
 from ..theme import DARK, Palette
 
@@ -174,9 +177,10 @@ def _theme_paper_swatch_icon(border_hex: str) -> QIcon:
 
 
 class PageStylePopover(QFrame):
-    """Menu flutuante embutido (QFrame filho, sem Qt.Popup) para padrão da folha e cor do papel."""
+    """Menu flutuante embutido (QFrame filho, sem Qt.Popup) para padrão da folha, espaçamento e cor do papel."""
 
     patternSelected = Signal(str)       # "plain", "dots", "lines", "grid"
+    gridSpacingSelected = Signal(int)   # 32, 48, 64 (px lógicos)
     paperColorSelected = Signal(object) # str | None (None = padrão do tema)
     customColorRequested = Signal()
 
@@ -186,6 +190,7 @@ class PageStylePopover(QFrame):
         self.setFixedWidth(244)
         self._border_hex = "#d8d7d2"
         self._current_pattern = "dots"
+        self._current_grid_spacing = DEFAULT_GRID_SPACING
         self._current_paper_color: str | None = None
 
         layout = QVBoxLayout(self)
@@ -221,6 +226,40 @@ class PageStylePopover(QFrame):
             self.pattern_btns[key] = btn
             pat_grid.addWidget(btn, idx // 2, idx % 2)
         layout.addLayout(pat_grid)
+
+        spacing_divider = QFrame(self)
+        spacing_divider.setObjectName("PenPopoverDivider")
+        layout.addWidget(spacing_divider)
+
+        spacing_hdr = QHBoxLayout()
+        spacing_hdr.setContentsMargins(0, 0, 0, 0)
+        spacing_hdr.setSpacing(6)
+        spacing_lbl = QLabel("Espaçamento", self)
+        spacing_lbl.setObjectName("PenPopoverLabel")
+        self.spacing_value_label = QLabel(f"{DEFAULT_GRID_SPACING} px", self)
+        self.spacing_value_label.setObjectName("PenPopoverValue")
+        self.spacing_value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        spacing_hdr.addWidget(spacing_lbl)
+        spacing_hdr.addStretch(1)
+        spacing_hdr.addWidget(self.spacing_value_label)
+        layout.addLayout(spacing_hdr)
+
+        spacing_row = QHBoxLayout()
+        spacing_row.setContentsMargins(0, 0, 0, 0)
+        spacing_row.setSpacing(4)
+        self.spacing_btns: dict[int, QToolButton] = {}
+        for label, spacing_val in GRID_SPACING_PRESETS:
+            btn = QToolButton(self)
+            btn.setObjectName("PenPresetBtn")
+            btn.setText(label)
+            btn.setToolTip(f"{label} ({spacing_val} px)")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.clicked.connect(lambda _=False, s=spacing_val: self.gridSpacingSelected.emit(s))
+            self.spacing_btns[spacing_val] = btn
+            spacing_row.addWidget(btn, 1)
+        layout.addLayout(spacing_row)
 
         divider = QFrame(self)
         divider.setObjectName("PenPopoverDivider")
@@ -276,7 +315,11 @@ class PageStylePopover(QFrame):
         layout.addLayout(swatch_row)
 
         self._refresh_icons()
-        self.sync_state(self._current_pattern, self._current_paper_color)
+        self.sync_state(
+            self._current_pattern,
+            self._current_paper_color,
+            grid_spacing=self._current_grid_spacing,
+        )
 
     def _refresh_icons(self) -> None:
         b = self._border_hex
@@ -298,14 +341,20 @@ class PageStylePopover(QFrame):
         pattern: str,
         paper_color: str | None,
         *,
+        grid_spacing: int = DEFAULT_GRID_SPACING,
         is_infinite: bool = False,
     ) -> None:
         self._current_pattern = pattern
+        self._current_grid_spacing = normalize_grid_spacing(grid_spacing)
         self._current_paper_color = normalize_background_color(paper_color)
         self._title_label.setText("Quadro Infinito" if is_infinite else "Página")
 
         for key, btn in self.pattern_btns.items():
             btn.setChecked(key == pattern)
+
+        for spacing_val, btn in self.spacing_btns.items():
+            btn.setChecked(spacing_val == self._current_grid_spacing)
+        self.spacing_value_label.setText(f"{self._current_grid_spacing} px")
 
         matched_label: str | None = None
         for label, val in PAPER_COLOR_PRESETS:
