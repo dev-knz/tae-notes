@@ -54,6 +54,15 @@ MIN_PRESSURE_WIDTH_RATIO = 0.15
 BACKGROUNDS: tuple[str, ...] = ("plain", "dots", "lines", "grid")
 DEFAULT_BACKGROUND = "dots"
 
+DEFAULT_GRID_SPACING = 48
+GRID_SPACING_MIN = 16
+GRID_SPACING_MAX = 128
+GRID_SPACING_PRESETS: tuple[tuple[str, int], ...] = (
+    ("Estreita", 32),
+    ("Padrão", 48),
+    ("Larga", 64),
+)
+
 PAPER_LIGHT_DEFAULT = "#ffffff"
 PAPER_DARK_DEFAULT = "#1e1e1e"
 PAPER_CREAM_GOODNOTES = "#f8f7e9"
@@ -103,6 +112,19 @@ def normalize_background_color(value: object) -> str | None:
     if not cleaned or cleaned in ("theme", "default", "auto"):
         return None
     return normalize_hex_color(cleaned, allow_short=True)
+
+
+def normalize_grid_spacing(value: object, *, fallback: int = DEFAULT_GRID_SPACING) -> int:
+    """Normaliza o espaçamento da pauta/grade/pontilhado em px lógicos (`[16, 128]`)."""
+    if value is None or isinstance(value, bool):
+        return fallback
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(numeric):
+        return fallback
+    return max(GRID_SPACING_MIN, min(GRID_SPACING_MAX, int(round(numeric))))
 
 
 def relative_luminance(hex_color: str) -> float:
@@ -417,6 +439,7 @@ class DrawingPage:
     height: float = DEFAULT_BLANK_PAGE_HEIGHT
     background: str | None = None           # opcional por página; None herda o fundo do caderno
     background_color: str | None = None     # opcional por página (somente blank); None herda caderno/tema
+    grid_spacing: int | None = None         # opcional por página (somente blank); None herda o espaçamento do caderno
     strokes: list[Stroke] = field(default_factory=list)
     images: list[DrawingImage] = field(default_factory=list)
 
@@ -441,6 +464,8 @@ class DrawingPage:
         bg_color = normalize_background_color(self.background_color)
         if page_type != PAGE_TYPE_PDF and bg_color is not None:
             out["background_color"] = bg_color
+        if page_type != PAGE_TYPE_PDF and self.grid_spacing is not None:
+            out["grid_spacing"] = normalize_grid_spacing(self.grid_spacing)
         if self.images:
             out["images"] = [img.to_dict(base_dir=base_dir) for img in self.images]
         return out
@@ -474,6 +499,12 @@ class DrawingPage:
             raw_bg = data.get("background")
             bg = str(raw_bg) if isinstance(raw_bg, str) and raw_bg in BACKGROUNDS else None
             bg_color = None if page_type == PAGE_TYPE_PDF else normalize_background_color(data.get("background_color"))
+            raw_spacing = data.get("grid_spacing")
+            grid_spacing = (
+                None
+                if (page_type == PAGE_TYPE_PDF or raw_spacing is None)
+                else normalize_grid_spacing(raw_spacing)
+            )
 
             raw_strokes = data.get("strokes", data.get("tracos", []))
             if not isinstance(raw_strokes, list):
@@ -491,6 +522,7 @@ class DrawingPage:
                 height=height,
                 background=bg,
                 background_color=bg_color,
+                grid_spacing=grid_spacing,
                 strokes=[Stroke.from_dict(item) for item in raw_strokes],
                 images=[DrawingImage.from_dict(item) for item in raw_images],
             )
@@ -508,6 +540,7 @@ class Drawing:
     pages: list[DrawingPage] = field(default_factory=list)
     background_color: str | None = None
     mode: str = MODE_PAGED
+    grid_spacing: int = DEFAULT_GRID_SPACING
 
 
 def dumps_document(
@@ -519,10 +552,12 @@ def dumps_document(
     mode: str = MODE_PAGED,
     base_dir: PurePath | None = None,
     page_stroke_dicts: list[tuple[dict, ...]] | tuple[tuple[dict, ...], ...] | None = None,
+    grid_spacing: int = DEFAULT_GRID_SPACING,
 ) -> str:
     bg = background if background in BACKGROUNDS else DEFAULT_BACKGROUND
     bg_color = normalize_background_color(background_color)
     doc_mode = mode if mode in DRAWING_MODES else MODE_PAGED
+    spacing = normalize_grid_spacing(grid_spacing)
     if pages is not None and len(pages) > 0:
         page_list = list(pages)
     else:
@@ -552,6 +587,7 @@ def dumps_document(
         "formato": FORMAT_NAME,
         "versao": FORMAT_VERSION,
         "fundo": bg,
+        "grid_spacing": spacing,
         "pages": serialized_pages,
     }
     if bg_color is not None:
@@ -576,6 +612,7 @@ def loads_document(text: str) -> Drawing:
     if background not in BACKGROUNDS:
         background = DEFAULT_BACKGROUND
     background_color = normalize_background_color(doc.get("background_color"))
+    grid_spacing = normalize_grid_spacing(doc.get("grid_spacing"), fallback=DEFAULT_GRID_SPACING)
     raw_mode = doc.get("mode", MODE_PAGED)
     doc_mode = raw_mode if raw_mode in DRAWING_MODES else MODE_PAGED
 
@@ -598,6 +635,7 @@ def loads_document(text: str) -> Drawing:
             pages=pages,
             background_color=background_color,
             mode=doc_mode,
+            grid_spacing=grid_spacing,
         )
 
     # Migração automática do formato legado v1 (página única com "tracos" e "imagens")
@@ -624,6 +662,7 @@ def loads_document(text: str) -> Drawing:
         images=images,
         pages=[migrated],
         background_color=background_color,
+        grid_spacing=grid_spacing,
     )
 
 

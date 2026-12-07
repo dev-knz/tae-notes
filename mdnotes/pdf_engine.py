@@ -12,12 +12,14 @@ from PySide6.QtGui import QColor, QImage, QPixmap
 from .drawing_model import (
     DEFAULT_BACKGROUND,
     DEFAULT_BLANK_PAGE_HEIGHT,
+    DEFAULT_GRID_SPACING,
     HIGHLIGHTER_ALPHA,
     PAGE_TYPE_BLANK,
     PAGE_TYPE_PDF,
     PAGE_WIDTH,
     DrawingPage,
     new_page_id,
+    normalize_grid_spacing,
     normalize_portable_path,
     resolve_color,
     resolve_portable_path,
@@ -35,7 +37,7 @@ except ImportError:  # pragma: no cover - fallback para instalações antigas
 PDF_RENDER_SCALE = 2.0        # fitz.Matrix(2.0, 2.0) -> alta nitidez (~144–200 DPI)
 PDF_PIXMAP_CACHE_MAX = 24     # máx. páginas rasterizadas simultâneas em RAM (LRU)
 PDF_A4_WIDTH_PT = 595.28      # largura padrão A4 em pontos PDF (72 pt/in)
-EXPORT_PATTERN_SPACING = 32.0
+EXPORT_PATTERN_SPACING = float(DEFAULT_GRID_SPACING)
 
 
 class PdfEngineError(Exception):
@@ -193,7 +195,14 @@ def create_pdf_notebook_pages(pdf_path: Path, base_dir: Path | None = None) -> l
     return pages
 
 
-def _draw_blank_pattern_pdf(pdf_page, page: DrawingPage, bg: str, sx: float, sy: float) -> None:
+def _draw_blank_pattern_pdf(
+    pdf_page,
+    page: DrawingPage,
+    bg: str,
+    sx: float,
+    sy: float,
+    default_grid_spacing: int = DEFAULT_GRID_SPACING,
+) -> None:
     """Desenha cor do papel, pauta, grade quadriculada ou pontilhado sutil em páginas em branco do PDF."""
     from .drawing_model import adaptive_pattern_color
 
@@ -211,8 +220,13 @@ def _draw_blank_pattern_pdf(pdf_page, page: DrawingPage, bg: str, sx: float, sy:
         return
     grid_hex = adaptive_pattern_color(paper_hex) if paper_hex else "#d6d5d0"
     grid_rgb = _hex_to_rgb_unit(grid_hex)
-    step_x = EXPORT_PATTERN_SPACING * sx
-    step_y = EXPORT_PATTERN_SPACING * sy
+    spacing = float(
+        normalize_grid_spacing(page.grid_spacing)
+        if page.grid_spacing is not None
+        else normalize_grid_spacing(default_grid_spacing)
+    )
+    step_x = spacing * sx
+    step_y = spacing * sy
     shape = pdf_page.new_shape()
     if bg == "lines":
         y = step_y
@@ -307,6 +321,7 @@ def export_annotated_pdf(
     out_path: Path,
     base_dir: Path | None = None,
     default_background: str = DEFAULT_BACKGROUND,
+    default_grid_spacing: int = DEFAULT_GRID_SPACING,
 ) -> Path:
     """Exporta um caderno multipágina (PDF base + páginas em branco + imagens + traços) para um novo PDF."""
     mod = _require_fitz()
@@ -343,7 +358,14 @@ def export_annotated_pdf(
                 sx = float(pdf_page.rect.width) / max(page.width, 1.0)
                 sy = float(pdf_page.rect.height) / max(page.height, 1.0)
                 page_bg = page.background if page.background is not None else default_background
-                _draw_blank_pattern_pdf(pdf_page, page, page_bg, sx, sy)
+                _draw_blank_pattern_pdf(
+                    pdf_page,
+                    page,
+                    page_bg,
+                    sx,
+                    sy,
+                    default_grid_spacing=default_grid_spacing,
+                )
             else:
                 sx = float(pdf_page.rect.width) / max(page.width, 1.0)
                 sy = float(pdf_page.rect.height) / max(page.height, 1.0)
