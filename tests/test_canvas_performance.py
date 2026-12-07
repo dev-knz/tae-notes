@@ -224,6 +224,47 @@ class CanvasPerformanceTests(unittest.TestCase):
         p_inf.end()
         self.assertFalse(pm_inf.isNull())
 
+    def test_pattern_tile_cache_dynamic_spacing_sizes(self) -> None:
+        clear_pattern_tile_cache()
+        tiles = {}
+        for spacing in (32, 48, 64):
+            tile = pattern_tile_pixmap("lines", "#ffffff", "#d0d0d0", spacing)
+            self.assertEqual(tile.devicePixelRatio(), 2.0)
+            self.assertEqual(tile.width(), spacing * 2)
+            self.assertEqual(tile.height(), spacing * 2)
+            tiles[spacing] = tile
+        self.assertIsNot(tiles[32], tiles[48])
+        self.assertIsNot(tiles[48], tiles[64])
+        self.assertEqual(len(_PATTERN_TILE_CACHE), 3)
+
+        # Renderiza canvas com cada espaçamento (paginado e infinito)
+        c = self.view.canvas
+        c.set_background("grid")
+        for spacing in (32, 48, 64):
+            c.set_grid_spacing(spacing)
+            pm = QPixmap(320, 240)
+            pm.fill()
+            p = QPainter(pm)
+            c.render(p)
+            p.end()
+            self.assertFalse(pm.isNull())
+
+        c.load_document(
+            Drawing(
+                background="lines",
+                mode=MODE_INFINITE,
+                grid_spacing=64,
+                pages=[DrawingPage(page_id="inf-64", type=PAGE_TYPE_BLANK)],
+            )
+        )
+        self.assertEqual(c.grid_spacing, 64)
+        pm_inf = QPixmap(320, 240)
+        pm_inf.fill()
+        p_inf = QPainter(pm_inf)
+        c.render(p_inf)
+        p_inf.end()
+        self.assertFalse(pm_inf.isNull())
+
     # ------------------------------------------------------------------ #
     # 4. Índice _page_strokes O(k) em todas as operações                 #
     # ------------------------------------------------------------------ #

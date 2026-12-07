@@ -87,8 +87,8 @@ class StandardPageAndDeleteTests(unittest.TestCase):
         self.assertEqual(PAGE_WIDTH, 1240.0)
         self.assertEqual(DEFAULT_BLANK_PAGE_HEIGHT, 1754.0)
         self.assertAlmostEqual(DEFAULT_BLANK_PAGE_HEIGHT / PAGE_WIDTH, 1.4145, places=3)
-        self.assertEqual(PATTERN_SPACING, 32.0)
-        self.assertEqual(EXPORT_PATTERN_SPACING, 32.0)
+        self.assertEqual(PATTERN_SPACING, 48.0)
+        self.assertEqual(EXPORT_PATTERN_SPACING, 48.0)
         self.assertEqual(WIDTH_THIN, 2.2)
         self.assertEqual(WIDTH_MEDIUM, 3.5)
 
@@ -181,6 +181,66 @@ class StandardPageAndDeleteTests(unittest.TestCase):
         self.view.undo()
         self.assertEqual(self.view.canvas.page_count, 2)
         self.assertEqual(self.view.canvas.page_stroke_count(p2_id), 1)
+
+    def test_grid_spacing_model_legacy_compat_and_popover_persistence(self) -> None:
+        # 1. Retrocompatibilidade: arquivos legados (v1 e v2) sem grid_spacing carregam com 48 px
+        legacy_v2 = json.dumps(
+            {
+                "formato": "taedraw",
+                "versao": 2,
+                "fundo": "lines",
+                "pages": [{"page_id": "p1", "type": "blank", "width": 1240, "height": 1754, "strokes": []}],
+            }
+        )
+        doc_v2 = loads_document(legacy_v2)
+        self.assertEqual(doc_v2.grid_spacing, 48)
+        self.assertIsNone(doc_v2.pages[0].grid_spacing)
+
+        legacy_v1 = json.dumps({"formato": "taedraw", "versao": 1, "fundo": "grid", "tracos": []})
+        doc_v1 = loads_document(legacy_v1)
+        self.assertEqual(doc_v1.grid_spacing, 48)
+
+        # 2. Roundtrip explícito com 32 px e 64 px + clamp de valores extremos
+        raw_64 = dumps_document([], background="lines", grid_spacing=64)
+        self.assertEqual(json.loads(raw_64)["grid_spacing"], 64)
+        self.assertEqual(loads_document(raw_64).grid_spacing, 64)
+        self.assertEqual(loads_document(dumps_document([], grid_spacing=999)).grid_spacing, 128)
+        self.assertEqual(loads_document(dumps_document([], grid_spacing=2)).grid_spacing, 16)
+
+        # 3. Seletor no PageStylePopover atualiza o canvas em tempo real e salva no arquivo
+        path = storage.create_drawing(self.root, "PautaLarga")
+        self.view.load_file(path)
+        self.assertEqual(self.view.canvas.grid_spacing, 48)
+        cur = self.view.canvas.current_page_item()
+        assert cur is not None
+        self.assertEqual(cur.effective_grid_spacing(), 48)
+
+        pop = self.view.page_popover
+        self.assertEqual(set(pop.spacing_btns.keys()), {32, 48, 64})
+        self.assertTrue(pop.spacing_btns[48].isChecked())
+        self.assertEqual(pop.spacing_value_label.text(), "48 px")
+
+        # Seleciona Larga (64 px)
+        pop.spacing_btns[64].click()
+        self.assertEqual(self.view.canvas.grid_spacing, 64)
+        self.assertEqual(cur.effective_grid_spacing(), 64)
+        self.assertTrue(pop.spacing_btns[64].isChecked())
+        self.assertFalse(pop.spacing_btns[48].isChecked())
+        self.assertEqual(pop.spacing_value_label.text(), "64 px")
+        self.assertTrue(self.view.flush())
+
+        reloaded = loads_document(storage.read_note(path))
+        self.assertEqual(reloaded.grid_spacing, 64)
+
+        # Recarrega o arquivo e seleciona Estreita (32 px)
+        self.view.load_file(path)
+        self.assertEqual(self.view.canvas.grid_spacing, 64)
+        self.assertTrue(pop.spacing_btns[64].isChecked())
+        pop.spacing_btns[32].click()
+        self.assertEqual(self.view.canvas.grid_spacing, 32)
+        self.assertEqual(pop.spacing_value_label.text(), "32 px")
+        self.assertTrue(self.view.flush())
+        self.assertEqual(loads_document(storage.read_note(path)).grid_spacing, 32)
 
 
 class InfiniteCanvasTests(unittest.TestCase):
