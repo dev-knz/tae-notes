@@ -31,6 +31,7 @@ from PySide6.QtGui import (
     QConicalGradient,
     QIcon,
     QImage,
+    QIntValidator,
     QKeySequence,
     QPainter,
     QPen,
@@ -48,6 +49,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QToolButton,
     QVBoxLayout,
@@ -56,6 +58,7 @@ from PySide6.QtWidgets import (
 
 from .. import icons, storage
 from ..color_popover import ColorPickerPopover
+from ..pdf_nav import PdfNavDrawer, PdfSearchBar, PdfSearchMatch, search_notebook_pdf
 from .commands import (
     _ImageChangeCommand,
     _ImageTransformCommand,
@@ -316,10 +319,25 @@ class DrawingView(QWidget):
         self.canvas.interactionStarted.connect(self.hide_page_popover)
         self._undo.indexChanged.connect(self._on_stack_changed)
 
-        layout = QVBoxLayout(self)
+        self._pdf_search_matches: list[PdfSearchMatch] = []
+        self._pdf_search_index: int = -1
+
+        self.pdf_nav_drawer = PdfNavDrawer(self)
+        self.pdf_nav_drawer.hide()
+        self.pdf_nav_drawer.pageSelected.connect(self._on_nav_page_selected)
+        self.pdf_nav_drawer.closed.connect(self._on_nav_drawer_closed)
+
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        layout.addWidget(self.pdf_nav_drawer)
         layout.addWidget(self.canvas, 1)
+
+        self.pdf_search_bar = PdfSearchBar(self)
+        self.pdf_search_bar.queryChanged.connect(self._on_pdf_search_query_changed)
+        self.pdf_search_bar.nextRequested.connect(self.next_pdf_search_match)
+        self.pdf_search_bar.prevRequested.connect(self.prev_pdf_search_match)
+        self.pdf_search_bar.closed.connect(self.close_pdf_search)
 
         self._build_toolbar()
         self._build_selection_bar()
@@ -454,6 +472,12 @@ class DrawingView(QWidget):
         self.redo_btn = self._tool_button("Refazer  (Ctrl+Y)", checkable=False)
         self.redo_btn.clicked.connect(self.redo)
 
+        self.nav_drawer_btn = self._tool_button(
+            "Miniaturas e sumário do documento",
+            checkable=True,
+        )
+        self.nav_drawer_btn.toggled.connect(self.toggle_nav_drawer)
+
         self.add_page_btn = QToolButton(self._toolbar)
         self.add_page_btn.setObjectName("DrawZoomBtn")
         self.add_page_btn.setAutoRaise(True)
@@ -470,8 +494,46 @@ class DrawingView(QWidget):
         self.remove_page_btn.setEnabled(False)
         self.remove_page_btn.clicked.connect(lambda _=False: self.remove_current_page(confirm=True))
 
-        self.page_label = QLabel("Página 1 de 1", self._toolbar)
+        self.prev_page_btn = QToolButton(self._toolbar)
+        self.prev_page_btn.setObjectName("DrawZoomBtn")
+        self.prev_page_btn.setAutoRaise(True)
+        self.prev_page_btn.setFixedSize(22, 24)
+        self.prev_page_btn.setIconSize(QSize(12, 12))
+        self.prev_page_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.prev_page_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.prev_page_btn.setToolTip("Página anterior")
+        self.prev_page_btn.setEnabled(False)
+        self.prev_page_btn.clicked.connect(self.go_prev_page)
+
+        self.page_label = QToolButton(self._toolbar)
         self.page_label.setObjectName("DrawPageLabel")
+        self.page_label.setAutoRaise(True)
+        self.page_label.setText("Página 1 de 1")
+        self.page_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.page_label.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.page_label.setToolTip("Ir para página…  (Ctrl+G)")
+        self.page_label.clicked.connect(self.start_page_jump)
+
+        self.page_jump_input = QLineEdit(self._toolbar)
+        self.page_jump_input.setObjectName("DrawPageJumpInput")
+        self.page_jump_input.setFixedWidth(48)
+        self.page_jump_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.page_jump_input.setValidator(QIntValidator(1, 99999, self.page_jump_input))
+        self.page_jump_input.setToolTip("Digite o número da página e pressione Enter")
+        self.page_jump_input.returnPressed.connect(self._commit_page_jump)
+        self.page_jump_input.installEventFilter(self)
+        self.page_jump_input.hide()
+
+        self.next_page_btn = QToolButton(self._toolbar)
+        self.next_page_btn.setObjectName("DrawZoomBtn")
+        self.next_page_btn.setAutoRaise(True)
+        self.next_page_btn.setFixedSize(22, 24)
+        self.next_page_btn.setIconSize(QSize(12, 12))
+        self.next_page_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.next_page_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.next_page_btn.setToolTip("Próxima página")
+        self.next_page_btn.setEnabled(False)
+        self.next_page_btn.clicked.connect(self.go_next_page)
 
         self.bg_btn = self._tool_button("Estilo e cor do papel (lisa / pontilhada / pautada / quadriculada)", checkable=False)
         self.bg_btn.clicked.connect(self.toggle_page_popover)
@@ -502,9 +564,13 @@ class DrawingView(QWidget):
         row.addWidget(self.redo_btn)
         self._page_sep = self._separator()
         row.addWidget(self._page_sep)
+        row.addWidget(self.nav_drawer_btn)
         row.addWidget(self.add_page_btn)
         row.addWidget(self.remove_page_btn)
+        row.addWidget(self.prev_page_btn)
         row.addWidget(self.page_label)
+        row.addWidget(self.page_jump_input)
+        row.addWidget(self.next_page_btn)
         row.addWidget(self._separator())
         row.addWidget(self.bg_btn)
         row.addWidget(self.invert_pdf_btn)
@@ -691,6 +757,8 @@ class DrawingView(QWidget):
             ("Ctrl+C", self.copy_selected_strokes),
             ("Ctrl+D", self.duplicate_selected_strokes),
             ("Ctrl+V", self.paste_from_clipboard),
+            ("Ctrl+G", self.start_page_jump),
+            ("Ctrl+F", self.open_pdf_search),
         ):
             sc = QShortcut(QKeySequence(keys), self)
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -698,7 +766,9 @@ class DrawingView(QWidget):
 
     def _reposition_toolbar(self) -> None:
         self._toolbar.adjustSize()
-        x = max(8, (self.width() - self._toolbar.width()) // 2)
+        canvas_left = self.canvas.x() if hasattr(self, "canvas") else 0
+        canvas_w = self.canvas.width() if (hasattr(self, "canvas") and self.canvas.width() > 0) else self.width()
+        x = max(canvas_left + 8, canvas_left + (canvas_w - self._toolbar.width()) // 2)
         self._toolbar.move(x, 12)
         self._toolbar.raise_()
         if hasattr(self, "pen_popover") and self.pen_popover.isVisible():
@@ -707,8 +777,20 @@ class DrawingView(QWidget):
             self._reposition_color_popover()
         if hasattr(self, "page_popover") and self.page_popover.isVisible():
             self._reposition_page_popover()
+        self._reposition_pdf_search_bar()
         self._update_selection_bar()
         self._reposition_minimap()
+
+    def _reposition_pdf_search_bar(self) -> None:
+        if not hasattr(self, "pdf_search_bar") or not self.pdf_search_bar.isVisible():
+            return
+        self.pdf_search_bar.adjustSize()
+        canvas_left = self.canvas.x()
+        canvas_w = self.canvas.width() if self.canvas.width() > 0 else self.width()
+        x = max(canvas_left + 8, canvas_left + canvas_w - self.pdf_search_bar.width() - 12)
+        y = self._toolbar.y() + self._toolbar.height() + 8
+        self.pdf_search_bar.move(x, y)
+        self.pdf_search_bar.raise_()
 
     def _reposition_pen_popover(self) -> None:
         self.pen_popover.adjustSize()
@@ -794,9 +876,18 @@ class DrawingView(QWidget):
     def _sync_mode_ui(self) -> None:
         is_inf = self.canvas.is_infinite
         self._page_sep.setVisible(not is_inf)
+        self.nav_drawer_btn.setVisible(not is_inf)
         self.add_page_btn.setVisible(not is_inf)
         self.remove_page_btn.setVisible(not is_inf)
-        self.page_label.setVisible(not is_inf)
+        self.prev_page_btn.setVisible(not is_inf)
+        self.next_page_btn.setVisible(not is_inf)
+        if is_inf:
+            self._cancel_page_jump()
+            self.page_label.setVisible(False)
+            self.toggle_nav_drawer(False)
+            self.close_pdf_search()
+        else:
+            self.page_label.setVisible(not self.page_jump_input.isVisible())
         self.reset_zoom_btn.setToolTip(
             "Centralizar quadro infinito  (Ctrl+0)"
             if is_inf
@@ -896,6 +987,13 @@ class DrawingView(QWidget):
 
     def eventFilter(self, obj, event) -> bool:
         etype = event.type()
+        if obj is getattr(self, "page_jump_input", None):
+            if etype == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self._cancel_page_jump()
+                return True
+            if etype == QEvent.Type.FocusOut:
+                self._cancel_page_jump()
+                return False
         if obj is self.pen_btn and etype == QEvent.Type.MouseButtonPress:
             self._pen_btn_arrow_clicked = event.position().x() >= (self.pen_btn.width() - 12)
             return False
@@ -1582,8 +1680,169 @@ class DrawingView(QWidget):
         self.page_label.setText(f"Página {current} de {total}")
         if hasattr(self, "remove_page_btn"):
             self.remove_page_btn.setEnabled(total > 1)
+        if hasattr(self, "prev_page_btn"):
+            self.prev_page_btn.setEnabled(current > 1)
+        if hasattr(self, "next_page_btn"):
+            self.next_page_btn.setEnabled(current < total)
+        if hasattr(self, "pdf_nav_drawer"):
+            self.pdf_nav_drawer.set_current_page(max(0, current - 1))
         self._sync_page_popover_state()
         self._reposition_toolbar()
+
+    def go_to_page(self, page_1based: int) -> None:
+        """Pula diretamente para a página (1-based), limitando ao intervalo válido."""
+        if self.canvas.is_infinite or self.canvas.page_count <= 0:
+            return
+        clamped = max(1, min(int(page_1based), self.canvas.page_count))
+        self.canvas.scroll_to_page(clamped - 1)
+
+    def go_prev_page(self) -> None:
+        self.go_to_page(self.canvas.current_page_index)
+
+    def go_next_page(self) -> None:
+        self.go_to_page(self.canvas.current_page_index + 2)
+
+    def start_page_jump(self) -> None:
+        """Abre a edição inline do número da página na barra (`Ctrl+G` ou clique em `Página X de Y`)."""
+        if self.canvas.is_infinite or self.canvas.page_count <= 0:
+            return
+        self.hide_pen_popover()
+        self.hide_color_popover()
+        self.hide_page_popover()
+        current_1based = self.canvas.current_page_index + 1
+        validator = self.page_jump_input.validator()
+        if isinstance(validator, QIntValidator):
+            validator.setRange(1, max(1, self.canvas.page_count))
+        self.page_label.hide()
+        self.page_jump_input.setText(str(current_1based))
+        self.page_jump_input.show()
+        self.page_jump_input.setFocus()
+        self.page_jump_input.selectAll()
+        self._reposition_toolbar()
+
+    def _commit_page_jump(self) -> None:
+        raw = self.page_jump_input.text().strip()
+        self._cancel_page_jump()
+        if raw.isdigit():
+            self.go_to_page(int(raw))
+        self.canvas.setFocus()
+
+    def _cancel_page_jump(self) -> None:
+        if hasattr(self, "page_jump_input") and self.page_jump_input.isVisible():
+            self.page_jump_input.hide()
+            if not self.canvas.is_infinite:
+                self.page_label.show()
+            self._reposition_toolbar()
+
+    def toggle_nav_drawer(self, visible: bool | None = None) -> None:
+        if self.canvas.is_infinite:
+            visible = False
+        target = (not self.pdf_nav_drawer.isVisible()) if visible is None else bool(visible)
+        self.pdf_nav_drawer.setVisible(target)
+        if hasattr(self, "nav_drawer_btn"):
+            self.nav_drawer_btn.blockSignals(True)
+            self.nav_drawer_btn.setChecked(target)
+            self.nav_drawer_btn.blockSignals(False)
+        if target:
+            self._refresh_nav_drawer_pages()
+        QTimer.singleShot(0, self._reposition_toolbar)
+
+    def _on_nav_page_selected(self, page_index: int) -> None:
+        self.canvas.scroll_to_page(page_index)
+
+    def _on_nav_drawer_closed(self) -> None:
+        if hasattr(self, "nav_drawer_btn"):
+            self.nav_drawer_btn.blockSignals(True)
+            self.nav_drawer_btn.setChecked(False)
+            self.nav_drawer_btn.blockSignals(False)
+        QTimer.singleShot(0, self._reposition_toolbar)
+
+    def _refresh_nav_drawer_pages(self) -> None:
+        if not hasattr(self, "pdf_nav_drawer"):
+            return
+        self.pdf_nav_drawer.set_document_pages(
+            self.canvas.page_nav_infos(),
+            pdf_cache=self.canvas.pdf_cache,
+            base_dir=self.canvas.base_dir,
+            current_index=self.canvas.current_page_index,
+            invert_pdf_colors=self.canvas.invert_pdf_colors,
+        )
+
+    def _refresh_nav_drawer_annotations(self) -> None:
+        if not hasattr(self, "pdf_nav_drawer"):
+            return
+        infos = self.canvas.page_nav_infos()
+        if len(infos) != self.pdf_nav_drawer.thumbs_list.count():
+            self._refresh_nav_drawer_pages()
+            return
+        self.pdf_nav_drawer.update_annotations([info.has_annotations for info in infos])
+
+    def open_pdf_search(self) -> bool:
+        """Abre a barra flutuante de busca (`Ctrl+F`) quando o documento contém páginas PDF."""
+        if self.canvas.is_infinite or not self.canvas.has_pdf_pages:
+            return False
+        self.hide_pen_popover()
+        self.hide_color_popover()
+        self.hide_page_popover()
+        self.pdf_search_bar.open_and_focus()
+        self._reposition_pdf_search_bar()
+        if self.pdf_search_bar.query().strip():
+            self._on_pdf_search_query_changed(self.pdf_search_bar.query())
+        return True
+
+    def close_pdf_search(self) -> None:
+        self._pdf_search_matches.clear()
+        self._pdf_search_index = -1
+        self.canvas.clear_search_highlights()
+        if hasattr(self, "pdf_search_bar"):
+            self.pdf_search_bar.set_match_status(0, 0)
+            if not self.pdf_search_bar.isHidden():
+                self.pdf_search_bar.hide()
+
+    def _on_pdf_search_query_changed(self, query: str) -> None:
+        if not query.strip() or not self.canvas.has_pdf_pages:
+            self._pdf_search_matches = []
+            self._pdf_search_index = -1
+            self.canvas.clear_search_highlights()
+            self.pdf_search_bar.set_match_status(0, 0)
+            return
+        self._pdf_search_matches = search_notebook_pdf(
+            self.canvas.page_nav_infos(),
+            self.canvas.pdf_cache,
+            self.canvas.base_dir,
+            query,
+        )
+        if not self._pdf_search_matches:
+            self._pdf_search_index = -1
+            self.canvas.clear_search_highlights()
+            self.pdf_search_bar.set_match_status(0, 0)
+            return
+        self._pdf_search_index = 0
+        self._focus_pdf_search_match()
+
+    def _focus_pdf_search_match(self) -> None:
+        total = len(self._pdf_search_matches)
+        if total <= 0 or not (0 <= self._pdf_search_index < total):
+            self.canvas.clear_search_highlights()
+            self.pdf_search_bar.set_match_status(0, 0)
+            return
+        self.pdf_search_bar.set_match_status(self._pdf_search_index + 1, total)
+        self.canvas.set_search_highlights(
+            self._pdf_search_matches, active_index=self._pdf_search_index
+        )
+        self.canvas.scroll_to_search_match(self._pdf_search_matches[self._pdf_search_index])
+
+    def next_pdf_search_match(self) -> None:
+        if not self._pdf_search_matches:
+            return
+        self._pdf_search_index = (self._pdf_search_index + 1) % len(self._pdf_search_matches)
+        self._focus_pdf_search_match()
+
+    def prev_pdf_search_match(self) -> None:
+        if not self._pdf_search_matches:
+            return
+        self._pdf_search_index = (self._pdf_search_index - 1) % len(self._pdf_search_matches)
+        self._focus_pdf_search_match()
 
     def _sync_pdf_controls(self) -> None:
         has_pdf = self.canvas.has_pdf_pages
@@ -1591,6 +1850,8 @@ class DrawingView(QWidget):
         self.invert_pdf_btn.blockSignals(True)
         self.invert_pdf_btn.setChecked(self.canvas.invert_pdf_colors)
         self.invert_pdf_btn.blockSignals(False)
+        if not has_pdf:
+            self.close_pdf_search()
         self._reposition_toolbar()
 
     def set_invert_pdf_colors(self, invert: bool) -> None:
@@ -1598,6 +1859,7 @@ class DrawingView(QWidget):
         self.invert_pdf_btn.blockSignals(True)
         self.invert_pdf_btn.setChecked(self.canvas.invert_pdf_colors)
         self.invert_pdf_btn.blockSignals(False)
+        self._refresh_nav_drawer_pages()
 
     def insert_blank_page_after_current(self) -> DrawingPage:
         """Insere uma nova folha em branco/pautada logo após a página atual (com suporte a Ctrl+Z)."""
@@ -1619,6 +1881,7 @@ class DrawingView(QWidget):
         )
         self._undo.push(_PageInsertCommand(self.canvas, insert_idx, page))
         self._sync_pdf_controls()
+        self._refresh_nav_drawer_pages()
         return page
 
     def remove_current_page(self, *, confirm: bool = True) -> bool:
@@ -1647,6 +1910,7 @@ class DrawingView(QWidget):
                 return False
         self._undo.push(_PageRemoveCommand(self.canvas, cur.page_id))
         self._sync_pdf_controls()
+        self._refresh_nav_drawer_pages()
         return True
 
     def export_to_pdf(self, target_path: Path) -> bool:
@@ -1752,6 +2016,7 @@ class DrawingView(QWidget):
                 self._deferred_save = False
                 self._save_timer.start()
         self._invalidate_minimap_content()
+        self._refresh_nav_drawer_annotations()
         self.metaChanged.emit(self.canvas.stroke_count, self.is_dirty)
 
     def _on_canvas_stroke_ended(self) -> None:
@@ -1883,6 +2148,8 @@ class DrawingView(QWidget):
         self._update_bg_tooltip()
         self._sync_toolbar_state()
         self._sync_pdf_controls()
+        self.close_pdf_search()
+        self._refresh_nav_drawer_pages()
         if self.isVisible():
             self.canvas.reset_view()
         else:
@@ -1906,6 +2173,8 @@ class DrawingView(QWidget):
         self._last_text = ""
         self._sync_mode_ui()
         self._sync_pdf_controls()
+        self.close_pdf_search()
+        self._refresh_nav_drawer_pages()
         self.metaChanged.emit(0, False)
 
     def flush(self) -> bool:
@@ -1970,8 +2239,11 @@ class DrawingView(QWidget):
         self.image_btn.setIcon(icons.icon("image_plus", strong))
         self.undo_btn.setIcon(icons.icon("undo", strong))
         self.redo_btn.setIcon(icons.icon("redo", strong))
+        self.nav_drawer_btn.setIcon(icons.icon("sidebar", strong, size=14))
         self.add_page_btn.setIcon(icons.icon("file_plus", strong, size=14))
         self.remove_page_btn.setIcon(icons.icon("trash", p.muted, size=13))
+        self.prev_page_btn.setIcon(icons.icon("chevron_left", p.muted, size=12))
+        self.next_page_btn.setIcon(icons.icon("chevron_right", p.muted, size=12))
         self.bg_btn.setIcon(icons.icon("grid", strong))
         self.invert_pdf_btn.setIcon(icons.icon("contrast", strong))
         self.export_pdf_btn.setIcon(icons.icon("download", strong))
@@ -1986,6 +2258,8 @@ class DrawingView(QWidget):
         self.pen_popover.apply_theme(p)
         self.color_popover.apply_theme(p)
         self.page_popover.apply_theme(p)
+        self.pdf_nav_drawer.apply_theme(p)
+        self.pdf_search_bar.apply_theme(p)
         self.minimap.apply_theme(p)
         self.minimap_toggle_btn.setIcon(icons.icon("map", p.muted, size=14))
         if self.color_popover.isVisible():

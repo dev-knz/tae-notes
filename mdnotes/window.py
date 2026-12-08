@@ -493,6 +493,7 @@ class MainWindow(QMainWindow):
         if self._active_tab != TAB_NOTES:
             self.set_active_tab(TAB_NOTES)
         if self._current_is_drawing():
+            self.drawing_view.open_pdf_search()
             return
         self.find_bar.show()
         self.find_input.setFocus()
