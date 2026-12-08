@@ -7,6 +7,11 @@ from .browser import (
     format_next_review,
     summarize_one_line,
 )
+from .formatting import (
+    has_card_formatting,
+    render_card_html,
+    strip_card_formatting,
+)
 from .overlay import FlashcardModalOverlay
 from .scheduler import (
     CARD_STATES,
@@ -67,7 +72,10 @@ __all__ = [
     "ScheduleState",
     "format_interval",
     "format_next_review",
+    "has_card_formatting",
     "preview_intervals",
+    "render_card_html",
     "schedule_card",
+    "strip_card_formatting",
     "summarize_one_line",
 ]
