@@ -27,4 +27,4 @@ tae-notes-gui = "mdnotes.app:main"
 include = ["mdnotes*"]
 
 [tool.setuptools.package-data]
-mdnotes = ["web/*", "assets/*"]
+mdnotes = ["web/*", "assets/*", "assets/fonts/*.ttf"]
