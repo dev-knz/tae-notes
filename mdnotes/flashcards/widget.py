@@ -689,6 +689,14 @@ class FlashcardsWidget(QWidget):
             on_submit=_on_submit,
         )
 
+    @staticmethod
+    def _format_delete_deck_message(deck_name: str, total_count: int) -> str:
+        if total_count <= 0:
+            return f'Excluir o baralho "{deck_name}" (sem cards)?'
+        if total_count == 1:
+            return f'Excluir o baralho "{deck_name}" e o seu 1 card?'
+        return f'Excluir o baralho "{deck_name}" e todos os seus {total_count} cards?'
+
     def confirm_delete_deck(self, deck_id: int) -> None:
         deck = self.store.get_deck(deck_id)
         if deck is None:
@@ -703,7 +711,7 @@ class FlashcardsWidget(QWidget):
 
         self.overlay.open_confirm(
             "Excluir baralho",
-            f'Excluir o baralho "{deck.name}" e todos os seus {deck.total_count} card(s)?',
+            self._format_delete_deck_message(deck.name, deck.total_count),
             confirm_label="Excluir",
             danger=True,
             on_confirm=_do_delete,

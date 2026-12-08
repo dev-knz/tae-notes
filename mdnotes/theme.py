@@ -1040,17 +1040,22 @@ QLabel#FlashcardsModalError {{
     background: transparent;
 }}
 QPushButton#FlashcardsDangerBtn {{
-    background-color: {p.danger};
-    color: #ffffff;
-    border: 1px solid {p.danger};
+    background-color: {'#2f2423' if p.name == DARK else '#fbf3f1'};
+    color: {'#e08b7e' if p.name == DARK else '#9c4a3e'};
+    border: 1px solid {'#4a3532' if p.name == DARK else '#e2c8c3'};
     border-radius: 7px;
     padding: 5px 14px;
     font-size: 12.5px;
     font-weight: 600;
 }}
 QPushButton#FlashcardsDangerBtn:hover {{
-    background-color: {'#eb8d7f' if p.name == DARK else '#9f3d31'};
-    border-color: {'#eb8d7f' if p.name == DARK else '#9f3d31'};
+    background-color: {'#3d2b29' if p.name == DARK else '#f4e3df'};
+    color: {'#efb0a6' if p.name == DARK else '#84372c'};
+    border-color: {'#6b4742' if p.name == DARK else '#cfa7a0'};
+}}
+QPushButton#FlashcardsDangerBtn:pressed {{
+    background-color: {'#4a3330' if p.name == DARK else '#ecd4ce'};
+    border-color: {'#7d524c' if p.name == DARK else '#be8c84'};
 }}
 QPushButton#FlashcardsImageBtn {{
     background: transparent;
