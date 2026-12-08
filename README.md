@@ -43,10 +43,10 @@ Aplicativo desktop minimalista em **Python + PySide6** para anotações em Markd
 - **Aba de Calendário com Tarefas por Dia (`Ctrl+1` / `Ctrl+2` / `Ctrl+Shift+C`)**:
   - Alterne entre **Notas** e **Calendário** diretamente pela barra superior.
   - Navegue entre meses, volte para **Hoje**, clique ou dê duplo-clique em qualquer dia para marcar tarefas, conclua, edite inline, reagende para outras datas ou agende tarefas existentes da barra lateral — tudo sincronizado em tempo real com a Lista de Tarefas e adaptado aos temas Claro e Escuro.
-- **Cadernos de Desenho à Mão Livre (`.taedraw`, `Ctrl+Shift+D`)**:
-  - Crie cadernos vetoriais diretamente na barra lateral (**Novo desenho**), integrados à mesma árvore de pastas, busca por nome, fixação e breadcrumb superior.
-  - **Canvas vetorial com suporte à mesa digitalizadora (`QGraphicsView` + `QOpenGLWidget`)**: página infinita vertical com fundo adaptável ao tema claro/escuro (liso, pontilhado ou pautado), captura de pressão da caneta (`QTabletEvent`) com prevenção de eventos duplicados no Wayland/Linux e fallback para mouse.
-  - **Barra flutuante minimalista**: caneta (6 cores sóbrias: Preto/Branco adaptável, Azul, Verde, Laranja, Vermelho e Roxo + 3 espessuras incluindo marca-texto semitransparente), borracha de traço inteiro, desfazer/refazer (`Ctrl+Z` / `Ctrl+Y`), botão de resetar visualização (`Ctrl+0`), pan (`Espaço` ou botão do meio), zoom (`Ctrl + Scroll`) e auto-save em JSON com debounce.
+- **Cadernos de Desenho à Mão Livre e Anotação de PDFs (`.taedraw`, `Ctrl+Shift+D`)**:
+  - Crie cadernos vetoriais diretamente na barra lateral (**Novo desenho**) ou importe PDFs para anotar, integrados à mesma árvore de pastas, busca por nome, fixação e breadcrumb superior.
+  - **Canvas vetorial com suporte à mesa digitalizadora (`QGraphicsView` + `QOpenGLWidget`)**: suporte a modo paginado (A4/PDF com painel retrátil de miniaturas/sumário, salto direto via `Ctrl+G` e busca de texto em PDF via `Ctrl+F`) e modo tela infinita com minimapa, captura de pressão da caneta (`QTabletEvent`) e fallback para mouse.
+  - **Barra flutuante minimalista com atalhos rápidos**: Caneta (`P` ou `B`), Borracha de traço (`E`), Laço (`L`), Ponteira laser (`K`), Mão (`H` ou segurar `Espaço`), Selecionar imagem (`V`), Abrir/fechar espaço (`I`), 6 slots de cor personalizáveis (`1`–`6`), desfazer/refazer (`Ctrl+Z` / `Ctrl+Y`), zoom (`Ctrl + Scroll` / `Ctrl+0`) e auto-save em JSON com debounce.
 
 ### 3. Auto-save, Monitoramento Externo, Temas e Linux
 - **Auto-save atômico + recarregamento externo**:
@@ -97,6 +97,8 @@ python -m unittest discover -s tests -v
 
 ## Atalhos de Teclado
 
+### Editor e Navegação Geral
+
 | Atalho | Ação |
 | --- | --- |
 | `/` (no editor) | Abrir menu Slash de blocos e comandos |
@@ -104,17 +106,14 @@ python -m unittest discover -s tests -v
 | `Ctrl+Shift+D` | Novo caderno de desenho à mão livre (`.taedraw`) |
 | `Ctrl+Shift+N` | Nova subpasta |
 | `Ctrl+P` | Buscar notas por título ou conteúdo |
-| `Ctrl+F` | Buscar texto dentro da nota aberta |
+| `Ctrl+F` | Buscar texto dentro da nota aberta ou no PDF do canvas |
 | `Ctrl+Shift+O` | Abrir sumário (Outline) de cabeçalhos da nota |
 | `Ctrl+/` | Alternar entre editor WYSIWYG e modo Markdown puro |
-| `Ctrl+Shift+E` | Exportar nota atual como PDF |
+| `Ctrl+Shift+E` | Exportar nota ou caderno atual como PDF |
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+E` | Negrito / Itálico / Código inline |
 | `Ctrl+K` | Inserir ou editar link no texto selecionado |
 | `Ctrl+O` | Escolher pasta raiz de notas |
 | `Ctrl+S` | Forçar salvamento imediato |
-| `Ctrl+Z` / `Ctrl+Y` | Desfazer / refazer traços no caderno de desenho |
-| `Espaço + Arrastar` / `Botão do meio` | Mover (pan) o canvas de desenho |
-| `Ctrl + Scroll` | Aplicar zoom suave no canvas de desenho |
 | `F2` / Duplo-clique | Renomear nota, desenho, subpasta ou tarefa selecionada |
 | `Delete` | Excluir nota, desenho, subpasta ou tarefa selecionada |
 | `Ctrl+\` ou `Ctrl+Shift+B` | Mostrar / ocultar barra lateral esquerda |
@@ -125,3 +124,25 @@ python -m unittest discover -s tests -v
 | `Ctrl+Shift+L` | Alternar entre Tema Claro e Tema Escuro |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Ajustar zoom do editor ou canvas |
 | `Ctrl+Clique` em link | Abrir nota interna (`.md`) ou link externo no navegador |
+
+### Canvas de Desenho e PDFs (`.taedraw`)
+
+> Os atalhos de tecla única funcionam automaticamente no canvas e são ignorados enquanto um campo de texto (como `Ctrl+G` ou `Ctrl+F`) estiver com foco.
+
+| Atalho | Ação |
+| --- | --- |
+| `P` ou `B` | Selecionar ferramenta **Caneta** |
+| `E` | Selecionar ferramenta **Borracha de traço** |
+| `L` | Selecionar ferramenta **Laço** (selecionar, mover e editar traços) |
+| `K` | Selecionar **Ponteira laser** (rastro luminoso temporário) |
+| `H` | Selecionar ferramenta **Mão** (arrastar a tela) |
+| `V` | Selecionar ferramenta **Selecionar / mover imagens** |
+| `I` | Selecionar ferramenta **Abrir / fechar espaço vertical** |
+| `1` – `6` | Alternar rapidamente entre os **6 slots de cor** da paleta |
+| `Espaço + Arrastar` / `Botão do meio` | Mover (pan) o canvas temporariamente |
+| `Ctrl + Scroll` / `Ctrl+0` | Zoom suave / resetar visualização da página |
+| `Ctrl+G` | Ir diretamente para uma página específica |
+| `Ctrl+F` | Buscar texto no PDF aberto (com destaques e navegação `Enter` / `Shift+Enter`) |
+| `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) | Desfazer / refazer ações no canvas |
+| `Ctrl+C` / `Ctrl+D` / `Ctrl+V` | Copiar / duplicar seleção ou colar imagem da área de transferência |
+| `Delete` / `Esc` | Excluir seleção atual / cancelar seleção ou ferramenta ativa |
