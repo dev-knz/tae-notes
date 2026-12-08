@@ -1180,12 +1180,119 @@ QToolButton#DrawZoomBtn:hover {{
 QToolButton#DrawZoomBtn:pressed {{
     background: {p.selected};
 }}
-QLabel#DrawPageLabel {{
+QLabel#DrawPageLabel, QToolButton#DrawPageLabel {{
     color: {p.muted};
     font-size: 11px;
     font-weight: 500;
-    padding: 0 4px;
+    padding: 2px 6px;
     background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+}}
+QToolButton#DrawPageLabel:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+    border-color: {p.border};
+}}
+QLineEdit#DrawPageJumpInput {{
+    background: {p.sidebar_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.accent};
+    border-radius: 5px;
+    padding: 1px 4px;
+    font-family: {MONO_FONT};
+    font-size: 11px;
+    font-weight: 600;
+}}
+QFrame#PdfNavDrawer {{
+    background: {p.sidebar_bg};
+    border-right: 1px solid {p.border};
+}}
+QPushButton#PdfNavTabBtn {{
+    background: transparent;
+    color: {p.muted};
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 3px 6px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#PdfNavTabBtn:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+}}
+QPushButton#PdfNavTabBtn:checked {{
+    background: {p.input_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.border};
+}}
+QListWidget#PdfThumbsList, QListWidget#PdfTocList {{
+    background: transparent;
+    border: none;
+    outline: none;
+    color: {p.text};
+    font-size: 11.5px;
+}}
+QListWidget#PdfThumbsList::item {{
+    padding: 4px;
+    border-radius: 7px;
+    color: {p.muted};
+}}
+QListWidget#PdfThumbsList::item:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+}}
+QListWidget#PdfThumbsList::item:selected {{
+    background: {p.selected};
+    color: {p.text_strong};
+}}
+QListWidget#PdfTocList::item {{
+    padding: 5px 6px;
+    border-radius: 6px;
+    color: {p.text};
+}}
+QListWidget#PdfTocList::item:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+}}
+QListWidget#PdfTocList::item:selected {{
+    background: {p.selected};
+    color: {p.text_strong};
+}}
+QFrame#PdfSearchBar {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 9px;
+}}
+QLineEdit#PdfSearchInput {{
+    background: {p.sidebar_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.border};
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 12px;
+}}
+QLineEdit#PdfSearchInput:focus {{
+    background: {p.input_bg};
+    border-color: {p.accent};
+}}
+QLabel#PdfSearchCount {{
+    color: {p.muted};
+    font-family: {MONO_FONT};
+    font-size: 11px;
+    background: transparent;
+}}
+QToolButton#PdfSearchNavBtn {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 2px;
+}}
+QToolButton#PdfSearchNavBtn:hover {{
+    background: {p.hover};
+}}
+QToolButton#PdfSearchNavBtn:pressed {{
+    background: {p.selected};
 }}
 QToolButton#MinimapToggleBtn {{
     background: {p.input_bg};
