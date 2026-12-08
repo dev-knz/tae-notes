@@ -321,6 +321,7 @@ class RightSidebar(QFrame):
 
     pomodoroPhaseFinished = Signal(str, int)  # (modo_encerrado, ciclos_concluidos)
     pomodoroTick = Signal(str, int, bool)     # (modo_atual, segundos_restantes, rodando)
+    pomodoroCollapsedChanged = Signal(bool)
     tasksChanged = Signal()
     openDateInCalendarRequested = Signal(str)  # data ISO 'YYYY-MM-DD'
 
@@ -344,6 +345,9 @@ class RightSidebar(QFrame):
         self._total_seconds: int = self._durations[self._mode] * 60
         self._remaining_seconds: int = self._total_seconds
         self._running: bool = False
+        self._pomodoro_collapsed: bool = bool(
+            self._settings.value("ui/pomodoro_collapsed", False, bool)
+        )
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -362,6 +366,7 @@ class RightSidebar(QFrame):
         self._splitter_initialized: bool = False
 
         self._build_ui()
+        self._apply_pomodoro_collapsed_state(save=False)
         self._update_pomodoro_ui()
         self._rebuild_tasks_ui()
         self._apply_initial_splitter_sizes()
@@ -374,6 +379,9 @@ class RightSidebar(QFrame):
         # ---- Seção 1: Pomodoro ----
         self.pomo_title = QLabel("Pomodoro")
         self.pomo_title.setObjectName("PanelTitle")
+        self.pomo_title.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pomo_title.setToolTip("Recolher / expandir Pomodoro")
+        self.pomo_title.installEventFilter(self)
 
         self.cycle_badge = QLabel("0 ciclos")
         self.cycle_badge.setObjectName("PanelBadge")
@@ -385,12 +393,20 @@ class RightSidebar(QFrame):
         self.reset_cycles_btn.setToolTip("Zerar contador de ciclos")
         self.reset_cycles_btn.clicked.connect(self.reset_pomodoro_cycles)
 
+        self.pomo_collapse_btn = QToolButton()
+        self.pomo_collapse_btn.setObjectName("PomodoroCollapseBtn")
+        self.pomo_collapse_btn.setFixedSize(22, 22)
+        self.pomo_collapse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pomo_collapse_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.pomo_collapse_btn.clicked.connect(self.toggle_pomodoro_collapsed)
+
         pomo_header = QHBoxLayout()
         pomo_header.setContentsMargins(14, 12, 10, 8)
         pomo_header.setSpacing(4)
         pomo_header.addWidget(self.pomo_title, 1)
         pomo_header.addWidget(self.cycle_badge)
         pomo_header.addWidget(self.reset_cycles_btn)
+        pomo_header.addWidget(self.pomo_collapse_btn)
 
         # Cartão principal do Pomodoro
         self.pomo_card = QFrame()
@@ -503,7 +519,8 @@ class RightSidebar(QFrame):
         card_layout.addLayout(dial_row)
         card_layout.addLayout(controls_row)
 
-        card_wrap = QHBoxLayout()
+        self.pomo_body = QWidget(self)
+        card_wrap = QHBoxLayout(self.pomo_body)
         card_wrap.setContentsMargins(10, 0, 10, 12)
         card_wrap.addWidget(self.pomo_card)
 
@@ -591,7 +608,7 @@ class RightSidebar(QFrame):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addLayout(pomo_header)
-        layout.addLayout(card_wrap)
+        layout.addWidget(self.pomo_body)
         layout.addWidget(divider)
         layout.addWidget(self.sections_splitter, 1)
 
@@ -689,6 +706,27 @@ class RightSidebar(QFrame):
     @property
     def completed_cycles(self) -> int:
         return self._completed_cycles
+
+    @property
+    def is_pomodoro_collapsed(self) -> bool:
+        return self._pomodoro_collapsed
+
+    def set_pomodoro_collapsed(self, collapsed: bool) -> None:
+        self._pomodoro_collapsed = bool(collapsed)
+        self._apply_pomodoro_collapsed_state(save=True)
+
+    def toggle_pomodoro_collapsed(self) -> None:
+        self.set_pomodoro_collapsed(not self._pomodoro_collapsed)
+
+    def _apply_pomodoro_collapsed_state(self, *, save: bool) -> None:
+        self.pomo_body.setVisible(not self._pomodoro_collapsed)
+        self.pomo_collapse_btn.setText("▸" if self._pomodoro_collapsed else "▾")
+        self.pomo_collapse_btn.setToolTip(
+            "Expandir Pomodoro" if self._pomodoro_collapsed else "Recolher Pomodoro"
+        )
+        if save:
+            self._settings.setValue("ui/pomodoro_collapsed", self._pomodoro_collapsed)
+        self.pomodoroCollapsedChanged.emit(self._pomodoro_collapsed)
 
     def format_remaining_time(self) -> str:
         mins, secs = divmod(max(0, self._remaining_seconds), 60)
@@ -1008,6 +1046,13 @@ class RightSidebar(QFrame):
             menu.exec(self.task_list.viewport().mapToGlobal(pos))
 
     def eventFilter(self, obj, event) -> bool:
+        if (
+            obj is self.pomo_title
+            and event.type() == QEvent.Type.MouseButtonRelease
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            self.toggle_pomodoro_collapsed()
+            return True
         if obj is self.task_list and event.type() == QEvent.Type.KeyPress:
             item = self.task_list.currentItem()
             if item is not None:

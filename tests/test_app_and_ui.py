@@ -12,7 +12,8 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QDate, QSettings, Qt
+from PySide6.QtCore import QDate, QEvent, QPointF, QSettings, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QWidget
 
 from mdnotes import __app_name__, __version__, storage, theme
@@ -621,6 +622,51 @@ class AppAndUiTests(unittest.TestCase):
             win_fallback = _DummyWindow()
             open_startup_target(win_fallback, raw)
             self.assertEqual(win_fallback.calls, [("start",)])
+
+    def test_right_sidebar_pomodoro_collapse_background_timer_and_persistence(self) -> None:
+        settings_ini = self.root / "pomo_collapse.ini"
+        settings = QSettings(str(settings_ini), QSettings.Format.IniFormat)
+
+        panel = self._track(RightSidebar(settings=settings))
+        self.assertFalse(panel.is_pomodoro_collapsed)
+        self.assertFalse(panel.pomo_body.isHidden())
+        self.assertEqual(panel.pomo_collapse_btn.text(), "▾")
+
+        # Inicia o timer e recolhe pelo botão do cabeçalho
+        panel.toggle_pomodoro()
+        self.assertTrue(panel.is_pomodoro_running)
+        before_secs = panel.remaining_seconds
+
+        panel.pomo_collapse_btn.click()
+        self.assertTrue(panel.is_pomodoro_collapsed)
+        self.assertTrue(panel.pomo_body.isHidden())
+        self.assertEqual(panel.pomo_collapse_btn.text(), "▸")
+        self.assertTrue(settings.value("ui/pomodoro_collapsed", False, bool))
+
+        # Timer continua rodando normalmente em segundo plano enquanto recolhido
+        self.assertTrue(panel.is_pomodoro_running)
+        panel._on_tick()
+        self.assertEqual(panel.remaining_seconds, before_secs - 1)
+
+        # Nova instância restaura estado recolhido do QSettings
+        panel2 = self._track(RightSidebar(settings=settings))
+        self.assertTrue(panel2.is_pomodoro_collapsed)
+        self.assertTrue(panel2.pomo_body.isHidden())
+        self.assertEqual(panel2.pomo_collapse_btn.text(), "▸")
+
+        # Clicar no título "Pomodoro" expande novamente e persiste
+        click_ev = QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            QPointF(6.0, 6.0),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(panel2.pomo_title, click_ev)
+        self.assertFalse(panel2.is_pomodoro_collapsed)
+        self.assertFalse(panel2.pomo_body.isHidden())
+        self.assertEqual(panel2.pomo_collapse_btn.text(), "▾")
+        self.assertFalse(settings.value("ui/pomodoro_collapsed", True, bool))
 
 
 if __name__ == "__main__":
