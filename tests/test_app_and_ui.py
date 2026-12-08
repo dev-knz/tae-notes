@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
+import io
 import os
 import tempfile
 import unittest
@@ -13,8 +15,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QDate, QSettings, Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
-from mdnotes import storage, theme
-from mdnotes.app import migrate_legacy_settings
+from mdnotes import __app_name__, __version__, storage, theme
+from mdnotes.app import build_arg_parser, main, migrate_legacy_settings, open_startup_target
 from mdnotes.calendar_view import CalendarView
 from mdnotes.right_sidebar import (
     MODE_FOCUS,
@@ -561,6 +563,64 @@ class AppAndUiTests(unittest.TestCase):
         panel2.calculator.scientific_toggle_btn.click()
         self.assertEqual(panel2.calculator.calc_mode, "basic")
         self.assertFalse(panel2.calculator.scientific_row_widget.isVisibleTo(panel2.calculator))
+
+    def test_cli_version_flags(self) -> None:
+        expected = f"{__app_name__} {__version__}"
+        for flag in ("--version", "-V"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(SystemExit) as ctx:
+                    main([flag])
+            self.assertEqual(ctx.exception.code, 0)
+            self.assertEqual(buf.getvalue().strip(), expected)
+
+        parsed, extra = build_arg_parser().parse_known_args(["apontamentos.pdf"])
+        self.assertEqual(parsed.path, "apontamentos.pdf")
+        self.assertEqual(extra, [])
+
+    def test_cli_open_startup_target_supports_pdf_md_taedraw_and_dir(self) -> None:
+        class _DummyWindow:
+            def __init__(self) -> None:
+                self.calls: list[tuple] = []
+
+            def set_folder(self, folder: Path) -> None:
+                self.calls.append(("set_folder", folder))
+
+            def open_note(self, path: Path, focus: bool = False) -> None:
+                self.calls.append(("open_note", path, focus))
+
+            def start(self) -> None:
+                self.calls.append(("start",))
+
+        sub = self.root / "estudos"
+        sub.mkdir()
+
+        for filename in ("nota.md", "caderno.taedraw", "apostila.pdf", "SLIDES.PDF"):
+            file_path = sub / filename
+            file_path.write_bytes(b"%PDF-1.4\n" if filename.lower().endswith(".pdf") else b"ok")
+            win = _DummyWindow()
+            open_startup_target(win, str(file_path))
+            self.assertEqual(
+                win.calls,
+                [
+                    ("set_folder", sub.resolve()),
+                    ("open_note", file_path.resolve(), True),
+                ],
+                msg=f"Falha ao abrir arquivo CLI: {filename}",
+            )
+
+        # Diretório abre diretamente a pasta
+        win_dir = _DummyWindow()
+        open_startup_target(win_dir, str(sub))
+        self.assertEqual(win_dir.calls, [("set_folder", sub.resolve())])
+
+        # Extensão não suportada ou ausência de caminho faz fallback para window.start()
+        other = sub / "ignorado.txt"
+        other.write_text("texto", encoding="utf-8")
+        for raw in (str(other), None):
+            win_fallback = _DummyWindow()
+            open_startup_target(win_fallback, raw)
+            self.assertEqual(win_fallback.calls, [("start",)])
 
 
 if __name__ == "__main__":

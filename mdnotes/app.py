@@ -96,17 +96,30 @@ def uninstall_desktop_entry() -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    args_list = list(sys.argv[1:] if argv is None else argv)
+SUPPORTED_CLI_SUFFIXES: tuple[str, ...] = (".md", ".taedraw", ".pdf")
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """Constrói o parser de argumentos de linha de comando do Tae Notes."""
     parser = argparse.ArgumentParser(
         prog="tae-notes",
-        description="Tae Notes — aplicativo minimalista para anotações em Markdown (.md)",
+        description=(
+            "Tae Notes — aplicativo minimalista para anotações em Markdown (.md), "
+            "cadernos de desenho (.taedraw) e PDFs (.pdf)"
+        ),
         add_help=True,
     )
     parser.add_argument(
         "path",
         nargs="?",
-        help="Pasta de notas ou arquivo .md para abrir diretamente",
+        help="Pasta de notas ou arquivo .md, .taedraw ou .pdf para abrir diretamente",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"{__app_name__} {__version__}",
+        help="Exibe a versão instalada do Tae Notes e encerra",
     )
     parser.add_argument(
         "--install-desktop",
@@ -118,6 +131,26 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Remove o atalho .desktop instalado no Linux",
     )
+    return parser
+
+
+def open_startup_target(window, raw_path: str | None) -> None:
+    """Abre o alvo informado na CLI (.md, .taedraw, .pdf ou pasta) ou inicia normalmente."""
+    if raw_path:
+        target = Path(raw_path).expanduser().resolve()
+        if target.is_file() and target.suffix.lower() in SUPPORTED_CLI_SUFFIXES:
+            window.set_folder(target.parent)
+            window.open_note(target, focus=True)
+            return
+        if target.is_dir():
+            window.set_folder(target)
+            return
+    window.start()
+
+
+def main(argv: list[str] | None = None) -> int:
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    parser = build_arg_parser()
     parsed, qt_extra = parser.parse_known_args(args_list)
 
     if parsed.install_desktop:
@@ -150,19 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     window = MainWindow()
     window.show()
 
-    def startup() -> None:
-        if parsed.path:
-            target = Path(parsed.path).expanduser().resolve()
-            if target.is_file() and target.suffix.lower() in (".md", ".taedraw"):
-                window.set_folder(target.parent)
-                window.open_note(target, focus=True)
-                return
-            if target.is_dir():
-                window.set_folder(target)
-                return
-        window.start()
-
-    QTimer.singleShot(0, startup)
+    QTimer.singleShot(0, lambda: open_startup_target(window, parsed.path))
     return app.exec()
 
 
