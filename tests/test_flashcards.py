@@ -1001,6 +1001,82 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
 
         widget.cleanup()
 
+    def test_confirm_modal_compact_height_pluralization_and_subtle_danger_style(self) -> None:
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QMainWindow
+
+        from mdnotes import theme
+        from mdnotes.flashcards import FlashcardsWidget
+
+        host = self._track(QMainWindow())
+        host.resize(1100, 720)
+        widget = FlashcardsWidget(workspace=self.ws1, parent=host)
+        host.setCentralWidget(widget)
+        widget.apply_theme(theme.palette(theme.LIGHT))
+        host.show()
+        self._app.processEvents()
+
+        # 1. Baralho vazio -> "sem cards" e altura compacta
+        deck = widget.store.create_deck("Algoritmos")
+        widget.refresh()
+
+        widget.confirm_delete_deck(deck.id)
+        self._app.processEvents()
+        self.assertTrue(widget.overlay.is_open)
+        self.assertIn("sem cards", widget.overlay.confirm_message_label.text())
+        self.assertEqual(widget.overlay.panel.width(), 420)
+        self.assertLess(widget.overlay.panel.height(), 220)
+        self.assertEqual(widget.overlay.confirm_ok_btn.objectName(), "FlashcardsDangerBtn")
+
+        # Verifica que não há espaço vazio gigante entre o título e a mensagem
+        title_bottom = widget.overlay.title_label.geometry().bottom()
+        msg_top = widget.overlay.pages.geometry().top() + widget.overlay.confirm_message_label.geometry().top()
+        self.assertLessEqual(msg_top - title_bottom, 24)
+        widget.overlay.dismiss()
+
+        # 2. Abre editor de card alto (com imagens anexadas), fecha e reabre confirmação -> continua compacto
+        img = QImage(200, 120, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#3f6f9f"))
+        widget.prompt_new_card(deck_id=deck.id)
+        self._app.processEvents()
+        widget.overlay.set_side_image("front", img)
+        widget.overlay.set_side_image("back", img)
+        self._app.processEvents()
+        card_panel_h = widget.overlay.panel.height()
+        self.assertGreater(card_panel_h, 420)
+        widget.overlay.dismiss()
+
+        # 1 card -> pluralização singular "1 card"
+        widget.store.create_card(deck.id, "Q1", "A1")
+        widget.refresh()
+        widget.confirm_delete_deck(deck.id)
+        self._app.processEvents()
+        self.assertIn("1 card?", widget.overlay.confirm_message_label.text())
+        self.assertNotIn("card(s)", widget.overlay.confirm_message_label.text())
+        self.assertLess(widget.overlay.panel.height(), 220)
+        self.assertLess(widget.overlay.panel.height(), card_panel_h - 150)
+        widget.overlay.dismiss()
+
+        # 2 cards -> pluralização plural "2 cards"
+        widget.store.create_card(deck.id, "Q2", "A2")
+        widget.refresh()
+        widget.confirm_delete_deck(deck.id)
+        self._app.processEvents()
+        self.assertIn("2 cards?", widget.overlay.confirm_message_label.text())
+        self.assertLess(widget.overlay.panel.height(), 220)
+
+        # Renderização nos temas claro e escuro sem preenchimento vermelho saturado
+        for mode in (theme.LIGHT, theme.DARK):
+            pal = theme.palette(mode)
+            qss = theme.stylesheet(pal)
+            self.assertIn("QPushButton#FlashcardsDangerBtn", qss)
+            self.assertNotIn(f"QPushButton#FlashcardsDangerBtn {{\n    background-color: {pal.danger};", qss)
+            widget.apply_theme(pal)
+            host.grab()
+
+        widget.overlay.dismiss()
+        widget.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()
