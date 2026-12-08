@@ -11,7 +11,16 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QMimeData, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QKeyEvent, QKeySequence, QMouseEvent, QPainter, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QKeyEvent,
+    QKeySequence,
+    QMouseEvent,
+    QPainter,
+    QPixmap,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -227,6 +236,31 @@ class FlashcardModalOverlay(QWidget):
         bar.hide()
         return bar, thumb, info, remove_btn
 
+    def _build_format_buttons(
+        self, parent: QWidget, side: str, *, include_cloze: bool
+    ) -> dict[str, QToolButton]:
+        specs: list[tuple[str, str, str]] = [
+            ("bold", "B", "Negrito  (Ctrl+B)"),
+            ("italic", "I", "Itálico  (Ctrl+I)"),
+            ("code", "</>", "Código  (Ctrl+E)"),
+            ("highlight", "==", "Destaque  (Ctrl+H)"),
+        ]
+        if include_cloze:
+            specs.append(("cloze", "[…]", "Omissão Cloze  (Ctrl+Shift+C)"))
+
+        buttons: dict[str, QToolButton] = {}
+        for kind, label, tip in specs:
+            btn = QToolButton(parent)
+            btn.setObjectName("FlashcardsFormatBtn")
+            btn.setText(label)
+            btn.setFixedHeight(22)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setToolTip(tip)
+            btn.clicked.connect(lambda _=False, s=side, k=kind: self.apply_text_format(s, k))
+            buttons[kind] = btn
+        return buttons
+
     def _build_card_page(self) -> QWidget:
         page = QWidget(self.panel)
         page.setObjectName("FlashcardsCardInner")
@@ -241,12 +275,13 @@ class FlashcardModalOverlay(QWidget):
         layout.addWidget(deck_lbl)
         layout.addWidget(self.deck_combo)
 
-        # Frente + botão de anexo de imagem
+        # Frente + formatação rápida + botão de anexo de imagem
         front_hdr = QHBoxLayout()
         front_hdr.setContentsMargins(0, 0, 0, 0)
-        front_hdr.setSpacing(6)
+        front_hdr.setSpacing(3)
         front_lbl = QLabel("Frente (pergunta)", page)
         front_lbl.setObjectName("PanelTitle")
+        self.front_format_buttons = self._build_format_buttons(page, "front", include_cloze=True)
         self.front_add_image_btn = QPushButton("Imagem", page)
         self.front_add_image_btn.setObjectName("FlashcardsImageBtn")
         self.front_add_image_btn.setIconSize(QSize(13, 13))
@@ -257,6 +292,9 @@ class FlashcardModalOverlay(QWidget):
         )
         self.front_add_image_btn.clicked.connect(lambda: self.choose_image_file("front"))
         front_hdr.addWidget(front_lbl, 1)
+        for btn in self.front_format_buttons.values():
+            front_hdr.addWidget(btn)
+        front_hdr.addSpacing(3)
         front_hdr.addWidget(self.front_add_image_btn)
         layout.addLayout(front_hdr)
 
@@ -278,12 +316,13 @@ class FlashcardModalOverlay(QWidget):
         ) = self._build_image_preview_bar(page, "front")
         layout.addWidget(self.front_image_bar)
 
-        # Verso + botão de anexo de imagem
+        # Verso + formatação rápida + botão de anexo de imagem
         back_hdr = QHBoxLayout()
         back_hdr.setContentsMargins(0, 0, 0, 0)
-        back_hdr.setSpacing(6)
+        back_hdr.setSpacing(3)
         back_lbl = QLabel("Verso (resposta)", page)
         back_lbl.setObjectName("PanelTitle")
+        self.back_format_buttons = self._build_format_buttons(page, "back", include_cloze=False)
         self.back_add_image_btn = QPushButton("Imagem", page)
         self.back_add_image_btn.setObjectName("FlashcardsImageBtn")
         self.back_add_image_btn.setIconSize(QSize(13, 13))
@@ -294,6 +333,9 @@ class FlashcardModalOverlay(QWidget):
         )
         self.back_add_image_btn.clicked.connect(lambda: self.choose_image_file("back"))
         back_hdr.addWidget(back_lbl, 1)
+        for btn in self.back_format_buttons.values():
+            back_hdr.addWidget(btn)
+        back_hdr.addSpacing(3)
         back_hdr.addWidget(self.back_add_image_btn)
         layout.addLayout(back_hdr)
 
@@ -928,6 +970,58 @@ class FlashcardModalOverlay(QWidget):
             return
         super().keyPressEvent(event)
 
+    def apply_text_format(self, side: str, kind: str) -> None:
+        """Envolve a seleção (ou insere marcador) de formatação básica no campo da frente/verso."""
+        edit = self.front_edit if side == "front" else self.back_edit
+        cursor = edit.textCursor()
+        selected = cursor.selectedText().replace("\u2029", "\n")
+
+        if kind == "bold":
+            prefix, suffix, placeholder = "**", "**", "negrito"
+        elif kind == "italic":
+            prefix, suffix, placeholder = "*", "*", "itálico"
+        elif kind == "code":
+            if "\n" in selected:
+                prefix, suffix, placeholder = "```\n", "\n```", "código"
+            else:
+                prefix, suffix, placeholder = "`", "`", "código"
+        elif kind == "highlight":
+            prefix, suffix, placeholder = "==", "==", "destaque"
+        elif kind == "cloze":
+            prefix, suffix, placeholder = "{{c1::", "}}", "omissão"
+        else:
+            return
+
+        cursor.beginEditBlock()
+        if selected:
+            if (
+                len(selected) > len(prefix) + len(suffix)
+                and selected.startswith(prefix)
+                and selected.endswith(suffix)
+            ):
+                inner = selected[len(prefix) : len(selected) - len(suffix)]
+                start = cursor.selectionStart()
+                cursor.insertText(inner)
+                cursor.setPosition(start)
+                cursor.setPosition(start + len(inner), QTextCursor.MoveMode.KeepAnchor)
+            else:
+                start = cursor.selectionStart()
+                cursor.insertText(f"{prefix}{selected}{suffix}")
+                cursor.setPosition(start + len(prefix))
+                cursor.setPosition(
+                    start + len(prefix) + len(selected), QTextCursor.MoveMode.KeepAnchor
+                )
+        else:
+            pos = cursor.position()
+            cursor.insertText(f"{prefix}{placeholder}{suffix}")
+            cursor.setPosition(pos + len(prefix))
+            cursor.setPosition(
+                pos + len(prefix) + len(placeholder), QTextCursor.MoveMode.KeepAnchor
+            )
+        cursor.endEditBlock()
+        edit.setTextCursor(cursor)
+        edit.setFocus()
+
     def eventFilter(self, obj, event) -> bool:
         if obj is self._host and event.type() == QEvent.Type.Resize:
             self.setGeometry(self._host.rect())
@@ -947,15 +1041,33 @@ class FlashcardModalOverlay(QWidget):
             ):
                 self.submit_card()
                 return True
-            if (
-                self.pages.currentIndex() == self._PAGE_CARD
-                and obj in (self.front_edit, self.back_edit)
-                and (
-                    event.matches(QKeySequence.StandardKey.Paste)
-                    or (bool(mods & Qt.KeyboardModifier.ControlModifier) and key == Qt.Key.Key_V)
-                )
+            if self.pages.currentIndex() == self._PAGE_CARD and obj in (
+                self.front_edit,
+                self.back_edit,
             ):
                 side = "front" if obj is self.front_edit else "back"
-                if self.paste_image_from_clipboard(side):
-                    return True
+                ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+                shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+                alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+                if ctrl and not alt:
+                    if not shift and key == Qt.Key.Key_B:
+                        self.apply_text_format(side, "bold")
+                        return True
+                    if not shift and key == Qt.Key.Key_I:
+                        self.apply_text_format(side, "italic")
+                        return True
+                    if not shift and key == Qt.Key.Key_E:
+                        self.apply_text_format(side, "code")
+                        return True
+                    if not shift and key == Qt.Key.Key_H:
+                        self.apply_text_format(side, "highlight")
+                        return True
+                    if shift and key == Qt.Key.Key_C:
+                        self.apply_text_format(side, "cloze")
+                        return True
+                if event.matches(QKeySequence.StandardKey.Paste) or (
+                    ctrl and not shift and key == Qt.Key.Key_V
+                ):
+                    if self.paste_image_from_clipboard(side):
+                        return True
         return super().eventFilter(obj, event)

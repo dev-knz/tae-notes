@@ -1071,6 +1071,24 @@ QPushButton#FlashcardsImageBtn:hover {{
     color: {p.text_strong};
     border-color: {p.accent};
 }}
+QToolButton#FlashcardsFormatBtn {{
+    background: transparent;
+    color: {p.muted};
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 1px 5px;
+    font-family: {MONO_FONT};
+    font-size: 11px;
+    font-weight: 600;
+}}
+QToolButton#FlashcardsFormatBtn:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+    border-color: {p.border};
+}}
+QToolButton#FlashcardsFormatBtn:pressed {{
+    background: {p.selected};
+}}
 QFrame#FlashcardsImagePreviewBar {{
     background: {p.sidebar_bg};
     border: 1px solid {p.border};
