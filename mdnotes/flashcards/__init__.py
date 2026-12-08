@@ -29,7 +29,9 @@ from .scheduler import (
 )
 from .store import (
     DB_FILENAME,
+    MEDIA_DIR_NAME,
     METADATA_DIR_NAME,
+    SUPPORTED_IMAGE_EXTENSIONS,
     Card,
     Deck,
     FlashcardStore,
@@ -44,6 +46,7 @@ __all__ = [
     "EASY_INTERVAL_DAYS",
     "GRADUATING_INTERVAL_DAYS",
     "LEARNING_STEPS_MINUTES",
+    "MEDIA_DIR_NAME",
     "METADATA_DIR_NAME",
     "MIN_EASE_FACTOR",
     "RATING_LABELS",
@@ -52,6 +55,7 @@ __all__ = [
     "STATE_NEW",
     "STATE_RELEARNING",
     "STATE_REVIEW",
+    "SUPPORTED_IMAGE_EXTENSIONS",
     "Card",
     "CardBrowserWidget",
     "Deck",

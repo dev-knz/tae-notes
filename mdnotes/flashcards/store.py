@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .scheduler import (
     DEFAULT_EASE_FACTOR,
@@ -21,6 +24,8 @@ from .scheduler import (
 
 METADATA_DIR_NAME = ".tae-notes"
 DB_FILENAME = "flashcards.db"
+MEDIA_DIR_NAME = "media"
+SUPPORTED_IMAGE_EXTENSIONS: tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp")
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS decks (
@@ -34,6 +39,8 @@ CREATE TABLE IF NOT EXISTS cards (
     deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
     front TEXT NOT NULL,
     back TEXT NOT NULL,
+    front_image TEXT NOT NULL DEFAULT '',
+    back_image TEXT NOT NULL DEFAULT '',
     tags TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL DEFAULT 'new',
     step INTEGER NOT NULL DEFAULT 0,
@@ -80,6 +87,43 @@ def _normalize_tags(tags: str) -> str:
     return ", ".join(cleaned)
 
 
+def _normalize_image_rel(rel_path: str) -> str:
+    """Normaliza o caminho relativo da imagem para formato POSIX (`media/<arquivo>`)."""
+    cleaned = (rel_path or "").strip().replace("\\", "/")
+    if not cleaned:
+        return ""
+    pure = PurePosixPath(cleaned)
+    if pure.is_absolute() or ".." in pure.parts:
+        raise FlashcardStoreError("Caminho de imagem inválido.")
+    parts = [part for part in pure.parts if part not in ("", ".")]
+    if len(parts) < 2 or parts[0] != MEDIA_DIR_NAME:
+        raise FlashcardStoreError("O caminho da imagem deve estar dentro de 'media/'.")
+    return PurePosixPath(*parts).as_posix()
+
+
+def _detect_image_extension(raw: bytes) -> str:
+    """Identifica extensão suportada a partir dos magic bytes de uma imagem."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ".webp"
+    raise FlashcardStoreError("Formato de imagem não suportado. Use PNG, JPG ou WEBP.")
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """Aplica migrações incrementais seguras em bancos SQLite já existentes."""
+    cols = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(cards)").fetchall()
+    }
+    if "front_image" not in cols:
+        conn.execute("ALTER TABLE cards ADD COLUMN front_image TEXT NOT NULL DEFAULT ''")
+    if "back_image" not in cols:
+        conn.execute("ALTER TABLE cards ADD COLUMN back_image TEXT NOT NULL DEFAULT ''")
+
+
 @dataclass(frozen=True)
 class Deck:
     """Baralho de flashcards com contadores de revisão."""
@@ -116,6 +160,8 @@ class Card:
     created_at: datetime
     updated_at: datetime
     deck_name: str = ""
+    front_image: str = ""
+    back_image: str = ""
 
     @property
     def due_date(self) -> datetime:
@@ -161,6 +207,12 @@ class FlashcardStore:
     def db_path(self) -> Path | None:
         return self._db_path
 
+    @property
+    def media_dir(self) -> Path | None:
+        if self._workspace is None:
+            return None
+        return self._workspace / METADATA_DIR_NAME / MEDIA_DIR_NAME
+
     def close(self) -> None:
         """Fecha a conexão SQLite atual de forma segura (evita lock de arquivo no Windows)."""
         if self._conn is not None:
@@ -186,6 +238,7 @@ class FlashcardStore:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(_SCHEMA_SQL)
+        _migrate_schema(conn)
         conn.commit()
 
         self._workspace = resolved
@@ -216,7 +269,151 @@ class FlashcardStore:
             created_at=_from_iso(str(row["created_at"])),
             updated_at=_from_iso(str(row["updated_at"])),
             deck_name=str(row["deck_name"]) if "deck_name" in keys and row["deck_name"] is not None else "",
+            front_image=str(row["front_image"] or "") if "front_image" in keys else "",
+            back_image=str(row["back_image"] or "") if "back_image" in keys else "",
         )
+
+    # ------------------------------------------------------------------ #
+    # Armazenamento e limpeza de mídia (`.tae-notes/media/`)             #
+    # ------------------------------------------------------------------ #
+
+    def resolve_media_path(self, rel_path: str) -> Path | None:
+        """Resolve um caminho relativo POSIX (`media/<arquivo>`) para o `Path` absoluto no workspace."""
+        if self._workspace is None or not rel_path:
+            return None
+        try:
+            norm = _normalize_image_rel(rel_path)
+        except FlashcardStoreError:
+            return None
+        if not norm:
+            return None
+        meta_dir = (self._workspace / METADATA_DIR_NAME).resolve()
+        media_root = (meta_dir / MEDIA_DIR_NAME).resolve()
+        target = (meta_dir / Path(*PurePosixPath(norm).parts)).resolve()
+        try:
+            target.relative_to(media_root)
+        except ValueError:
+            return None
+        return target
+
+    def save_media_image(self, source_path_or_qimage: Path | str | bytes | bytearray | object) -> str:
+        """Salva imagem (arquivo `.png`/`.jpg`/`.webp`, `QImage`/`QPixmap` ou bytes) em `.tae-notes/media/`.
+
+        Usa nome baseado em hash SHA-256 (`<sha256[:16]>.<ext>`) para deduplicação
+        e retorna o caminho relativo em formato POSIX (`media/<arquivo>`).
+        """
+        self._require_conn()
+        media_dir = self.media_dir
+        assert media_dir is not None
+        media_dir.mkdir(parents=True, exist_ok=True)
+
+        raw: bytes
+        norm_ext: str
+
+        if isinstance(source_path_or_qimage, (Path, str)):
+            src = Path(source_path_or_qimage).expanduser()
+            if not src.is_file():
+                raise FlashcardStoreError("Arquivo de imagem não encontrado.")
+            ext = src.suffix.lower()
+            if ext not in SUPPORTED_IMAGE_EXTENSIONS:
+                raise FlashcardStoreError(
+                    "Formato de imagem não suportado. Use PNG, JPG ou WEBP."
+                )
+            norm_ext = ".jpg" if ext == ".jpeg" else ext
+            raw = src.read_bytes()
+            if not raw:
+                raise FlashcardStoreError("Arquivo de imagem vazio.")
+        elif isinstance(source_path_or_qimage, (bytes, bytearray)):
+            raw = bytes(source_path_or_qimage)
+            if not raw:
+                raise FlashcardStoreError("A imagem está vazia ou inválida.")
+            norm_ext = _detect_image_extension(raw)
+        elif hasattr(source_path_or_qimage, "isNull") and hasattr(source_path_or_qimage, "save"):
+            img = (
+                source_path_or_qimage.toImage()
+                if hasattr(source_path_or_qimage, "toImage")
+                else source_path_or_qimage
+            )
+            if img.isNull():
+                raise FlashcardStoreError("A imagem está vazia ou inválida.")
+            from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            ok = img.save(buf, "PNG")
+            buf.close()
+            if not ok or ba.isEmpty():
+                raise FlashcardStoreError("Não foi possível salvar a imagem em PNG.")
+            raw = bytes(ba.data())
+            norm_ext = ".png"
+        else:
+            raise FlashcardStoreError("Origem de imagem não suportada.")
+
+        digest = hashlib.sha256(raw).hexdigest()[:16]
+        filename = f"{digest}{norm_ext}"
+        dest = media_dir / filename
+        if not dest.exists():
+            tmp_dest = media_dir / f".{filename}.{os.getpid()}.tmp"
+            try:
+                tmp_dest.write_bytes(raw)
+                os.replace(tmp_dest, dest)
+            finally:
+                if tmp_dest.exists():
+                    tmp_dest.unlink(missing_ok=True)
+        return PurePosixPath(MEDIA_DIR_NAME, filename).as_posix()
+
+    def _delete_if_unreferenced(self, rel_paths: Iterable[str]) -> int:
+        """Remove arquivos de mídia que não são mais referenciados por nenhum card."""
+        if self._conn is None or self._workspace is None:
+            return 0
+        removed = 0
+        candidates = {p for p in rel_paths if p}
+        for rel in candidates:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM cards WHERE front_image = ? OR back_image = ?",
+                (rel, rel),
+            ).fetchone()
+            if row is not None and int(row["cnt"]) > 0:
+                continue
+            target = self.resolve_media_path(rel)
+            if target is not None and target.is_file():
+                try:
+                    target.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+        return removed
+
+    def cleanup_unused_media(self) -> int:
+        """Remove todos os arquivos em `.tae-notes/media/` que não pertencem a nenhum card."""
+        if self._conn is None or self.media_dir is None:
+            return 0
+        media_dir = self.media_dir
+        if not media_dir.is_dir():
+            return 0
+        rows = self._conn.execute(
+            "SELECT front_image, back_image FROM cards WHERE front_image != '' OR back_image != ''"
+        ).fetchall()
+        referenced: set[str] = set()
+        for row in rows:
+            for col in ("front_image", "back_image"):
+                val = str(row[col] or "").strip()
+                if val:
+                    referenced.add(val)
+
+        removed = 0
+        for entry in media_dir.iterdir():
+            if not entry.is_file():
+                continue
+            rel = PurePosixPath(MEDIA_DIR_NAME, entry.name).as_posix()
+            if rel not in referenced:
+                try:
+                    entry.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+        return removed
 
     # ------------------------------------------------------------------ #
     # CRUD de Baralhos                                                   #
@@ -261,8 +458,20 @@ class FlashcardStore:
 
     def delete_deck(self, deck_id: int) -> None:
         conn = self._require_conn()
+        img_rows = conn.execute(
+            "SELECT front_image, back_image FROM cards WHERE deck_id = ?",
+            (int(deck_id),),
+        ).fetchall()
+        old_images = [
+            str(row[col])
+            for row in img_rows
+            for col in ("front_image", "back_image")
+            if row[col]
+        ]
         conn.execute("DELETE FROM decks WHERE id = ?", (int(deck_id),))
         conn.commit()
+        if old_images:
+            self._delete_if_unreferenced(old_images)
 
     def list_decks(self, *, now: datetime | None = None) -> list[Deck]:
         if self._conn is None:
@@ -342,14 +551,18 @@ class FlashcardStore:
         back: str,
         tags: str = "",
         *,
+        front_image: str = "",
+        back_image: str = "",
         now: datetime | None = None,
     ) -> Card:
         conn = self._require_conn()
         f = front.strip()
         b = back.strip()
-        if not f:
+        f_img = _normalize_image_rel(front_image)
+        b_img = _normalize_image_rel(back_image)
+        if not f and not f_img:
             raise FlashcardStoreError("A frente do card não pode ficar vazia.")
-        if not b:
+        if not b and not b_img:
             raise FlashcardStoreError("O verso do card não pode ficar vazio.")
         stamp = _to_iso(ensure_utc(now))
         norm_tags = _normalize_tags(tags)
@@ -357,16 +570,18 @@ class FlashcardStore:
             cur = conn.execute(
                 """
                 INSERT INTO cards (
-                    deck_id, front, back, tags, state, step,
+                    deck_id, front, back, front_image, back_image, tags, state, step,
                     ease_factor, interval, repetitions, lapses,
                     due_at, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, 0, ?, 0.0, 0, 0, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0.0, 0, 0, ?, ?, ?)
                 """,
                 (
                     int(deck_id),
                     f,
                     b,
+                    f_img,
+                    b_img,
                     norm_tags,
                     STATE_NEW,
                     DEFAULT_EASE_FACTOR,
@@ -390,6 +605,8 @@ class FlashcardStore:
         back: str | None = None,
         tags: str | None = None,
         *,
+        front_image: str | None = None,
+        back_image: str | None = None,
         now: datetime | None = None,
     ) -> Card:
         conn = self._require_conn()
@@ -399,26 +616,52 @@ class FlashcardStore:
 
         new_front = existing.front if front is None else front.strip()
         new_back = existing.back if back is None else back.strip()
-        if not new_front:
+        new_front_image = (
+            existing.front_image if front_image is None else _normalize_image_rel(front_image)
+        )
+        new_back_image = (
+            existing.back_image if back_image is None else _normalize_image_rel(back_image)
+        )
+        if not new_front and not new_front_image:
             raise FlashcardStoreError("A frente do card não pode ficar vazia.")
-        if not new_back:
+        if not new_back and not new_back_image:
             raise FlashcardStoreError("O verso do card não pode ficar vazio.")
         new_tags = existing.tags if tags is None else _normalize_tags(tags)
         new_deck_id = existing.deck_id if deck_id is None else int(deck_id)
         stamp = _to_iso(ensure_utc(now))
 
+        replaced_images: list[str] = []
+        if existing.front_image and existing.front_image != new_front_image:
+            replaced_images.append(existing.front_image)
+        if existing.back_image and existing.back_image != new_back_image:
+            replaced_images.append(existing.back_image)
+
         try:
             conn.execute(
                 """
                 UPDATE cards
-                SET deck_id = ?, front = ?, back = ?, tags = ?, updated_at = ?
+                SET deck_id = ?, front = ?, back = ?, front_image = ?, back_image = ?,
+                    tags = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (new_deck_id, new_front, new_back, new_tags, stamp, int(card_id)),
+                (
+                    new_deck_id,
+                    new_front,
+                    new_back,
+                    new_front_image,
+                    new_back_image,
+                    new_tags,
+                    stamp,
+                    int(card_id),
+                ),
             )
             conn.commit()
         except sqlite3.IntegrityError as exc:
             raise FlashcardStoreError("Baralho de destino não existe.") from exc
+
+        if replaced_images:
+            self._delete_if_unreferenced(replaced_images)
+
         updated = self.get_card(card_id)
         assert updated is not None
         return updated
@@ -446,8 +689,13 @@ class FlashcardStore:
 
     def delete_card(self, card_id: int) -> None:
         conn = self._require_conn()
+        existing = self.get_card(card_id)
         conn.execute("DELETE FROM cards WHERE id = ?", (int(card_id),))
         conn.commit()
+        if existing is not None:
+            old_images = [img for img in (existing.front_image, existing.back_image) if img]
+            if old_images:
+                self._delete_if_unreferenced(old_images)
 
     def get_card(self, card_id: int) -> Card | None:
         if self._conn is None:
