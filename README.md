@@ -1,76 +1,100 @@
 # Tae Notes
 
-Aplicativo desktop minimalista em **Python + PySide6** para anotações em Markdown (`.md`), inspirado na experiência limpa do **Notion** e do **Typora**.
+Aplicativo desktop minimalista e 100% offline em **Python + PySide6** focado em **anotações em Markdown (`.md`)**, integrado a **cadernos de desenho e anotação de PDFs (`.taedraw`)**, **flashcards com repetição espaçada (estilo Anki)**, **calendário com tarefas**, **timer Pomodoro** e **calculadora**.
+
+---
 
 ## Principais Recursos
 
-### 1. Experiência de Escrita no Editor
+### 1. Anotações em Markdown (`.md`) — `Ctrl+1`
 - **Editor Markdown WYSIWYG / Live Preview local (`QWebEngineView` + Milkdown)**:
   - Empacotado localmente em `mdnotes/web/editor.js` (100% offline, sem CDN em tempo de execução).
   - Formatação instantânea ao digitar `# Título`, `## Subtítulo`, listas `- `, listas de tarefas `- [ ] `, `**negrito**`, `*itálico*`, `` `código` ``, blocos ```` ``` ````, citações `>` e tabelas GFM.
 - **Modo Código-Fonte Markdown Puro (`Ctrl+/`)**:
-  - Alterne instantaneamente entre o editor visual WYSIWYG e a edição do código Markdown bruto, mantendo sincronização automática.
+  - Alterne instantaneamente entre o editor visual WYSIWYG e a edição do Markdown bruto, com sincronização automática.
 - **Menu `/` (Slash Commands) estilo Notion**:
-  - Digite `/` no início de uma linha para abrir o menu flutuante com filtro em tempo real e navegação pelas setas (`Título 1/2/3`, `Lista com marcadores`, `Lista numerada`, `Lista de tarefas`, `Citação`, `Bloco de código`, `Tabela`, `Divisor`).
+  - Digite `/` no início de uma linha para abrir o menu flutuante com filtro em tempo real (`Título 1/2/3`, `Lista com marcadores`, `Lista numerada`, `Lista de tarefas`, `Citação`, `Bloco de código`, `Tabela`, `Divisor`).
 - **Toolbar flutuante ao selecionar texto (Bubble Tooltip)**:
-  - Selecione qualquer trecho de texto para aplicar **Negrito** (`Ctrl+B`), *Itálico* (`Ctrl+I`), ~~Tachado~~, `Código inline` (`Ctrl+E`) ou inserir/editar/remover **Link** (`Ctrl+K`).
+  - Aplique **Negrito** (`Ctrl+B`), *Itálico* (`Ctrl+I`), ~~Tachado~~, `Código inline` (`Ctrl+E`) ou insira/edite/remova **Links** (`Ctrl+K`).
 - **Links internos entre notas (`.md`)**:
-  - Links locais para outras notas (ex.: `[Ideias](ideias.md)` ou `[Projeto](subpasta/projeto.md)`) abrem diretamente dentro do **Tae Notes** com `Ctrl+Clique` (e oferecem criar a nota caso ela ainda não exista).
-- **Syntax Highlighting com cache incremental e controles interativos**:
-  - Realce automático de sintaxe (`highlight.js`) com seletor interativo de linguagem e botão **Copiar** no topo de cada bloco de código (Python, C/C++, JavaScript/TypeScript, Bash, JSON, HTML/CSS, SQL, Rust, Go, YAML, Java, Markdown e Texto puro).
-- **Barra flutuante para Tabelas GFM**:
-  - Ao posicionar o cursor em uma tabela, controles flutuantes permitem adicionar/remover linhas e colunas, alinhar colunas (esquerda, centro, direita) ou excluir a tabela.
-- **Colar, arrastar e gerenciar imagens (`Ctrl+V` / Drag & Drop)**:
-  - Cole prints da área de transferência ou arraste imagens para o editor: o arquivo é salvo automaticamente na subpasta `assets/` e referenciado como Markdown puro (`![imagem](assets/img-....png)`).
-  - Inclui utilitário para **Limpar imagens órfãs (`assets/`)** que não estejam mais referenciadas por nenhuma nota.
+  - Links locais para outras notas (ex.: `[Ideias](ideias.md)` ou `[Projeto](subpasta/projeto.md)`) abrem diretamente no **Tae Notes** com `Ctrl+Clique` (e oferecem criar a nota caso ainda não exista).
+- **Syntax Highlighting interativo e Tabelas GFM**:
+  - Realce de sintaxe (`highlight.js`) com seletor de linguagem e botão **Copiar** em cada bloco de código, além de barra flutuante para adicionar/remover linhas, colunas e alinhamento em tabelas.
+- **Imagens locais (`Ctrl+V` / Drag & Drop)**:
+  - Cole prints ou arraste imagens para o editor: salvas automaticamente em `assets/` com caminho relativo portátil e utilitário para **Limpar imagens órfãs**.
+- **Sumário de Cabeçalhos (`Ctrl+Shift+O`) e Exportação (`Ctrl+Shift+E`)**:
+  - Navegue por seções `H1`–`H6`, acompanhe contagem de palavras/tempo de leitura e exporte qualquer nota para **PDF** ou **HTML**.
 
-### 2. Organização, Navegação e Exportação
-- **Busca instantânea (`Ctrl+P` e `Ctrl+F`)**:
-  - **`Ctrl+P`**: filtra notas e subpastas na barra lateral em tempo real (com *debounce* e cache em memória por `mtime`) tanto pelo **nome** quanto pelo **conteúdo interno dos arquivos `.md`**.
-  - **`Ctrl+F`**: barra de busca local no topo do editor para localizar termos dentro da nota aberta (`Enter` próximo, `Shift+Enter` anterior, `Esc` fechar).
-- **Árvore de diretórios com Drag & Drop**:
-  - Organize notas em subpastas expansíveis, arraste notas e pastas entre diretórios diretamente pela árvore lateral (migrando automaticamente as imagens locais de `assets/`), crie novas pastas (`Ctrl+Shift+N`), renomeie (`F2` ou duplo-clique) e exclua enviando para a lixeira do sistema.
-- **Ordenação e Destaque Global de Notas Fixadas**:
-  - Alterne entre ordenação **A–Z** e **Modificadas recentemente** pelo cabeçalho da barra lateral.
-  - Fixe notas importantes no topo absoluto da árvore (**Fixar no topo**).
-- **Sumário de Cabeçalhos (`Ctrl+Shift+O`) e Contador de Palavras**:
-  - Navegue rapidamente por qualquer seção (`H1`–`H6`) da nota aberta pelo botão de sumário na barra superior e acompanhe a contagem de palavras, tempo estimado de leitura e status de salvamento (`Salvo` / `Editando…`).
-- **Exportação para PDF e HTML (`Ctrl+Shift+E`)**:
-  - Exporte qualquer nota para **PDF** ou **HTML** preservando a tipografia limpa do editor.
-- **Barra Lateral Direita — Timer Pomodoro e Lista de Tarefas (`Ctrl+Shift+\` / `Ctrl+Alt+B`)**:
-  - **Timer Pomodoro**: modos de **Foco** (25 min), **Pausa curta** (5 min) e **Pausa longa** (15 min a cada 4 ciclos), ajuste rápido de duração (`-` / `+`), barra de progresso, contador de ciclos concluídos e controles de iniciar/pausar, reiniciar e pular etapa.
-  - **Lista de Tarefas persistente (`Ctrl+Shift+T`)**: adicione tarefas rapidamente, marque como concluídas, edite inline com duplo-clique ou `F2`, reordene e limpe tarefas concluídas com salvamento automático.
-- **Aba de Calendário com Tarefas por Dia (`Ctrl+1` / `Ctrl+2` / `Ctrl+Shift+C`)**:
-  - Alterne entre **Notas** e **Calendário** diretamente pela barra superior.
-  - Navegue entre meses, volte para **Hoje**, clique ou dê duplo-clique em qualquer dia para marcar tarefas, conclua, edite inline, reagende para outras datas ou agende tarefas existentes da barra lateral — tudo sincronizado em tempo real com a Lista de Tarefas e adaptado aos temas Claro e Escuro.
-- **Cadernos de Desenho à Mão Livre e Anotação de PDFs (`.taedraw`, `Ctrl+Shift+D`)**:
-  - Crie cadernos vetoriais diretamente na barra lateral (**Novo desenho**) ou importe PDFs para anotar, integrados à mesma árvore de pastas, busca por nome, fixação e breadcrumb superior.
-  - **Canvas vetorial com suporte à mesa digitalizadora (`QGraphicsView` + `QOpenGLWidget`)**: suporte a modo paginado (A4/PDF com painel retrátil de miniaturas/sumário, salto direto via `Ctrl+G` e busca de texto em PDF via `Ctrl+F`) e modo tela infinita com minimapa, captura de pressão da caneta (`QTabletEvent`) e fallback para mouse.
-  - **Barra flutuante minimalista com atalhos rápidos**: Caneta (`P` ou `B`), Borracha de traço (`E`), Laço (`L`), Ponteira laser (`K`), Mão (`H` ou segurar `Espaço`), Selecionar imagem (`V`), Abrir/fechar espaço (`I`), 6 slots de cor personalizáveis (`1`–`6`), desfazer/refazer (`Ctrl+Z` / `Ctrl+Y`), zoom (`Ctrl + Scroll` / `Ctrl+0`) e auto-save em JSON com debounce.
+### 2. Cadernos de Desenho à Mão Livre e Anotação de PDFs (`.taedraw`) — `Ctrl+Shift+D`
+- **Canvas vetorial com suporte à mesa digitalizadora (`QGraphicsView` + `QOpenGLWidget`)**:
+  - Captura de pressão da caneta (`QTabletEvent`) com fallback para mouse, modo paginado (A4/PDF) e modo **tela infinita** com minimapa.
+- **Navegação avançada em PDFs e cadernos longos**:
+  - Painel lateral retrátil com **Miniaturas** (renderização *lazy* com indicador visual em páginas anotadas) e **Sumário (TOC)** embutido do PDF.
+  - **Salto direto de página** (`Ctrl+G` ou clique em `Página X de Y`, além dos botões `‹` / `›`).
+  - **Busca rápida de texto no PDF** (`Ctrl+F`) com destaques na página, contador `atual/total` e navegação `Enter` / `Shift+Enter`.
+- **Barra flutuante minimalista com atalhos rápidos**:
+  - Caneta (`P` ou `B`), Borracha de traço (`E`), Laço (`L`), Ponteira laser (`K`), Mão (`H` ou segurar `Espaço`), Selecionar imagem (`V`), Abrir/fechar espaço (`I`) e 6 slots de cor personalizáveis (`1`–`6`), além de exportação de PDF anotado.
 
-### 3. Auto-save, Monitoramento Externo, Temas e Linux
-- **Auto-save atômico + recarregamento externo**:
-  - *Debounce* de 500 ms + `flush()` imediato ao trocar de nota ou fechar a janela.
-  - Detecta alterações feitas por programas externos (ex.: `git`, Syncthing) na nota aberta e recarrega automaticamente.
-- **Temas Claro e Escuro**: alternância instantânea pelo rodapé da barra lateral ou `Ctrl+Shift+L`.
-- **Integração com o Linux (`.desktop` + `pyproject.toml`)**:
-  - Instale o atalho e o ícone SVG diretamente no seu launcher (Rofi / Wofi / GNOME / KDE) com `python main.py --install-desktop`.
+### 3. Flashcards com Repetição Espaçada (SM-2) — `Ctrl+3`
+- **Baralhos organizados por workspace** (persistência local em SQLite em `.tae-notes/`):
+  - Crie, renomeie, revise, resete progresso ou exclua baralhos e cards com navegador/pesquisa de cards integrado.
+- **Formatação rica, Cloze e Preview (`Ctrl+P`)**:
+  - Suporte a `**negrito**`, `*itálico*`, `` `código` ``, `==destaque==` e lacunas **Cloze** (`{{c1::termo}}`) na frente e no verso.
+  - Alternância **Editar | Preview (`Ctrl+P`)** no modal de criação/edição para conferir exatamente como o card será exibido antes de salvar.
+- **Suporte opcional a imagens (`Ctrl+V` ou arquivo)**:
+  - Cole prints diretamente da área de transferência ou anexe imagens `.png`/`.jpg`/`.webp` na frente e/ou no verso (armazenadas em `.tae-notes/media/` com hash SHA-256 e caminhos relativos portáteis).
+- **Revisão fluida pelo teclado**:
+  - Revele a resposta com `Espaço` e avalie a dificuldade (`1` Errei · `2` Difícil · `3` Bom · `4` Fácil) com agendamento SM-2 automático.
 
-## Requisitos
+### 4. Calendário, Tarefas, Pomodoro e Calculadora
+- **Aba de Calendário (`Ctrl+2` / `Ctrl+Shift+C`)**:
+  - Visualize o mês, volte para **Hoje**, clique em qualquer dia para agendar, concluir, editar inline ou reagendar tarefas — tudo sincronizado em tempo real com a barra lateral.
+- **Barra Lateral Direita (`Ctrl+Shift+\` ou `Ctrl+Alt+B`)**:
+  - **Timer Pomodoro**: modos Foco (25 min), Pausa curta (5 min) e Pausa longa (15 min), ajuste rápido de duração, progresso e contador de ciclos.
+  - **Lista de Tarefas (`Ctrl+Shift+T`)**: criação rápida, edição inline (`F2`/duplo-clique), reordenação e limpeza de concluídas.
+  - **Calculadora embutida**: modos Padrão, Científica e Programador (HEX/DEC/OCT/BIN).
 
-No Arch Linux:
+### 5. Organização, Auto-save e Temas
+- **Árvore de diretórios com Drag & Drop**, ordenação **A–Z / Recentes**, fixação no topo e busca instantânea por nome e conteúdo (`Ctrl+P`).
+- **Auto-save atômico + monitoramento externo** (compatível com `git` e Syncthing).
+- **Temas Claro e Escuro** (`Ctrl+Shift+L`) aplicados de forma consistente em todas as abas e diálogos.
+
+---
+
+## Instalação e Como Executar
+
+### 1. Clonar o repositório e entrar na pasta
 
 ```bash
-sudo pacman -S pyside6 qt6-webengine
+git clone https://github.com/dev-knz/tae-notes.git
+cd tae-notes
 ```
 
-## Como Executar
+### 2. Instalar as dependências
+
+**Opção A — Arch Linux (pacotes do sistema):**
+
+```bash
+sudo pacman -S pyside6 qt6-webengine python-pymupdf
+```
+
+**Opção B — Qualquer distribuição Linux ou Windows (via `venv` + `pip`, Python 3.10+):**
+
+```bash
+python -m venv .venv
+source .venv/bin/activate   # No Windows (PowerShell): .venv\Scripts\Activate.ps1
+pip install -e .
+```
+
+### 3. Executar o aplicativo
+
+Dentro da pasta `tae-notes`:
 
 ```bash
 python main.py
 ```
 
-Você também pode abrir uma pasta ou um arquivo `.md` específico pela linha de comando:
+Você também pode abrir diretamente uma pasta de notas ou um arquivo `.md` específico:
 
 ```bash
 python main.py ~/Notas
@@ -78,6 +102,8 @@ python main.py ~/Notas/ideias.md
 ```
 
 ### Instalar no menu de aplicativos do Linux (`.desktop`)
+
+Ainda dentro da pasta `tae-notes`:
 
 ```bash
 python main.py --install-desktop
@@ -92,8 +118,10 @@ python main.py --uninstall-desktop
 ### Executar os Testes Automatizados
 
 ```bash
-python -m unittest discover -s tests -v
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 ```
+
+---
 
 ## Atalhos de Teclado
 
@@ -117,9 +145,9 @@ python -m unittest discover -s tests -v
 | `F2` / Duplo-clique | Renomear nota, desenho, subpasta ou tarefa selecionada |
 | `Delete` | Excluir nota, desenho, subpasta ou tarefa selecionada |
 | `Ctrl+\` ou `Ctrl+Shift+B` | Mostrar / ocultar barra lateral esquerda |
-| `Ctrl+Shift+\` ou `Ctrl+Alt+B` | Mostrar / ocultar barra lateral direita (Pomodoro e Tarefas) |
+| `Ctrl+Shift+\` ou `Ctrl+Alt+B` | Mostrar / ocultar barra lateral direita (Pomodoro, Tarefas e Calculadora) |
 | `Ctrl+Shift+T` | Focar campo de nova tarefa na barra lateral direita |
-| `Ctrl+1` / `Ctrl+2` | Alternar para a aba **Notas** ou **Calendário** |
+| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Alternar entre as abas **Notas**, **Calendário** e **Flashcards** |
 | `Ctrl+Shift+C` | Alternar entre as abas **Notas** e **Calendário** |
 | `Ctrl+Shift+L` | Alternar entre Tema Claro e Tema Escuro |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Ajustar zoom do editor ou canvas |
@@ -146,3 +174,13 @@ python -m unittest discover -s tests -v
 | `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) | Desfazer / refazer ações no canvas |
 | `Ctrl+C` / `Ctrl+D` / `Ctrl+V` | Copiar / duplicar seleção ou colar imagem da área de transferência |
 | `Delete` / `Esc` | Excluir seleção atual / cancelar seleção ou ferramenta ativa |
+
+### Flashcards (`Ctrl+3`)
+
+| Atalho | Ação |
+| --- | --- |
+| `Espaço` | Mostrar resposta durante a revisão |
+| `1` / `2` / `3` / `4` | Avaliar card (**Errei** / **Difícil** / **Bom** / **Fácil**) |
+| `Ctrl+P` (no modal de card) | Alternar entre **Editar** e **Preview** |
+| `Ctrl+V` (no modal de card) | Colar imagem da área de transferência na Frente ou Verso |
+| `Ctrl+Enter` / `Esc` | Salvar card / fechar modal |
