@@ -279,6 +279,159 @@ class FlashcardStoreTests(unittest.TestCase):
         with self.assertRaises(FlashcardStoreError):
             self.store.reset_card_progress(999999)
 
+    def test_media_migration_storage_dedup_portability_and_cleanup(self) -> None:
+        import hashlib
+        import sqlite3
+        from pathlib import Path
+
+        from mdnotes.flashcards.store import FlashcardStore, FlashcardStoreError
+
+        # 1. Migração segura em banco legado (sem colunas front_image/back_image)
+        legacy_ws = Path(self._tmp.name) / "ws_legacy"
+        legacy_meta = legacy_ws / ".tae-notes"
+        legacy_meta.mkdir(parents=True)
+        legacy_db = legacy_meta / "flashcards.db"
+        conn = sqlite3.connect(str(legacy_db))
+        conn.executescript(
+            """
+            CREATE TABLE decks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE cards (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+                front TEXT NOT NULL,
+                back TEXT NOT NULL,
+                tags TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL DEFAULT 'new',
+                step INTEGER NOT NULL DEFAULT 0,
+                ease_factor REAL NOT NULL DEFAULT 2.5,
+                interval REAL NOT NULL DEFAULT 0.0,
+                repetitions INTEGER NOT NULL DEFAULT 0,
+                lapses INTEGER NOT NULL DEFAULT 0,
+                due_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO decks (id, name, created_at)
+                VALUES (1, 'Legado', '2026-12-01T00:00:00.000000+00:00');
+            INSERT INTO cards (
+                deck_id, front, back, tags, due_at, created_at, updated_at
+            ) VALUES (
+                1, 'Pergunta antiga', 'Resposta antiga', '',
+                '2026-12-01T00:00:00.000000+00:00',
+                '2026-12-01T00:00:00.000000+00:00',
+                '2026-12-01T00:00:00.000000+00:00'
+            );
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        legacy_store = FlashcardStore(legacy_ws)
+        try:
+            legacy_cards = legacy_store.list_cards()
+            self.assertEqual(len(legacy_cards), 1)
+            self.assertEqual(legacy_cards[0].front, "Pergunta antiga")
+            self.assertEqual(legacy_cards[0].front_image, "")
+            self.assertEqual(legacy_cards[0].back_image, "")
+        finally:
+            legacy_store.close()
+
+        # 2. Salvamento por arquivo (.png, .jpeg -> .jpg, .webp), SHA-256 e deduplicação
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"fake-png-payload-1"
+        jpg_bytes = b"\xff\xd8\xff" + b"fake-jpg-payload-2"
+        webp_bytes = b"RIFF\x10\x00\x00\x00WEBP" + b"payload-3"
+
+        src_png = Path(self._tmp.name) / "diagrama.png"
+        src_png_copy = Path(self._tmp.name) / "copia.PNG"
+        src_jpg = Path(self._tmp.name) / "foto.jpeg"
+        src_webp = Path(self._tmp.name) / "grafico.webp"
+        src_bad = Path(self._tmp.name) / "nota.txt"
+
+        src_png.write_bytes(png_bytes)
+        src_png_copy.write_bytes(png_bytes)
+        src_jpg.write_bytes(jpg_bytes)
+        src_webp.write_bytes(webp_bytes)
+        src_bad.write_text("nao e imagem", encoding="utf-8")
+
+        rel_png = self.store.save_media_image(src_png)
+        rel_png_dup = self.store.save_media_image(src_png_copy)
+        rel_jpg = self.store.save_media_image(src_jpg)
+        rel_webp = self.store.save_media_image(src_webp)
+
+        expected_png = f"media/{hashlib.sha256(png_bytes).hexdigest()[:16]}.png"
+        expected_jpg = f"media/{hashlib.sha256(jpg_bytes).hexdigest()[:16]}.jpg"
+        expected_webp = f"media/{hashlib.sha256(webp_bytes).hexdigest()[:16]}.webp"
+
+        self.assertEqual(rel_png, expected_png)
+        self.assertEqual(rel_png_dup, expected_png)
+        self.assertEqual(rel_jpg, expected_jpg)
+        self.assertEqual(rel_webp, expected_webp)
+        self.assertNotIn("\\", rel_png)
+
+        media_dir = self.ws1.resolve() / ".tae-notes" / "media"
+        self.assertTrue((media_dir / Path(rel_png).name).is_file())
+        self.assertTrue((media_dir / Path(rel_jpg).name).is_file())
+        self.assertTrue((media_dir / Path(rel_webp).name).is_file())
+
+        with self.assertRaises(FlashcardStoreError):
+            self.store.save_media_image(src_bad)
+        with self.assertRaises(FlashcardStoreError):
+            self.store.save_media_image(Path(self._tmp.name) / "inexistente.png")
+
+        # 3. Persistência no SQLite (incluindo card só com imagem) e bloqueio de path traversal
+        deck = self.store.create_deck("Anatomia", now=self.now)
+        with self.assertRaises(FlashcardStoreError):
+            self.store.create_card(deck.id, "Q", "A", front_image="../fora.png", now=self.now)
+        self.assertIsNone(self.store.resolve_media_path("../fora.png"))
+
+        # Normaliza separador Windows '\' para POSIX '/' no banco
+        c1 = self.store.create_card(
+            deck.id,
+            "",
+            "Músculo deltoide",
+            front_image=rel_png.replace("/", "\\"),
+            back_image=rel_jpg,
+            now=self.now,
+        )
+        c2 = self.store.create_card(
+            deck.id,
+            "Outro card com a mesma imagem",
+            "",
+            front_image=rel_png,
+            back_image=rel_webp,
+            now=self.now,
+        )
+        self.assertEqual(c1.front_image, rel_png)
+        self.assertEqual(c1.back_image, rel_jpg)
+        self.assertEqual(c2.back_image, rel_webp)
+
+        # 4. Limpeza segura respeitando deduplicação (não remove arquivo ainda em uso por c2)
+        self.store.delete_card(c1.id)
+        self.assertTrue((media_dir / Path(rel_png).name).is_file())  # ainda usado por c2
+        self.assertFalse((media_dir / Path(rel_jpg).name).is_file())  # órfão removido
+
+        # Remover imagem do verso no update limpa o arquivo antigo
+        c2_upd = self.store.update_card(c2.id, back="Verso em texto", back_image="", now=self.now)
+        self.assertEqual(c2_upd.back_image, "")
+        self.assertFalse((media_dir / Path(rel_webp).name).is_file())
+
+        # Arquivo órfão solto em .tae-notes/media/ é removido por cleanup_unused_media()
+        orphan_rel = self.store.save_media_image(b"\x89PNG\r\n\x1a\norphan-only")
+        orphan_file = self.store.resolve_media_path(orphan_rel)
+        assert orphan_file is not None
+        self.assertTrue(orphan_file.is_file())
+        self.assertEqual(self.store.cleanup_unused_media(), 1)
+        self.assertFalse(orphan_file.is_file())
+        self.assertTrue((media_dir / Path(rel_png).name).is_file())
+
+        # Excluir baralho (cascade) remove também a mídia restante sem referências
+        self.store.delete_deck(deck.id)
+        self.assertFalse((media_dir / Path(rel_png).name).is_file())
+
 
 class FlashcardsWidgetAndWindowTests(unittest.TestCase):
     @classmethod
@@ -695,6 +848,158 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
         self.assertEqual(len(fc.store.list_cards()), 1)
 
         fc.cleanup()
+
+    def test_card_images_attach_paste_study_render_browser_and_cleanup(self) -> None:
+        from pathlib import Path
+        from unittest import mock
+
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QColor, QImage, QKeyEvent
+        from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
+
+        from mdnotes import theme
+        from mdnotes.flashcards import FlashcardsWidget
+        from mdnotes.flashcards.store import FlashcardStoreError
+
+        # Gera duas imagens reais distintas (PNG em disco e QImage no clipboard)
+        front_img = QImage(320, 180, QImage.Format.Format_ARGB32)
+        front_img.fill(QColor("#3f6f9f"))
+        front_src = Path(self._tmp.name) / "estrutura.png"
+        self.assertTrue(front_img.save(str(front_src), "PNG"))
+
+        back_img = QImage(240, 140, QImage.Format.Format_ARGB32)
+        back_img.fill(QColor("#3f846b"))
+
+        host = self._track(QMainWindow())
+        host.resize(980, 680)
+        widget = FlashcardsWidget(workspace=self.ws1, parent=host)
+        host.setCentralWidget(widget)
+        widget.apply_theme(theme.palette(theme.LIGHT))
+        host.show()
+        self._app.processEvents()
+
+        # Valida rejeição de QImage nulo diretamente no store
+        with self.assertRaises(FlashcardStoreError):
+            widget.store.save_media_image(QImage())
+
+        deck = widget.store.create_deck("Circuitos")
+        widget.refresh()
+
+        media_dir = self.ws1.resolve() / ".tae-notes" / "media"
+
+        # 1. Colar imagem e cancelar o overlay NÃO deve deixar arquivos órfãos em .tae-notes/media/
+        widget.prompt_new_card(deck_id=deck.id)
+        self._app.processEvents()
+        QApplication.clipboard().setImage(back_img)
+        ctrl_v = QKeyEvent(
+            QEvent.Type.KeyPress,
+            Qt.Key.Key_V,
+            Qt.KeyboardModifier.ControlModifier,
+        )
+        QApplication.sendEvent(widget.overlay.front_edit, ctrl_v)
+        self.assertFalse(widget.overlay.front_image_bar.isHidden())
+        widget.overlay.dismiss()
+        self.assertFalse(media_dir.exists() and any(media_dir.iterdir()))
+
+        # 2. Novo card: anexa PNG na frente via seletor de arquivo e cola QImage no verso via Ctrl+V
+        widget.prompt_new_card(deck_id=deck.id)
+        self._app.processEvents()
+        widget.overlay.front_edit.setPlainText("Identifique o bloco do circuito:")
+        widget.overlay.back_edit.setPlainText("Amplificador inversor")
+
+        with mock.patch.object(
+            QFileDialog, "getOpenFileName", return_value=(str(front_src), "Imagens (*.png *.jpg *.jpeg *.webp)")
+        ):
+            self.assertTrue(widget.overlay.choose_image_file("front"))
+        self.assertFalse(widget.overlay.front_image_bar.isHidden())
+
+        QApplication.clipboard().setImage(back_img)
+        ctrl_v_back = QKeyEvent(
+            QEvent.Type.KeyPress,
+            Qt.Key.Key_V,
+            Qt.KeyboardModifier.ControlModifier,
+        )
+        QApplication.sendEvent(widget.overlay.back_edit, ctrl_v_back)
+        self.assertFalse(widget.overlay.back_image_bar.isHidden())
+
+        self.assertTrue(widget.overlay.submit_card())
+        self.assertFalse(widget.overlay.is_open)
+
+        cards = widget.store.list_cards(deck.id)
+        self.assertEqual(len(cards), 1)
+        saved = cards[0]
+        self.assertTrue(saved.front_image.startswith("media/"))
+        self.assertTrue(saved.front_image.endswith(".png"))
+        self.assertTrue(saved.back_image.startswith("media/"))
+        self.assertTrue(saved.back_image.endswith(".png"))
+        self.assertNotEqual(saved.front_image, saved.back_image)
+
+        front_file = widget.store.resolve_media_path(saved.front_image)
+        back_file = widget.store.resolve_media_path(saved.back_image)
+        assert front_file is not None and back_file is not None
+        self.assertTrue(front_file.is_file())
+        self.assertTrue(back_file.is_file())
+
+        # 3. Revisão: frente mostra imagem imediatamente; verso só mostra após revelar resposta
+        widget.start_study(deck.id)
+        self._app.processEvents()
+        self.assertFalse(widget.front_image_label.isHidden())
+        self.assertTrue(widget.front_image_label.has_image())
+        self.assertTrue(widget.back_image_label.isHidden())
+
+        widget.reveal_answer()
+        self._app.processEvents()
+        self.assertFalse(widget.back_image_label.isHidden())
+        self.assertTrue(widget.back_image_label.has_image())
+
+        # Renderização nos temas claro e escuro com imagens visíveis
+        host.grab()
+        widget.apply_theme(theme.palette(theme.DARK))
+        host.grab()
+
+        # 4. Edição rápida (E): pré-visualizações carregam; remover imagem do verso limpa o arquivo
+        widget.prompt_edit_current_card()
+        self._app.processEvents()
+        self.assertTrue(widget.overlay.is_open)
+        self.assertFalse(widget.overlay.front_image_bar.isHidden())
+        self.assertFalse(widget.overlay.back_image_bar.isHidden())
+
+        widget.overlay.back_remove_image_btn.click()
+        self.assertTrue(widget.overlay.back_image_bar.isHidden())
+        self.assertTrue(widget.overlay.submit_card())
+        self._app.processEvents()
+
+        self.assertFalse(widget.front_image_label.isHidden())
+        self.assertTrue(widget.back_image_label.isHidden())
+        self.assertTrue(front_file.is_file())
+        self.assertFalse(back_file.is_file())
+
+        # 5. Card somente com imagem (sem texto) exibe [Imagem] e ícone no gerenciador
+        img_only_rel = widget.store.save_media_image(back_img)
+        c_img_only = widget.store.create_card(
+            deck.id, "", "", front_image=img_only_rel, back_image=img_only_rel
+        )
+        widget.show_browser(deck.id)
+        self._app.processEvents()
+        self.assertEqual(widget.browser_page.cards_table.rowCount(), 2)
+        self.assertFalse(widget.browser_page.cards_table.item(0, 0).icon().isNull())
+        self.assertEqual(widget.browser_page.cards_table.item(1, 0).text(), "[Imagem]")
+        self.assertEqual(widget.browser_page.cards_table.item(1, 1).text(), "[Imagem]")
+        self.assertFalse(widget.browser_page.cards_table.item(1, 0).icon().isNull())
+
+        # Limpeza ao concluir estudo (esconde rótulos de imagem) e ao excluir card só-imagem
+        widget.browser_page.delete_card(c_img_only.id, confirm=False)
+        img_only_file = widget.store.resolve_media_path(img_only_rel)
+        assert img_only_file is not None
+        self.assertFalse(img_only_file.is_file())
+
+        widget.start_study(deck.id)
+        widget.reveal_answer()
+        widget.rate_current_card(Rating.EASY)
+        self.assertTrue(widget.front_image_label.isHidden())
+        self.assertTrue(widget.back_image_label.isHidden())
+
+        widget.cleanup()
 
 
 if __name__ == "__main__":
