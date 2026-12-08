@@ -603,6 +603,57 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
         self.assertIsNotNone(widget.current_card)
         self.assertEqual(widget.current_card.front, "Integral de 2x?")
 
+    def test_card_dialogs_use_top_level_parent_window_modal_and_esc(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication, QDialog, QMainWindow
+
+        from mdnotes.flashcards import CardEditorDialog, FlashcardsWidget
+        from mdnotes.flashcards import browser as browser_mod
+        from mdnotes.flashcards import widget as widget_mod
+
+        host = self._track(QMainWindow())
+        fc = FlashcardsWidget(workspace=self.ws1, parent=host)
+        host.setCentralWidget(fc)
+
+        deck = fc.store.create_deck("Wayland")
+        card = fc.store.create_card(deck.id, "Frente", "Verso")
+        fc.refresh()
+
+        # CardEditorDialog normaliza parent para janela top-level, usa Qt.Dialog e WindowModal
+        dlg = self._track(CardEditorDialog(fc.store.list_decks(), card=card, parent=fc.browser_page))
+        self.assertIs(dlg.parentWidget(), host)
+        self.assertTrue(bool(dlg.windowFlags() & Qt.WindowType.Dialog))
+        self.assertEqual(dlg.windowModality(), Qt.WindowModality.WindowModal)
+
+        # Esc fecha via reject()
+        rejected = []
+        dlg.rejected.connect(lambda: rejected.append(True))
+        esc_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(dlg, esc_ev)
+        self.assertEqual(rejected, [True])
+        self.assertEqual(dlg.result(), int(QDialog.DialogCode.Rejected))
+
+        # Tanto prompt_new_card (widget) quanto edit_card (browser) passam host como parent
+        captured_parents: list[object] = []
+
+        class _CaptureDialog:
+            def __init__(self, *_args, parent=None, **_kwargs) -> None:
+                captured_parents.append(parent)
+
+            def exec(self) -> int:
+                return int(QDialog.DialogCode.Rejected)
+
+        with mock.patch.object(widget_mod, "CardEditorDialog", _CaptureDialog):
+            fc.prompt_new_card()
+        with mock.patch.object(browser_mod, "CardEditorDialog", _CaptureDialog):
+            fc.browser_page.edit_card(card.id)
+
+        self.assertEqual(captured_parents, [host, host])
+        fc.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()

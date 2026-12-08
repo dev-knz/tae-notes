@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from .. import icons
 from ..theme import DARK, Palette, create_mono_font
-from .browser import CardBrowserWidget, CardEditorDialog
+from .browser import CardBrowserWidget, CardEditorDialog, _dialog_parent
 from .scheduler import RATING_LABELS, Rating, preview_intervals
 from .store import Card, Deck, FlashcardStore, FlashcardStoreError
 
@@ -571,16 +571,27 @@ class FlashcardsWidget(QWidget):
     # CRUD interativo (Baralhos e Cards)                                 #
     # ------------------------------------------------------------------ #
 
+    def _prompt_text(self, title: str, label: str, *, text: str = "") -> tuple[str, bool]:
+        top = _dialog_parent(self)
+        dlg = QInputDialog(top, Qt.WindowType.Dialog)
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setWindowTitle(title)
+        dlg.setLabelText(label)
+        dlg.setTextValue(text)
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        return dlg.textValue(), accepted
+
     def prompt_new_deck(self) -> Deck | None:
         if self.store.workspace is None:
             return None
-        name, ok = QInputDialog.getText(self, "Novo baralho", "Nome do baralho:")
+        top = _dialog_parent(self)
+        name, ok = self._prompt_text("Novo baralho", "Nome do baralho:")
         if not ok or not name.strip():
             return None
         try:
             deck = self.store.create_deck(name)
         except FlashcardStoreError as exc:
-            QMessageBox.warning(self, "Flashcards", str(exc))
+            QMessageBox.warning(top, "Flashcards", str(exc))
             return None
         self.refresh()
         return deck
@@ -589,15 +600,16 @@ class FlashcardsWidget(QWidget):
         deck = self.store.get_deck(deck_id)
         if deck is None:
             return
-        new_name, ok = QInputDialog.getText(
-            self, "Renomear baralho", "Novo nome do baralho:", text=deck.name
+        top = _dialog_parent(self)
+        new_name, ok = self._prompt_text(
+            "Renomear baralho", "Novo nome do baralho:", text=deck.name
         )
         if not ok or not new_name.strip() or new_name.strip() == deck.name:
             return
         try:
             self.store.rename_deck(deck_id, new_name)
         except FlashcardStoreError as exc:
-            QMessageBox.warning(self, "Flashcards", str(exc))
+            QMessageBox.warning(top, "Flashcards", str(exc))
             return
         self.refresh()
 
@@ -606,7 +618,7 @@ class FlashcardsWidget(QWidget):
         if deck is None:
             return
         res = QMessageBox.question(
-            self,
+            _dialog_parent(self),
             "Excluir baralho",
             f'Excluir o baralho "{deck.name}" e todos os seus {deck.total_count} card(s)?',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -623,20 +635,21 @@ class FlashcardsWidget(QWidget):
     def prompt_new_card(self, *, deck_id: int | None = None) -> Card | None:
         if self.store.workspace is None:
             return None
+        top = _dialog_parent(self)
         decks = self.store.list_decks()
         if not decks:
             QMessageBox.information(
-                self, "Flashcards", "Crie um baralho antes de adicionar um novo card."
+                top, "Flashcards", "Crie um baralho antes de adicionar um novo card."
             )
             return None
-        dlg = CardEditorDialog(decks, selected_deck_id=deck_id or self._active_deck_id, parent=self)
+        dlg = CardEditorDialog(decks, selected_deck_id=deck_id or self._active_deck_id, parent=top)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return None
         chosen_deck_id, front, back, tags = dlg.values()
         try:
             card = self.store.create_card(chosen_deck_id, front, back, tags)
         except FlashcardStoreError as exc:
-            QMessageBox.warning(self, "Flashcards", str(exc))
+            QMessageBox.warning(top, "Flashcards", str(exc))
             return None
         self.refresh()
         return card
@@ -644,8 +657,9 @@ class FlashcardsWidget(QWidget):
     def prompt_edit_current_card(self) -> None:
         if self._current_card is None:
             return
+        top = _dialog_parent(self)
         decks = self.store.list_decks()
-        dlg = CardEditorDialog(decks, card=self._current_card, parent=self)
+        dlg = CardEditorDialog(decks, card=self._current_card, parent=top)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         chosen_deck_id, front, back, tags = dlg.values()
@@ -658,7 +672,7 @@ class FlashcardsWidget(QWidget):
                 tags=tags,
             )
         except FlashcardStoreError as exc:
-            QMessageBox.warning(self, "Flashcards", str(exc))
+            QMessageBox.warning(top, "Flashcards", str(exc))
             return
         if self._active_deck_id is not None and updated.deck_id != self._active_deck_id:
             self._load_next_card()
@@ -670,7 +684,7 @@ class FlashcardsWidget(QWidget):
         if self._current_card is None:
             return
         res = QMessageBox.question(
-            self,
+            _dialog_parent(self),
             "Excluir card",
             "Deseja excluir permanentemente este flashcard?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,

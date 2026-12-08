@@ -60,6 +60,12 @@ def format_next_review(card: Card, *, now: datetime | None = None) -> str:
     return card.due_at.astimezone().strftime("%d/%m/%Y")
 
 
+def _dialog_parent(widget: QWidget) -> QWidget:
+    """Retorna a janela top-level (MainWindow) como parent para `xdg_toplevel.set_parent` no Wayland."""
+    top = widget.window()
+    return top if top is not None else widget
+
+
 class CardEditorDialog(QDialog):
     """Diálogo minimalista para criar ou editar um flashcard (Baralho, Frente, Verso e Tags)."""
 
@@ -71,7 +77,9 @@ class CardEditorDialog(QDialog):
         card: Card | None = None,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__(parent)
+        top_parent = _dialog_parent(parent) if parent is not None else None
+        super().__init__(top_parent, Qt.WindowType.Dialog)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
         self.setWindowTitle("Editar card" if card is not None else "Novo card")
         self.setMinimumSize(460, 380)
 
@@ -166,6 +174,13 @@ class CardEditorDialog(QDialog):
             self.back_edit.setFocus()
             return
         self.accept()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.reject()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def values(self) -> tuple[int, str, str, str]:
         deck_id = int(self.deck_combo.currentData())
@@ -444,19 +459,20 @@ class CardBrowserWidget(QWidget):
 
     def prompt_new_card(self) -> Card | None:
         decks = self.store.list_decks(now=self._now)
+        top = _dialog_parent(self)
         if not decks:
             QMessageBox.information(
-                self, "Flashcards", "Crie um baralho antes de adicionar um novo card."
+                top, "Flashcards", "Crie um baralho antes de adicionar um novo card."
             )
             return None
-        dlg = CardEditorDialog(decks, selected_deck_id=self._selected_deck_id, parent=self)
+        dlg = CardEditorDialog(decks, selected_deck_id=self._selected_deck_id, parent=top)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return None
         deck_id, front, back, tags = dlg.values()
         try:
             card = self.store.create_card(deck_id, front, back, tags, now=self._now)
         except FlashcardStoreError as exc:
-            QMessageBox.warning(self, "Flashcards", str(exc))
+            QMessageBox.warning(top, "Flashcards", str(exc))
             return None
         self.refresh()
         self.cardsChanged.emit()
@@ -466,8 +482,9 @@ class CardBrowserWidget(QWidget):
         card = self.store.get_card(card_id)
         if card is None:
             return None
+        top = _dialog_parent(self)
         decks = self.store.list_decks(now=self._now)
-        dlg = CardEditorDialog(decks, card=card, parent=self)
+        dlg = CardEditorDialog(decks, card=card, parent=top)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return None
         deck_id, front, back, tags = dlg.values()
@@ -481,7 +498,7 @@ class CardBrowserWidget(QWidget):
                 now=self._now,
             )
         except FlashcardStoreError as exc:
-            QMessageBox.warning(self, "Flashcards", str(exc))
+            QMessageBox.warning(top, "Flashcards", str(exc))
             return None
         self.refresh()
         self.cardsChanged.emit()
@@ -491,7 +508,7 @@ class CardBrowserWidget(QWidget):
         try:
             updated = self.store.reset_card_progress(card_id, now=self._now)
         except FlashcardStoreError as exc:
-            QMessageBox.warning(self, "Flashcards", str(exc))
+            QMessageBox.warning(_dialog_parent(self), "Flashcards", str(exc))
             return None
         self.refresh()
         self.cardsChanged.emit()
@@ -504,7 +521,7 @@ class CardBrowserWidget(QWidget):
         if confirm:
             preview = summarize_one_line(card.front, max_chars=60)
             res = QMessageBox.question(
-                self,
+                _dialog_parent(self),
                 "Excluir card",
                 f'Deseja excluir permanentemente o card "{preview}"?',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
