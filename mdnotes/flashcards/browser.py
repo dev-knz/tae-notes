@@ -248,17 +248,35 @@ class CardBrowserWidget(QWidget):
         col_muted = QColor(self._palette.muted if self._palette else "#8f8e8a")
         mono_font = create_mono_font(pixel_size=11)
 
+        img_icon = icons.icon("image_clean", col_muted.name())
+
         for row_idx, card in enumerate(self._cards):
             self.cards_table.insertRow(row_idx)
             self.cards_table.setRowHeight(row_idx, 42)
 
-            front_item = QTableWidgetItem(summarize_one_line(card.front))
+            front_summary = summarize_one_line(card.front) if card.front else (
+                "[Imagem]" if card.front_image else ""
+            )
+            front_item = QTableWidgetItem(front_summary)
             front_item.setData(Qt.ItemDataRole.UserRole, card.id)
-            front_item.setToolTip(card.front)
+            front_tip = card.front or "[Imagem]"
+            if card.front_image:
+                front_item.setIcon(img_icon)
+                if card.front:
+                    front_tip = f"{card.front}\n[Imagem anexada]"
+            front_item.setToolTip(front_tip)
             self.cards_table.setItem(row_idx, 0, front_item)
 
-            back_item = QTableWidgetItem(summarize_one_line(card.back))
-            back_item.setToolTip(card.back)
+            back_summary = summarize_one_line(card.back) if card.back else (
+                "[Imagem]" if card.back_image else ""
+            )
+            back_item = QTableWidgetItem(back_summary)
+            back_tip = card.back or "[Imagem]"
+            if card.back_image:
+                back_item.setIcon(img_icon)
+                if card.back:
+                    back_tip = f"{card.back}\n[Imagem anexada]"
+            back_item.setToolTip(back_tip)
             back_item.setForeground(col_muted)
             self.cards_table.setItem(row_idx, 1, back_item)
 
@@ -417,7 +435,7 @@ class CardBrowserWidget(QWidget):
             _do_reset()
             return
 
-        preview = summarize_one_line(card.front, max_chars=60)
+        preview = summarize_one_line(card.front or "[Imagem]", max_chars=60)
         self.overlay.open_confirm(
             "Resetar progresso",
             f'Resetar o progresso SM-2 do card "{preview}" para Novo?',
@@ -440,7 +458,7 @@ class CardBrowserWidget(QWidget):
             _do_delete()
             return
 
-        preview = summarize_one_line(card.front, max_chars=60)
+        preview = summarize_one_line(card.front or "[Imagem]", max_chars=60)
         self.overlay.open_confirm(
             "Excluir card",
             f'Deseja excluir permanentemente o card "{preview}"?',

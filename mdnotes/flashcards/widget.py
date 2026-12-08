@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -32,6 +32,7 @@ from .scheduler import RATING_LABELS, Rating, preview_intervals
 from .store import Card, Deck, FlashcardStore, FlashcardStoreError
 
 STUDY_LEARN_AHEAD_MINUTES = 20
+STUDY_IMAGE_MAX_HEIGHT = 340
 
 _RATE_BTN_OBJECT_NAMES: dict[Rating, str] = {
     Rating.AGAIN: "FlashcardsRateAgain",
@@ -39,6 +40,66 @@ _RATE_BTN_OBJECT_NAMES: dict[Rating, str] = {
     Rating.GOOD: "FlashcardsRateGood",
     Rating.EASY: "FlashcardsRateEasy",
 }
+
+
+class _CardImageLabel(QLabel):
+    """Exibe imagem do flashcard redimensionada proporcionalmente ao card de estudo."""
+
+    def __init__(self, parent: QWidget | None = None, *, max_height: int = STUDY_IMAGE_MAX_HEIGHT) -> None:
+        super().__init__(parent)
+        self.setObjectName("FlashcardsStudyImage")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._source_pixmap: QPixmap = QPixmap()
+        self._max_height: int = max_height
+        self.hide()
+
+    def has_image(self) -> bool:
+        return not self._source_pixmap.isNull()
+
+    def clear_image(self) -> None:
+        self._source_pixmap = QPixmap()
+        super().setPixmap(QPixmap())
+        self.setText("")
+
+    def set_image_path(self, path: Path | None, *, missing_text: str = "Imagem não encontrada") -> bool:
+        if path is None or not path.is_file():
+            self._source_pixmap = QPixmap()
+            super().setPixmap(QPixmap())
+            self.setText(missing_text)
+            return False
+        pix = QPixmap(str(path))
+        if pix.isNull():
+            self._source_pixmap = QPixmap()
+            super().setPixmap(QPixmap())
+            self.setText(missing_text)
+            return False
+        self._source_pixmap = pix
+        self.setText("")
+        self.refresh_pixmap()
+        return True
+
+    def refresh_pixmap(self, max_width: int | None = None) -> None:
+        if self._source_pixmap.isNull():
+            return
+        avail_w = max_width
+        if avail_w is None:
+            parent = self.parentWidget()
+            avail_w = (parent.width() - 68) if (parent is not None and parent.width() > 140) else 560
+        target_w = max(220, min(640, avail_w))
+        if (
+            self._source_pixmap.width() > target_w
+            or self._source_pixmap.height() > self._max_height
+        ):
+            scaled = self._source_pixmap.scaled(
+                target_w,
+                self._max_height,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        else:
+            scaled = self._source_pixmap
+        super().setPixmap(scaled)
 
 
 class FlashcardsWidget(QWidget):
@@ -280,6 +341,8 @@ class FlashcardsWidget(QWidget):
         self.front_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.front_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
+        self.front_image_label = _CardImageLabel(card_inner)
+
         self.answer_divider = QFrame(card_inner)
         self.answer_divider.setObjectName("SidebarDivider")
 
@@ -292,6 +355,8 @@ class FlashcardsWidget(QWidget):
         self.back_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.back_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
+        self.back_image_label = _CardImageLabel(card_inner)
+
         self.done_label = QLabel("", card_inner)
         self.done_label.setObjectName("FlashcardsCardPrompt")
         self.done_label.setWordWrap(True)
@@ -301,10 +366,12 @@ class FlashcardsWidget(QWidget):
         inner_layout.addLayout(card_hdr)
         inner_layout.addWidget(self.front_face_label)
         inner_layout.addWidget(self.front_label)
+        inner_layout.addWidget(self.front_image_label)
         inner_layout.addSpacing(6)
         inner_layout.addWidget(self.answer_divider)
         inner_layout.addWidget(self.back_face_label)
         inner_layout.addWidget(self.back_label)
+        inner_layout.addWidget(self.back_image_label)
         inner_layout.addWidget(self.done_label, 1)
         inner_layout.addStretch(1)
 
@@ -312,6 +379,7 @@ class FlashcardsWidget(QWidget):
         frame_layout = QVBoxLayout(self.study_card_frame)
         frame_layout.setContentsMargins(0, 0, 0, 0)
         frame_layout.addWidget(card_scroll)
+        self.study_card_frame.installEventFilter(self)
 
         center_row.addWidget(self.study_card_frame, 4)
         center_row.addStretch(1)
@@ -782,11 +850,22 @@ class FlashcardsWidget(QWidget):
         if card is None:
             return
         ref = now if now is not None else self._study_now
+        avail_w = max(220, self.study_card_frame.width() - 68) if self.study_card_frame.width() > 140 else None
 
         self.done_label.hide()
         self.front_face_label.show()
-        self.front_label.show()
         self.front_label.setText(card.front)
+        self.front_label.setVisible(bool(card.front))
+
+        if card.front_image:
+            front_path = self.store.resolve_media_path(card.front_image)
+            self.front_image_label.set_image_path(front_path)
+            if avail_w is not None:
+                self.front_image_label.refresh_pixmap(avail_w)
+            self.front_image_label.show()
+        else:
+            self.front_image_label.clear_image()
+            self.front_image_label.hide()
 
         if card.tags:
             self.card_tags_label.setText(card.tags)
@@ -797,7 +876,17 @@ class FlashcardsWidget(QWidget):
         self.back_label.setText(card.back)
         self.answer_divider.setVisible(self._answer_revealed)
         self.back_face_label.setVisible(self._answer_revealed)
-        self.back_label.setVisible(self._answer_revealed)
+        self.back_label.setVisible(self._answer_revealed and bool(card.back))
+
+        if self._answer_revealed and card.back_image:
+            back_path = self.store.resolve_media_path(card.back_image)
+            self.back_image_label.set_image_path(back_path)
+            if avail_w is not None:
+                self.back_image_label.refresh_pixmap(avail_w)
+            self.back_image_label.show()
+        else:
+            self.back_image_label.clear_image()
+            self.back_image_label.hide()
 
         self.edit_card_btn.setVisible(True)
         self.edit_card_btn.setEnabled(True)
@@ -813,9 +902,13 @@ class FlashcardsWidget(QWidget):
         self.card_tags_label.hide()
         self.front_face_label.hide()
         self.front_label.hide()
+        self.front_image_label.clear_image()
+        self.front_image_label.hide()
         self.answer_divider.hide()
         self.back_face_label.hide()
         self.back_label.hide()
+        self.back_image_label.clear_image()
+        self.back_image_label.hide()
         self.edit_card_btn.setVisible(False)
         self.edit_card_btn.setEnabled(False)
         self.delete_card_btn.setEnabled(False)
@@ -832,6 +925,15 @@ class FlashcardsWidget(QWidget):
             )
         self.done_label.show()
         self.action_stack.setCurrentIndex(2)
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is getattr(self, "study_card_frame", None) and event.type() == QEvent.Type.Resize:
+            avail_w = max(220, self.study_card_frame.width() - 68)
+            if self.front_image_label.has_image():
+                self.front_image_label.refresh_pixmap(avail_w)
+            if self.back_image_label.has_image():
+                self.back_image_label.refresh_pixmap(avail_w)
+        return super().eventFilter(obj, event)
 
     def reveal_answer(self) -> None:
         if not self.is_studying or self._current_card is None or self._answer_revealed:
