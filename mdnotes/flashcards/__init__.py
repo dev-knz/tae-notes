@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from .browser import (
+    CardBrowserWidget,
+    CardEditorDialog,
+    format_next_review,
+    summarize_one_line,
+)
 from .scheduler import (
     CARD_STATES,
     DEFAULT_EASE_FACTOR,
@@ -29,7 +35,7 @@ from .store import (
     FlashcardStore,
     FlashcardStoreError,
 )
-from .widget import CardEditorDialog, FlashcardsWidget
+from .widget import FlashcardsWidget
 
 __all__ = [
     "CARD_STATES",
@@ -47,6 +53,7 @@ __all__ = [
     "STATE_RELEARNING",
     "STATE_REVIEW",
     "Card",
+    "CardBrowserWidget",
     "CardEditorDialog",
     "Deck",
     "FlashcardStore",
@@ -55,6 +62,8 @@ __all__ = [
     "Rating",
     "ScheduleState",
     "format_interval",
+    "format_next_review",
     "preview_intervals",
     "schedule_card",
+    "summarize_one_line",
 ]
