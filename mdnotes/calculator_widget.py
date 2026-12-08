@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontMetrics
+from PySide6.QtGui import QFont, QFontMetrics, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -214,7 +214,7 @@ class StudyCalculatorWidget(QWidget):
         self.bitwise_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.bitwise_toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.bitwise_toggle_btn.setToolTip(
-            "Modo programador — operações bitwise (AND, OR, XOR, <<, >>)"
+            "Modo programador — conversão BIN/HEX e operações bitwise (AND, OR, XOR, <<, >>)"
         )
         self.bitwise_toggle_btn.toggled.connect(self.set_bitwise_visible)
 
@@ -345,7 +345,9 @@ class StudyCalculatorWidget(QWidget):
 
         base_layout.addWidget(self.bin_btn)
         base_layout.addWidget(self.hex_btn)
-        self.base_row_widget.hide()
+        self._restore_bin_label()
+        self._restore_hex_label()
+        self.base_row_widget.setVisible(False)
 
         # Linha opcional de operações bitwise (AND, OR, XOR, <<, >>)
         self.bitwise_row_widget = QWidget(self.card)
@@ -583,6 +585,7 @@ class StudyCalculatorWidget(QWidget):
     def _apply_mode_state(self, *, save: bool) -> None:
         is_bit = self._calc_mode == CALC_MODE_BIT
         is_sci = self._calc_mode == CALC_MODE_SCI
+        self.base_row_widget.setVisible(is_bit)
         self.bitwise_row_widget.setVisible(is_bit)
         self.scientific_row_widget.setVisible(is_sci)
 
@@ -596,6 +599,7 @@ class StudyCalculatorWidget(QWidget):
             self.scientific_toggle_btn.setChecked(is_sci)
             self.scientific_toggle_btn.blockSignals(False)
 
+        self.updateGeometry()
         if save:
             self._settings.setValue("calculatorMode", self._calc_mode)
             self._settings.setValue("calculatorBitwise", is_bit)
@@ -762,27 +766,33 @@ class StudyCalculatorWidget(QWidget):
         self._bin_feedback_timer.stop()
         self._hex_feedback_timer.stop()
 
-        if bin_str is None or hex_str is None:
-            self.base_row_widget.hide()
-            return
-
         self._restore_bin_label()
         self._restore_hex_label()
-        self.base_row_widget.show()
+        self.base_row_widget.setVisible(self.is_bitwise_visible)
 
     def _restore_bin_label(self) -> None:
         if self._current_bin is None:
+            self.bin_btn.set_full_text("BIN —")
+            self.bin_btn.setToolTip("Digite ou calcule um número inteiro para ver em binário")
+            self.bin_btn.setIcon(QIcon())
+            self.bin_btn.setCursor(Qt.CursorShape.ArrowCursor)
             return
         self.bin_btn.set_full_text(f"BIN {self._current_bin}")
         self.bin_btn.setToolTip(f"{self._current_bin}\nClique para copiar")
         self.bin_btn.setIcon(self._muted_icon("copy"))
+        self.bin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def _restore_hex_label(self) -> None:
         if self._current_hex is None:
+            self.hex_btn.set_full_text("HEX —")
+            self.hex_btn.setToolTip("Digite ou calcule um número inteiro para ver em hexadecimal")
+            self.hex_btn.setIcon(QIcon())
+            self.hex_btn.setCursor(Qt.CursorShape.ArrowCursor)
             return
         self.hex_btn.set_full_text(f"HEX {self._current_hex}")
         self.hex_btn.setToolTip(f"{self._current_hex}\nClique para copiar")
         self.hex_btn.setIcon(self._muted_icon("copy"))
+        self.hex_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def copy_bin(self) -> None:
         if self._current_bin is None:

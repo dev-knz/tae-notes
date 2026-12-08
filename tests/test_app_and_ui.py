@@ -314,17 +314,36 @@ class AppAndUiTests(unittest.TestCase):
 
         self.assertFalse(calc.is_collapsed)
         self.assertFalse(calc.is_bitwise_visible)
+        self.assertFalse(calc.bitwise_toggle_btn.isChecked())
         self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
         self.assertEqual(calc.history(), [])
 
-        # Digitação direta de expressão com resultado inteiro exibe BIN e HEX
+        # Ativar BIT com visor vazio exibe imediatamente BIN e HEX em estado placeholder
+        calc.bitwise_toggle_btn.click()
+        self.assertTrue(calc.is_bitwise_visible)
+        self.assertTrue(calc.base_row_widget.isVisibleTo(calc))
+        self.assertEqual(calc.bin_btn.full_text(), "BIN —")
+        self.assertEqual(calc.hex_btn.full_text(), "HEX —")
+
+        # Desativar BIT oculta novamente BIN e HEX
+        calc.bitwise_toggle_btn.click()
+        self.assertFalse(calc.is_bitwise_visible)
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
+
+        # No modo padrão (BIT desligado), resultado inteiro mantém BIN e HEX ocultos
         calc.display.setText("(1024 * 8) / 2")
         res = calc.evaluate()
         self.assertIsNotNone(res)
         self.assertEqual(calc.display.text(), "4096")
-        self.assertTrue(calc.base_row_widget.isVisibleTo(calc))
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
         self.assertEqual(calc.current_bin, "0b1000000000000")
         self.assertEqual(calc.current_hex, "0x1000")
+
+        # Ativar BIT exibe imediatamente BIN e HEX com os valores calculados
+        calc.bitwise_toggle_btn.click()
+        self.assertTrue(calc.base_row_widget.isVisibleTo(calc))
+        self.assertEqual(calc.bin_btn.full_text(), "BIN 0b1000000000000")
+        self.assertEqual(calc.hex_btn.full_text(), "HEX 0x1000")
 
         # Clicar em BIN e HEX copia os valores exatos para a área de transferência
         calc.bin_btn.click()
@@ -332,20 +351,30 @@ class AppAndUiTests(unittest.TestCase):
         calc.hex_btn.click()
         self.assertEqual(QApplication.clipboard().text(), "0x1000")
 
-        # Resultado decimal não inteiro oculta a linha BIN/HEX
+        # Resultado decimal não inteiro limpa os valores mas mantém as barras em modo BIT
         calc.display.setText("7 / 2")
         calc.evaluate()
         self.assertEqual(calc.display.text(), "3.5")
+        self.assertIsNone(calc.current_bin)
+        self.assertIsNone(calc.current_hex)
+        self.assertTrue(calc.base_row_widget.isVisibleTo(calc))
+        self.assertEqual(calc.bin_btn.full_text(), "BIN —")
+        self.assertEqual(calc.hex_btn.full_text(), "HEX —")
+
+        # Desativar BIT oculta novamente as barras BIN e HEX
+        calc.bitwise_toggle_btn.click()
         self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
 
         # Mais contas para verificar histórico rolável (acima de 3 itens)
         calc.display.setText("0xFF + 10")
         calc.evaluate()
         self.assertEqual(calc.display.text(), "265")
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
 
         calc.display.setText("0b1010 * 2")
         calc.evaluate()
         self.assertEqual(calc.display.text(), "20")
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
 
         history = calc.history()
         self.assertEqual(len(history), 4)
@@ -377,9 +406,11 @@ class AppAndUiTests(unittest.TestCase):
         calc.keypad_buttons["="].click()
         self.assertEqual(calc.display.text(), "256")
         self.assertEqual(calc.current_hex, "0x100")
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
 
         calc.bitwise_toggle_btn.click()
         self.assertTrue(calc.is_bitwise_visible)
+        self.assertTrue(calc.base_row_widget.isVisibleTo(calc))
         self.assertTrue(calc.bitwise_row_widget.isVisibleTo(calc))
         calc.display.setText("0xFF")
         calc.bitwise_buttons["AND"].click()
@@ -405,6 +436,17 @@ class AppAndUiTests(unittest.TestCase):
             self.assertEqual(calc.hex_btn.text(), expected_hex)
             self.assertNotIn("…", calc.bin_btn.text())
             self.assertNotIn("...", calc.bin_btn.text())
+
+        # Desativar BIT com painel visível oculta BIN/HEX e libera altura vertical
+        bit_hint_h = calc.sizeHint().height()
+        calc.bitwise_toggle_btn.click()
+        app.processEvents()
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
+        self.assertLess(calc.sizeHint().height(), bit_hint_h)
+        calc.bitwise_toggle_btn.click()
+        app.processEvents()
+        self.assertTrue(calc.base_row_widget.isVisibleTo(calc))
+        self.assertEqual(calc.sizeHint().height(), bit_hint_h)
 
         # Números binários muito longos (64+ bits) não devem expandir a largura mínima da calculadora
         width_before = calc.minimumSizeHint().width()
@@ -449,6 +491,7 @@ class AppAndUiTests(unittest.TestCase):
         self.assertTrue(panel2.calculator.is_bitwise_visible)
         panel2.calculator.toggle_collapsed()
         self.assertFalse(panel2.calculator.is_collapsed)
+        self.assertTrue(panel2.calculator.base_row_widget.isVisibleTo(panel2.calculator))
 
     def test_right_sidebar_calculator_scientific_mode_and_deg_rad(self) -> None:
         settings_ini = self.root / "right_calc_sci.ini"
@@ -465,6 +508,7 @@ class AppAndUiTests(unittest.TestCase):
         self.assertFalse(calc.is_scientific_visible)
         self.assertEqual(calc.angle_mode, "rad")
         self.assertEqual(calc.angle_mode_btn.text(), "RAD")
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
         self.assertFalse(calc.bitwise_row_widget.isVisibleTo(calc))
         self.assertFalse(calc.scientific_row_widget.isVisibleTo(calc))
 
@@ -472,12 +516,14 @@ class AppAndUiTests(unittest.TestCase):
         calc.bitwise_toggle_btn.click()
         self.assertTrue(calc.is_bitwise_visible)
         self.assertFalse(calc.is_scientific_visible)
+        self.assertTrue(calc.base_row_widget.isVisibleTo(calc))
         self.assertTrue(calc.bitwise_row_widget.isVisibleTo(calc))
         self.assertFalse(calc.scientific_row_widget.isVisibleTo(calc))
 
         calc.scientific_toggle_btn.click()
         self.assertFalse(calc.is_bitwise_visible)
         self.assertTrue(calc.is_scientific_visible)
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
         self.assertFalse(calc.bitwise_row_widget.isVisibleTo(calc))
         self.assertTrue(calc.scientific_row_widget.isVisibleTo(calc))
         self.assertFalse(calc.bitwise_toggle_btn.isChecked())
@@ -495,6 +541,7 @@ class AppAndUiTests(unittest.TestCase):
         calc.keypad_buttons[")"].click()
         calc.keypad_buttons["="].click()
         self.assertEqual(calc.display.text(), "1")
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
 
         # Fatorial pós-fixo continuando a partir do resultado: 5 -> = -> ! -> = -> 120
         calc.keypad_buttons["5"].click()
@@ -503,6 +550,7 @@ class AppAndUiTests(unittest.TestCase):
         self.assertEqual(calc.display.text(), "5!")
         calc.keypad_buttons["="].click()
         self.assertEqual(calc.display.text(), "120")
+        self.assertFalse(calc.base_row_widget.isVisibleTo(calc))
 
         # ln(e) = 1 e √(81) = 9 e log(1000) = 3
         calc.scientific_buttons["ln"].click()
