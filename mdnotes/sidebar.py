@@ -218,7 +218,7 @@ class Sidebar(QFrame):
         )
 
         self.new_folder_btn = QToolButton()
-        self.new_folder_btn.setToolTip("Nova subpasta  (Ctrl+Shift+N)")
+        self.new_folder_btn.setToolTip("Nova pasta na raiz  (Ctrl+Shift+N)")
         self.new_folder_btn.setIconSize(QSize(15, 15))
         self.new_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_folder_btn.clicked.connect(
@@ -325,6 +325,7 @@ class Sidebar(QFrame):
         name = folder.name if folder else "Sem pasta"
         self.folder_label.setText(name or str(folder))
         self.folder_label.setToolTip(str(folder) if folder else "")
+        self._update_new_folder_tooltip()
 
     def set_sort_order(self, sort_by: str) -> None:
         self._sort_by = "recent" if sort_by == "recent" else "name"
@@ -645,10 +646,18 @@ class Sidebar(QFrame):
         if raw:
             self._expanded_dirs.discard(Path(raw))
 
+    def _update_new_folder_tooltip(self) -> None:
+        target = self.target_directory()
+        if self._root_folder is None or target == self._root_folder:
+            self.new_folder_btn.setToolTip("Nova pasta na raiz  (Ctrl+Shift+N)")
+        else:
+            self.new_folder_btn.setToolTip(f'Nova pasta em "{target.name}"  (Ctrl+Shift+N)')
+
     def _update_item_actions(self) -> None:
         has_current = self.tree.currentItem() is not None
         self.rename_btn.setEnabled(has_current)
         self.delete_btn.setEnabled(has_current)
+        self._update_new_folder_tooltip()
 
     def _rename_selected(self) -> None:
         item = self.tree.currentItem()
