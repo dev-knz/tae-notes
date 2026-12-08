@@ -9,16 +9,13 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
     QLabel,
-    QLineEdit,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -32,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from .. import icons
 from ..theme import DARK, Palette, create_mono_font
+from .browser import CardBrowserWidget, CardEditorDialog
 from .scheduler import RATING_LABELS, Rating, preview_intervals
 from .store import Card, Deck, FlashcardStore, FlashcardStoreError
 
@@ -43,123 +41,6 @@ _RATE_BTN_OBJECT_NAMES: dict[Rating, str] = {
     Rating.GOOD: "FlashcardsRateGood",
     Rating.EASY: "FlashcardsRateEasy",
 }
-
-
-class CardEditorDialog(QDialog):
-    """Diálogo minimalista para criar ou editar um flashcard (Baralho, Frente, Verso e Tags)."""
-
-    def __init__(
-        self,
-        decks: list[Deck],
-        *,
-        selected_deck_id: int | None = None,
-        card: Card | None = None,
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Editar card" if card is not None else "Novo card")
-        self.setMinimumSize(460, 380)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(10)
-
-        deck_lbl = QLabel("Baralho", self)
-        deck_lbl.setObjectName("PanelTitle")
-        self.deck_combo = QComboBox(self)
-        target_deck_id = card.deck_id if card is not None else selected_deck_id
-        selected_idx = 0
-        for idx, deck in enumerate(decks):
-            self.deck_combo.addItem(deck.name, deck.id)
-            if target_deck_id is not None and deck.id == target_deck_id:
-                selected_idx = idx
-        if decks:
-            self.deck_combo.setCurrentIndex(selected_idx)
-        layout.addWidget(deck_lbl)
-        layout.addWidget(self.deck_combo)
-
-        front_lbl = QLabel("Frente (pergunta)", self)
-        front_lbl.setObjectName("PanelTitle")
-        self.front_edit = QPlainTextEdit(self)
-        self.front_edit.setObjectName("FlashcardsEditorField")
-        self.front_edit.setPlaceholderText("Digite a pergunta ou conceito…")
-        self.front_edit.setMinimumHeight(86)
-        if card is not None:
-            self.front_edit.setPlainText(card.front)
-        layout.addWidget(front_lbl)
-        layout.addWidget(self.front_edit, 1)
-
-        back_lbl = QLabel("Verso (resposta)", self)
-        back_lbl.setObjectName("PanelTitle")
-        self.back_edit = QPlainTextEdit(self)
-        self.back_edit.setObjectName("FlashcardsEditorField")
-        self.back_edit.setPlaceholderText("Digite a resposta…")
-        self.back_edit.setMinimumHeight(96)
-        if card is not None:
-            self.back_edit.setPlainText(card.back)
-        layout.addWidget(back_lbl)
-        layout.addWidget(self.back_edit, 1)
-
-        tags_lbl = QLabel("Tags (opcional, separadas por vírgula)", self)
-        tags_lbl.setObjectName("PanelTitle")
-        self.tags_edit = QLineEdit(self)
-        self.tags_edit.setObjectName("SidebarSearch")
-        self.tags_edit.setPlaceholderText("ex.: revisão, prova, capítulo 2")
-        if card is not None:
-            self.tags_edit.setText(card.tags)
-        layout.addWidget(tags_lbl)
-        layout.addWidget(self.tags_edit)
-
-        self.error_label = QLabel("", self)
-        self.error_label.setObjectName("CalcErrorLabel")
-        self.error_label.hide()
-        layout.addWidget(self.error_label)
-
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        btn_row.addStretch(1)
-
-        self.cancel_btn = QPushButton("Cancelar", self)
-        self.cancel_btn.setObjectName("FlashcardsSecondaryBtn")
-        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.cancel_btn.clicked.connect(self.reject)
-
-        self.save_btn = QPushButton("Salvar card" if card is not None else "Adicionar card", self)
-        self.save_btn.setObjectName("FlashcardsPrimaryBtn")
-        self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.save_btn.clicked.connect(self._on_accept)
-
-        btn_row.addWidget(self.cancel_btn)
-        btn_row.addWidget(self.save_btn)
-        layout.addLayout(btn_row)
-
-        self.front_edit.setFocus()
-
-    def _on_accept(self) -> None:
-        if self.deck_combo.count() == 0:
-            self.error_label.setText("Crie um baralho antes de adicionar um card.")
-            self.error_label.show()
-            return
-        if not self.front_edit.toPlainText().strip():
-            self.error_label.setText("A frente do card não pode ficar vazia.")
-            self.error_label.show()
-            self.front_edit.setFocus()
-            return
-        if not self.back_edit.toPlainText().strip():
-            self.error_label.setText("O verso do card não pode ficar vazio.")
-            self.error_label.show()
-            self.back_edit.setFocus()
-            return
-        self.accept()
-
-    def values(self) -> tuple[int, str, str, str]:
-        deck_id = int(self.deck_combo.currentData())
-        return (
-            deck_id,
-            self.front_edit.toPlainText().strip(),
-            self.back_edit.toPlainText().strip(),
-            self.tags_edit.text().strip(),
-        )
 
 
 class FlashcardsWidget(QWidget):
@@ -200,8 +81,12 @@ class FlashcardsWidget(QWidget):
         self.stack = QStackedWidget(self)
         self.decks_page = self._build_decks_page()
         self.study_page = self._build_study_page()
+        self.browser_page = CardBrowserWidget(store=self.store, parent=self)
+        self.browser_page.backRequested.connect(self.show_decks)
+        self.browser_page.cardsChanged.connect(self._on_browser_cards_changed)
         self.stack.addWidget(self.decks_page)
         self.stack.addWidget(self.study_page)
+        self.stack.addWidget(self.browser_page)
         root_layout.addWidget(self.stack, 1)
 
     def _build_decks_page(self) -> QWidget:
@@ -226,6 +111,13 @@ class FlashcardsWidget(QWidget):
         title_col.addWidget(self.title_label)
         title_col.addWidget(self.subtitle_label)
 
+        self.browse_cards_btn = QPushButton("Gerenciar cards", page)
+        self.browse_cards_btn.setObjectName("FlashcardsSecondaryBtn")
+        self.browse_cards_btn.setIconSize(QSize(14, 14))
+        self.browse_cards_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.browse_cards_btn.setToolTip("Explorar e editar todos os cards  (B)")
+        self.browse_cards_btn.clicked.connect(lambda: self.show_browser())
+
         self.new_deck_btn = QPushButton("Novo baralho", page)
         self.new_deck_btn.setObjectName("FlashcardsSecondaryBtn")
         self.new_deck_btn.setIconSize(QSize(14, 14))
@@ -239,6 +131,7 @@ class FlashcardsWidget(QWidget):
         self.new_card_btn.clicked.connect(lambda: self.prompt_new_card())
 
         hdr.addLayout(title_col, 1)
+        hdr.addWidget(self.browse_cards_btn)
         hdr.addWidget(self.new_deck_btn)
         hdr.addWidget(self.new_card_btn)
         layout.addLayout(hdr)
@@ -269,7 +162,7 @@ class FlashcardsWidget(QWidget):
         for col in (1, 2, 3, 4):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
-        self.deck_table.setColumnWidth(5, 168)
+        self.deck_table.setColumnWidth(5, 196)
 
         self.empty_decks_label = QLabel(
             "Nenhum baralho criado ainda.\nClique em “Novo baralho” para começar seus estudos.",
@@ -314,12 +207,6 @@ class FlashcardsWidget(QWidget):
         self.study_review_label = QLabel("Revisar: 0", page)
         self.study_review_label.setObjectName("FlashcardsCountReview")
 
-        self.edit_card_btn = QToolButton(page)
-        self.edit_card_btn.setIconSize(QSize(15, 15))
-        self.edit_card_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.edit_card_btn.setToolTip("Editar card atual")
-        self.edit_card_btn.clicked.connect(self.prompt_edit_current_card)
-
         self.delete_card_btn = QToolButton(page)
         self.delete_card_btn.setIconSize(QSize(15, 15))
         self.delete_card_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -331,7 +218,6 @@ class FlashcardsWidget(QWidget):
         top.addWidget(self.study_new_label)
         top.addWidget(self.study_learn_label)
         top.addWidget(self.study_review_label)
-        top.addWidget(self.edit_card_btn)
         top.addWidget(self.delete_card_btn)
         layout.addLayout(top)
 
@@ -356,13 +242,31 @@ class FlashcardsWidget(QWidget):
         card_inner = QWidget()
         card_inner.setStyleSheet("background: transparent;")
         inner_layout = QVBoxLayout(card_inner)
-        inner_layout.setContentsMargins(28, 24, 28, 24)
+        inner_layout.setContentsMargins(28, 22, 28, 24)
         inner_layout.setSpacing(12)
+
+        # Cabeçalho discreto do cartão (Tags à esquerda + botão Editar (E) à direita)
+        card_hdr = QHBoxLayout()
+        card_hdr.setContentsMargins(0, 0, 0, 0)
+        card_hdr.setSpacing(8)
 
         self.card_tags_label = QLabel("", card_inner)
         self.card_tags_label.setObjectName("FlashcardsTagBadge")
         self.card_tags_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.card_tags_label.hide()
+
+        self.edit_card_btn = QPushButton("Editar", card_inner)
+        self.edit_card_btn.setObjectName("FlashcardsSecondaryBtn")
+        self.edit_card_btn.setIconSize(QSize(13, 13))
+        self.edit_card_btn.setFixedHeight(26)
+        self.edit_card_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.edit_card_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.edit_card_btn.setToolTip("Editar card atual  (E)")
+        self.edit_card_btn.clicked.connect(self.prompt_edit_current_card)
+
+        card_hdr.addWidget(self.card_tags_label, 0, Qt.AlignmentFlag.AlignLeft)
+        card_hdr.addStretch(1)
+        card_hdr.addWidget(self.edit_card_btn, 0, Qt.AlignmentFlag.AlignRight)
 
         self.front_face_label = QLabel("FRENTE", card_inner)
         self.front_face_label.setObjectName("FlashcardsCardFaceLabel")
@@ -391,7 +295,7 @@ class FlashcardsWidget(QWidget):
         self.done_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.done_label.hide()
 
-        inner_layout.addWidget(self.card_tags_label, 0, Qt.AlignmentFlag.AlignLeft)
+        inner_layout.addLayout(card_hdr)
         inner_layout.addWidget(self.front_face_label)
         inner_layout.addWidget(self.front_label)
         inner_layout.addSpacing(6)
@@ -499,6 +403,10 @@ class FlashcardsWidget(QWidget):
     def is_studying(self) -> bool:
         return self.stack.currentWidget() is self.study_page
 
+    @property
+    def is_browsing(self) -> bool:
+        return self.stack.currentWidget() is self.browser_page
+
     def set_workspace(self, workspace: Path | None) -> None:
         """Alterna o banco SQLite para o workspace atual e retorna à visão de baralhos."""
         self.store.set_workspace(workspace)
@@ -514,11 +422,13 @@ class FlashcardsWidget(QWidget):
 
     def apply_theme(self, p: Palette) -> None:
         self._palette = p
+        self.browse_cards_btn.setIcon(icons.icon("toc", p.muted))
         self.new_deck_btn.setIcon(icons.icon("plus", p.muted))
         self.new_card_btn.setIcon(icons.icon("plus", p.input_bg))
         self.back_btn.setIcon(icons.icon("chevron_left", p.muted))
         self.edit_card_btn.setIcon(icons.icon("pencil", p.muted))
         self.delete_card_btn.setIcon(icons.icon("trash", p.muted))
+        self.browser_page.apply_theme(p)
         self.refresh()
 
     def show_decks(self) -> None:
@@ -527,14 +437,29 @@ class FlashcardsWidget(QWidget):
         self._answer_revealed = False
         self.stack.setCurrentWidget(self.decks_page)
         self.refresh()
+        self.setFocus()
+
+    def show_browser(self, deck_id: int | None = None) -> None:
+        """Abre a tela de gerenciamento de cards (opcionalmente filtrada por baralho)."""
+        self._active_deck_id = None
+        self._current_card = None
+        self._answer_revealed = False
+        self.browser_page.open_for_deck(deck_id)
+        self.stack.setCurrentWidget(self.browser_page)
+
+    def _on_browser_cards_changed(self) -> None:
+        self._decks = self.store.list_decks(now=self._study_now)
+        self._populate_deck_table()
 
     def refresh(self, *, now: datetime | None = None) -> None:
-        """Atualiza a tabela de baralhos ou a sessão de estudo ativa."""
+        """Atualiza a tabela de baralhos, o gerenciador ou a sessão de estudo ativa."""
         ref = now if now is not None else self._study_now
         self._decks = self.store.list_decks(now=ref)
         self._populate_deck_table()
         if self.is_studying and self._active_deck_id is not None:
             self._load_next_card(now=ref)
+        elif self.is_browsing:
+            self.browser_page.refresh()
 
     # ------------------------------------------------------------------ #
     # Tabela de baralhos                                                 #
@@ -542,6 +467,7 @@ class FlashcardsWidget(QWidget):
 
     def _populate_deck_table(self) -> None:
         has_workspace = self.store.workspace is not None
+        self.browse_cards_btn.setEnabled(has_workspace)
         self.new_deck_btn.setEnabled(has_workspace)
         self.new_card_btn.setEnabled(has_workspace and bool(self._decks))
 
@@ -582,7 +508,7 @@ class FlashcardsWidget(QWidget):
                 item.setForeground(fg if value > 0 else col_muted)
                 self.deck_table.setItem(row_idx, col_idx, item)
 
-            # Ações da linha: Estudar + Renomear + Excluir
+            # Ações da linha: Estudar + Gerenciar cards + Renomear + Excluir
             actions_widget = QWidget(self.deck_table)
             actions_widget.setStyleSheet("background: transparent;")
             act_layout = QHBoxLayout(actions_widget)
@@ -596,6 +522,14 @@ class FlashcardsWidget(QWidget):
             study_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             study_btn.setFixedHeight(28)
             study_btn.clicked.connect(lambda _=False, did=deck.id: self.start_study(did))
+
+            browse_btn = QToolButton(actions_widget)
+            browse_btn.setIcon(icons.icon("toc", col_muted.name()))
+            browse_btn.setIconSize(QSize(13, 13))
+            browse_btn.setFixedSize(26, 26)
+            browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            browse_btn.setToolTip("Gerenciar cards deste baralho")
+            browse_btn.clicked.connect(lambda _=False, did=deck.id: self.show_browser(did))
 
             rename_btn = QToolButton(actions_widget)
             rename_btn.setIcon(icons.icon("pencil", col_muted.name()))
@@ -614,6 +548,7 @@ class FlashcardsWidget(QWidget):
             del_btn.clicked.connect(lambda _=False, did=deck.id: self.confirm_delete_deck(did))
 
             act_layout.addWidget(study_btn, 1)
+            act_layout.addWidget(browse_btn)
             act_layout.addWidget(rename_btn)
             act_layout.addWidget(del_btn)
             self.deck_table.setCellWidget(row_idx, 5, actions_widget)
@@ -622,7 +557,7 @@ class FlashcardsWidget(QWidget):
         item = self.deck_table.item(row, 0)
         if item is not None:
             deck_id = int(item.data(Qt.ItemDataRole.UserRole))
-            self.start_study(deck_id)
+            self.show_browser(deck_id)
 
     # ------------------------------------------------------------------ #
     # CRUD interativo (Baralhos e Cards)                                 #
@@ -707,7 +642,7 @@ class FlashcardsWidget(QWidget):
             return
         chosen_deck_id, front, back, tags = dlg.values()
         try:
-            self._current_card = self.store.update_card(
+            updated = self.store.update_card(
                 self._current_card.id,
                 deck_id=chosen_deck_id,
                 front=front,
@@ -717,7 +652,11 @@ class FlashcardsWidget(QWidget):
         except FlashcardStoreError as exc:
             QMessageBox.warning(self, "Flashcards", str(exc))
             return
-        self._render_study_card()
+        if self._active_deck_id is not None and updated.deck_id != self._active_deck_id:
+            self._load_next_card()
+        else:
+            self._current_card = updated
+            self._render_study_card()
 
     def delete_current_card(self) -> None:
         if self._current_card is None:
@@ -802,6 +741,7 @@ class FlashcardsWidget(QWidget):
         self.back_face_label.setVisible(self._answer_revealed)
         self.back_label.setVisible(self._answer_revealed)
 
+        self.edit_card_btn.setVisible(True)
         self.edit_card_btn.setEnabled(True)
         self.delete_card_btn.setEnabled(True)
 
@@ -818,6 +758,7 @@ class FlashcardsWidget(QWidget):
         self.answer_divider.hide()
         self.back_face_label.hide()
         self.back_label.hide()
+        self.edit_card_btn.setVisible(False)
         self.edit_card_btn.setEnabled(False)
         self.delete_card_btn.setEnabled(False)
 
@@ -848,30 +789,57 @@ class FlashcardsWidget(QWidget):
         self._load_next_card(now=ref)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if self.is_studying:
-            key = event.key()
+        key = event.key()
+        mods = event.modifiers()
+        no_mods = mods == Qt.KeyboardModifier.NoModifier
+
+        if self.is_browsing:
             if key == Qt.Key.Key_Escape:
                 self.show_decks()
                 event.accept()
                 return
-            if self._current_card is not None:
-                if not self._answer_revealed and key in (
-                    Qt.Key.Key_Space,
-                    Qt.Key.Key_Return,
-                    Qt.Key.Key_Enter,
-                ):
-                    self.reveal_answer()
+            super().keyPressEvent(event)
+            return
+
+        if not self.is_studying:
+            if no_mods and key == Qt.Key.Key_B and self.store.workspace is not None:
+                self.show_browser()
+                event.accept()
+                return
+            super().keyPressEvent(event)
+            return
+
+        # Modo de estudo ativo
+        if key == Qt.Key.Key_Escape:
+            self.show_decks()
+            event.accept()
+            return
+        if no_mods and key == Qt.Key.Key_B:
+            self.show_browser(self._active_deck_id)
+            event.accept()
+            return
+        if self._current_card is not None:
+            if no_mods and key == Qt.Key.Key_E:
+                self.prompt_edit_current_card()
+                event.accept()
+                return
+            if not self._answer_revealed and key in (
+                Qt.Key.Key_Space,
+                Qt.Key.Key_Return,
+                Qt.Key.Key_Enter,
+            ):
+                self.reveal_answer()
+                event.accept()
+                return
+            if self._answer_revealed:
+                key_map = {
+                    Qt.Key.Key_1: Rating.AGAIN,
+                    Qt.Key.Key_2: Rating.HARD,
+                    Qt.Key.Key_3: Rating.GOOD,
+                    Qt.Key.Key_4: Rating.EASY,
+                }
+                if key in key_map:
+                    self.rate_current_card(key_map[key])
                     event.accept()
                     return
-                if self._answer_revealed:
-                    key_map = {
-                        Qt.Key.Key_1: Rating.AGAIN,
-                        Qt.Key.Key_2: Rating.HARD,
-                        Qt.Key.Key_3: Rating.GOOD,
-                        Qt.Key.Key_4: Rating.EASY,
-                    }
-                    if key in key_map:
-                        self.rate_current_card(key_map[key])
-                        event.accept()
-                        return
         super().keyPressEvent(event)
