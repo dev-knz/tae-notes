@@ -62,13 +62,18 @@ def _hex_to_rgb_unit(hex_color: str) -> tuple[float, float, float]:
     return (c.redF(), c.greenF(), c.blueF())
 
 
+PDF_THUMBNAIL_CACHE_MAX = 64  # máx. miniaturas em RAM (LRU)
+
+
 class PdfDocumentCache:
     """Mantém documentos PyMuPDF abertos e cache LRU de QPixmaps por página para rolagem fluida."""
 
     def __init__(self, max_pixmaps: int = PDF_PIXMAP_CACHE_MAX) -> None:
         self._max_pixmaps = max(4, int(max_pixmaps))
+        self._max_thumbnails = PDF_THUMBNAIL_CACHE_MAX
         self._docs: dict[Path, object] = {}
         self._pixmaps: OrderedDict[tuple[Path, int, float, bool], QPixmap] = OrderedDict()
+        self._thumbnails: OrderedDict[tuple[Path, int, int, bool], QPixmap] = OrderedDict()
 
     def _open_doc(self, pdf_path: Path):
         mod = _require_fitz()
@@ -88,6 +93,110 @@ class PdfDocumentCache:
     def page_count(self, pdf_path: Path) -> int:
         doc = self._open_doc(pdf_path)
         return len(doc) if doc is not None else 0
+
+    def get_toc(self, pdf_path: Path) -> list[tuple[int, str, int]]:
+        """Retorna o sumário embutido do PDF como lista de `(level, title, page_index_0based)`."""
+        doc = self._open_doc(pdf_path)
+        if doc is None:
+            return []
+        total = len(doc)
+        if total <= 0:
+            return []
+        try:
+            raw_toc = doc.get_toc(simple=True)
+        except Exception:  # noqa: BLE001
+            return []
+        entries: list[tuple[int, str, int]] = []
+        for item in raw_toc:
+            if not isinstance(item, (list, tuple)) or len(item) < 3:
+                continue
+            level = max(1, int(item[0]))
+            title = str(item[1] or "").strip()
+            page_1based = int(item[2])
+            if not title or page_1based < 1:
+                continue
+            page_idx = min(total - 1, page_1based - 1)
+            entries.append((level, title, page_idx))
+        return entries
+
+    def search_page(
+        self,
+        pdf_path: Path,
+        page_index: int,
+        query: str,
+    ) -> list[tuple[float, float, float, float]]:
+        """Busca texto em uma página do PDF e retorna retângulos normalizados `(nx0, ny0, nx1, ny1)`."""
+        needle = (query or "").strip()
+        if not needle or page_index < 0:
+            return []
+        doc = self._open_doc(pdf_path)
+        if doc is None or page_index >= len(doc):
+            return []
+        try:
+            page = doc.load_page(page_index)
+            prect = page.rect
+            pw = max(float(prect.width), 1.0)
+            ph = max(float(prect.height), 1.0)
+            rects = page.search_for(needle)
+        except Exception:  # noqa: BLE001
+            return []
+        normalized: list[tuple[float, float, float, float]] = []
+        for r in rects:
+            nx0 = max(0.0, min(1.0, float(r.x0) / pw))
+            ny0 = max(0.0, min(1.0, float(r.y0) / ph))
+            nx1 = max(0.0, min(1.0, float(r.x1) / pw))
+            ny1 = max(0.0, min(1.0, float(r.y1) / ph))
+            if nx1 > nx0 and ny1 > ny0:
+                normalized.append((nx0, ny0, nx1, ny1))
+        return normalized
+
+    def render_thumbnail(
+        self,
+        pdf_path: Path,
+        page_index: int,
+        *,
+        target_width: int = 124,
+        invert_colors: bool = False,
+    ) -> QPixmap:
+        """Renderiza uma miniatura leve sob demanda com cache LRU separado."""
+        if page_index < 0:
+            return QPixmap()
+        resolved = pdf_path.resolve()
+        tw = max(48, min(240, int(target_width)))
+        cache_key = (resolved, int(page_index), tw, bool(invert_colors))
+        cached = self._thumbnails.get(cache_key)
+        if cached is not None:
+            self._thumbnails.move_to_end(cache_key)
+            return cached
+
+        doc = self._open_doc(resolved)
+        if doc is None or page_index >= len(doc):
+            return QPixmap()
+
+        mod = _require_fitz()
+        try:
+            page = doc.load_page(page_index)
+            pw = max(float(page.rect.width), 1.0)
+            scale = max(0.15, min(0.75, float(tw) / pw))
+            pix = page.get_pixmap(matrix=mod.Matrix(scale, scale), alpha=False)
+            qimg = QImage(
+                pix.samples,
+                pix.width,
+                pix.height,
+                pix.stride,
+                QImage.Format.Format_RGB888,
+            ).copy()
+            if invert_colors:
+                qimg.invertPixels(QImage.InvertMode.InvertRgb)
+            pm = QPixmap.fromImage(qimg)
+        except Exception:  # noqa: BLE001
+            return QPixmap()
+
+        self._thumbnails[cache_key] = pm
+        self._thumbnails.move_to_end(cache_key)
+        while len(self._thumbnails) > self._max_thumbnails:
+            self._thumbnails.popitem(last=False)
+        return pm
 
     def render_page(
         self,
@@ -138,9 +247,11 @@ class PdfDocumentCache:
 
     def clear_pixmaps(self) -> None:
         self._pixmaps.clear()
+        self._thumbnails.clear()
 
     def close_all(self) -> None:
         self._pixmaps.clear()
+        self._thumbnails.clear()
         for doc in self._docs.values():
             try:
                 doc.close()
