@@ -223,6 +223,62 @@ class FlashcardStoreTests(unittest.TestCase):
         self.store.set_workspace(self.ws1)
         self.assertEqual([d.name for d in self.store.list_decks(now=self.now)], ["Biologia"])
 
+    def test_list_cards_search_move_and_reset_progress(self) -> None:
+        from mdnotes.flashcards.store import FlashcardStoreError
+
+        d_bio = self.store.create_deck("Biologia", now=self.now)
+        d_fis = self.store.create_deck("Física", now=self.now)
+
+        c1 = self.store.create_card(
+            d_bio.id, "O que é fotossíntese?", "Conversão de luz em energia química", "botânica, cloroplasto", now=self.now
+        )
+        c2 = self.store.create_card(
+            d_fis.id, "Velocidade da luz?", "≈ 300.000 km/s no vácuo", "óptica, física", now=self.now
+        )
+
+        # list_cards retorna deck_name, due_date e status_label
+        all_cards = self.store.list_cards()
+        self.assertEqual([(c.id, c.deck_name, c.status_label) for c in all_cards], [
+            (c1.id, "Biologia", "novo"),
+            (c2.id, "Física", "novo"),
+        ])
+        self.assertEqual(all_cards[0].due_date, all_cards[0].due_at)
+
+        # Busca case-insensitive com acentos em frente, verso e tags
+        self.assertEqual([c.id for c in self.store.list_cards(search_query="FOTOSSÍNTESE")], [c1.id])
+        self.assertEqual([c.id for c in self.store.list_cards(search_query="vácuo")], [c2.id])
+        self.assertEqual([c.id for c in self.store.list_cards(search_query="BOTÂNICA")], [c1.id])
+        self.assertEqual([c.id for c in self.store.list_cards(deck_id=d_fis.id, search_query="luz")], [c2.id])
+        self.assertEqual(self.store.list_cards(deck_id=d_bio.id, search_query="vácuo"), [])
+
+        # Mover card de baralho + editar conteúdo via update_card posicional
+        moved = self.store.update_card(c2.id, d_bio.id, "Luz na fotossíntese?", "Fótons absorvidos pela clorofila", "botânica", now=self.now)
+        self.assertEqual(moved.deck_id, d_bio.id)
+        self.assertEqual(moved.deck_name, "Biologia")
+        self.assertEqual(len(self.store.list_cards(deck_id=d_bio.id)), 2)
+        self.assertEqual(len(self.store.list_cards(deck_id=d_fis.id)), 0)
+
+        # Revisar card e depois resetar progresso para estado novo (ease 2.5, intervalo 0)
+        reviewed = self.store.review_card(c1.id, Rating.EASY, now=self.now)
+        self.assertEqual(reviewed.state, STATE_REVIEW)
+        self.assertEqual(reviewed.status_label, "revisao")
+        self.assertEqual(reviewed.interval, 4.0)
+        self.assertGreater(reviewed.ease_factor, DEFAULT_EASE_FACTOR)
+
+        later = self.now + timedelta(days=1)
+        reset = self.store.reset_card_progress(c1.id, now=later)
+        self.assertEqual(reset.state, STATE_NEW)
+        self.assertEqual(reset.status_label, "novo")
+        self.assertEqual(reset.step, 0)
+        self.assertEqual(reset.ease_factor, DEFAULT_EASE_FACTOR)
+        self.assertEqual(reset.interval, 0.0)
+        self.assertEqual(reset.repetitions, 0)
+        self.assertEqual(reset.lapses, 0)
+        self.assertEqual(reset.due_date, later)
+
+        with self.assertRaises(FlashcardStoreError):
+            self.store.reset_card_progress(999999)
+
 
 class FlashcardsWidgetAndWindowTests(unittest.TestCase):
     @classmethod

@@ -115,6 +115,21 @@ class Card:
     due_at: datetime
     created_at: datetime
     updated_at: datetime
+    deck_name: str = ""
+
+    @property
+    def due_date(self) -> datetime:
+        """Alias para a data/hora do próximo vencimento."""
+        return self.due_at
+
+    @property
+    def status_label(self) -> str:
+        """Estado legível em português: 'novo', 'aprendendo' ou 'revisao'."""
+        if self.state == STATE_NEW:
+            return "novo"
+        if self.state in (STATE_LEARNING, STATE_RELEARNING):
+            return "aprendendo"
+        return "revisao"
 
     def to_schedule_state(self) -> ScheduleState:
         return ScheduleState(
@@ -184,6 +199,7 @@ class FlashcardStore:
 
     @staticmethod
     def _row_to_card(row: sqlite3.Row) -> Card:
+        keys = row.keys()
         return Card(
             id=int(row["id"]),
             deck_id=int(row["deck_id"]),
@@ -199,6 +215,7 @@ class FlashcardStore:
             due_at=_from_iso(str(row["due_at"])),
             created_at=_from_iso(str(row["created_at"])),
             updated_at=_from_iso(str(row["updated_at"])),
+            deck_name=str(row["deck_name"]) if "deck_name" in keys and row["deck_name"] is not None else "",
         )
 
     # ------------------------------------------------------------------ #
@@ -368,11 +385,11 @@ class FlashcardStore:
     def update_card(
         self,
         card_id: int,
-        *,
+        deck_id: int | None = None,
         front: str | None = None,
         back: str | None = None,
         tags: str | None = None,
-        deck_id: int | None = None,
+        *,
         now: datetime | None = None,
     ) -> Card:
         conn = self._require_conn()
@@ -406,6 +423,27 @@ class FlashcardStore:
         assert updated is not None
         return updated
 
+    def reset_card_progress(self, card_id: int, *, now: datetime | None = None) -> Card:
+        """Reseta o progresso SM-2 do card (estado novo, ease 2.5, intervalo 0)."""
+        conn = self._require_conn()
+        existing = self.get_card(card_id)
+        if existing is None:
+            raise FlashcardStoreError("Card não encontrado.")
+        stamp = _to_iso(ensure_utc(now))
+        conn.execute(
+            """
+            UPDATE cards
+            SET state = ?, step = 0, ease_factor = ?, interval = 0.0,
+                repetitions = 0, lapses = 0, due_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (STATE_NEW, DEFAULT_EASE_FACTOR, stamp, stamp, int(card_id)),
+        )
+        conn.commit()
+        updated = self.get_card(card_id)
+        assert updated is not None
+        return updated
+
     def delete_card(self, card_id: int) -> None:
         conn = self._require_conn()
         conn.execute("DELETE FROM cards WHERE id = ?", (int(card_id),))
@@ -415,22 +453,57 @@ class FlashcardStore:
         if self._conn is None:
             return None
         row = self._conn.execute(
-            "SELECT * FROM cards WHERE id = ?",
+            """
+            SELECT c.*, d.name AS deck_name
+            FROM cards c
+            JOIN decks d ON d.id = c.deck_id
+            WHERE c.id = ?
+            """,
             (int(card_id),),
         ).fetchone()
         return self._row_to_card(row) if row is not None else None
 
-    def list_cards(self, deck_id: int | None = None) -> list[Card]:
+    def list_cards(
+        self,
+        deck_id: int | None = None,
+        search_query: str = "",
+    ) -> list[Card]:
+        """Lista cartões (com `deck_name`, estado e vencimento), filtrando por baralho e texto."""
         if self._conn is None:
             return []
         if deck_id is None:
-            rows = self._conn.execute("SELECT * FROM cards ORDER BY id ASC").fetchall()
+            rows = self._conn.execute(
+                """
+                SELECT c.*, d.name AS deck_name
+                FROM cards c
+                JOIN decks d ON d.id = c.deck_id
+                ORDER BY c.id ASC
+                """
+            ).fetchall()
         else:
             rows = self._conn.execute(
-                "SELECT * FROM cards WHERE deck_id = ? ORDER BY id ASC",
+                """
+                SELECT c.*, d.name AS deck_name
+                FROM cards c
+                JOIN decks d ON d.id = c.deck_id
+                WHERE c.deck_id = ?
+                ORDER BY c.id ASC
+                """,
                 (int(deck_id),),
             ).fetchall()
-        return [self._row_to_card(r) for r in rows]
+        cards = [self._row_to_card(r) for r in rows]
+        needle = search_query.strip().casefold()
+        if not needle:
+            return cards
+        return [
+            card
+            for card in cards
+            if (
+                needle in card.front.casefold()
+                or needle in card.back.casefold()
+                or needle in card.tags.casefold()
+            )
+        ]
 
     def get_due_cards(
         self,
@@ -447,21 +520,23 @@ class FlashcardStore:
         learn_cutoff = _to_iso(ref + timedelta(minutes=max(0, int(learn_ahead_minutes))))
         rows = self._conn.execute(
             """
-            SELECT * FROM cards
-            WHERE deck_id = ?
+            SELECT c.*, d.name AS deck_name
+            FROM cards c
+            JOIN decks d ON d.id = c.deck_id
+            WHERE c.deck_id = ?
               AND (
-                    (state IN (?, ?) AND due_at <= ?)
-                 OR (state = ? AND due_at <= ?)
-                 OR state = ?
+                    (c.state IN (?, ?) AND c.due_at <= ?)
+                 OR (c.state = ? AND c.due_at <= ?)
+                 OR c.state = ?
               )
             ORDER BY
                 CASE
-                    WHEN state IN (?, ?) THEN 0
-                    WHEN state = ? THEN 1
+                    WHEN c.state IN (?, ?) THEN 0
+                    WHEN c.state = ? THEN 1
                     ELSE 2
                 END ASC,
-                due_at ASC,
-                id ASC
+                c.due_at ASC,
+                c.id ASC
             """,
             (
                 int(deck_id),
