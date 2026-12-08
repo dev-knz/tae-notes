@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from PySide6.QtCore import QDate, QEvent, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 from . import icons
 from .calculator_widget import StudyCalculatorWidget
 from .tasks import TaskStore, format_day_heading, format_short_date_badge, parse_iso_date
-from .theme import DARK, Palette
+from .theme import DARK, Palette, create_mono_font
 
 TASK_ID_ROLE = Qt.ItemDataRole.UserRole
 
@@ -462,6 +462,7 @@ class RightSidebar(QFrame):
         self.time_label = QLabel("25:00")
         self.time_label.setObjectName("PomodoroTime")
         self.time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.time_label.setFont(create_mono_font(pixel_size=28, weight=QFont.Weight.Bold))
 
         self.dial = _PomodoroRingDial(
             time_label=self.time_label,

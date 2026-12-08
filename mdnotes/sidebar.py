@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons, storage
-from .theme import Palette
+from .theme import Palette, create_mono_font
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
 IS_DIR_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -125,7 +125,7 @@ class Sidebar(QFrame):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("Sidebar")
-        self.setMinimumWidth(200)
+        self.setMinimumWidth(220)
         self.setMaximumWidth(380)
         self._palette: Palette | None = None
         self._root_folder: Path | None = None
@@ -160,19 +160,26 @@ class Sidebar(QFrame):
         header.addWidget(self.sort_btn)
         header.addWidget(self.folder_btn)
 
-        # Campo de busca rápida (Ctrl+P) com debounce
+        # Campo de busca rápida (Ctrl+P) com debounce e badge de atalho monoespaçado
         self.search_input = QLineEdit()
         self.search_input.setObjectName("SidebarSearch")
-        self.search_input.setPlaceholderText("Buscar notas…  (Ctrl+P)")
+        self.search_input.setPlaceholderText("Buscar notas…")
         self.search_input.setClearButtonEnabled(True)
         self.search_input.textChanged.connect(self._on_search_changed)
         self.search_input.installEventFilter(self)
 
+        self.search_shortcut_badge = QLabel("Ctrl+P")
+        self.search_shortcut_badge.setObjectName("ShortcutBadge")
+        self.search_shortcut_badge.setFont(create_mono_font(pixel_size=11))
+        self.search_shortcut_badge.setToolTip("Atalho para focar a busca rápida")
+
         search_row = QHBoxLayout()
         search_row.setContentsMargins(10, 0, 10, 6)
-        search_row.addWidget(self.search_input)
+        search_row.setSpacing(4)
+        search_row.addWidget(self.search_input, 1)
+        search_row.addWidget(self.search_shortcut_badge)
 
-        # Ações da barra lateral: Nova nota + Nova subpasta + Renomear + Excluir
+        # Ações da barra lateral: Nova nota, Novo desenho, Quadro infinito + ferramentas
         self.new_btn = QPushButton("Nova nota")
         self.new_btn.setObjectName("SidebarAction")
         self.new_btn.setToolTip("Criar nota  (Ctrl+N)")
@@ -218,19 +225,23 @@ class Sidebar(QFrame):
         self.delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete_btn.clicked.connect(self._delete_selected)
 
-        new_row = QHBoxLayout()
-        new_row.setContentsMargins(8, 0, 8, 0)
-        new_row.setSpacing(2)
-        new_row.addWidget(self.new_btn, 1)
-        new_row.addWidget(self.new_drawing_btn, 1)
+        new_note_row = QHBoxLayout()
+        new_note_row.setContentsMargins(8, 0, 8, 1)
+        new_note_row.setSpacing(2)
+        new_note_row.addWidget(self.new_btn, 1)
+        new_note_row.addWidget(self.new_folder_btn)
+        new_note_row.addWidget(self.rename_btn)
+        new_note_row.addWidget(self.delete_btn)
 
-        tools_row = QHBoxLayout()
-        tools_row.setContentsMargins(8, 2, 8, 6)
-        tools_row.setSpacing(2)
-        tools_row.addWidget(self.new_infinite_btn, 1)
-        tools_row.addWidget(self.new_folder_btn)
-        tools_row.addWidget(self.rename_btn)
-        tools_row.addWidget(self.delete_btn)
+        new_drawing_row = QHBoxLayout()
+        new_drawing_row.setContentsMargins(8, 0, 8, 1)
+        new_drawing_row.setSpacing(2)
+        new_drawing_row.addWidget(self.new_drawing_btn, 1)
+
+        new_infinite_row = QHBoxLayout()
+        new_infinite_row.setContentsMargins(8, 0, 8, 6)
+        new_infinite_row.setSpacing(2)
+        new_infinite_row.addWidget(self.new_infinite_btn, 1)
 
         # Árvore de pastas e notas com Drag & Drop
         self.tree = _NoteTreeWidget(self)
@@ -282,8 +293,9 @@ class Sidebar(QFrame):
         layout.setSpacing(0)
         layout.addLayout(header)
         layout.addLayout(search_row)
-        layout.addLayout(new_row)
-        layout.addLayout(tools_row)
+        layout.addLayout(new_note_row)
+        layout.addLayout(new_drawing_row)
+        layout.addLayout(new_infinite_row)
         layout.addWidget(self.empty_label)
         layout.addWidget(self.tree, 1)
         layout.addLayout(footer)

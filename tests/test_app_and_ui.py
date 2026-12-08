@@ -725,6 +725,41 @@ class AppAndUiTests(unittest.TestCase):
             win.drawing_view.cleanup()
             win2.drawing_view.cleanup()
 
+    def test_typography_hierarchy_and_sidebar_buttons_no_truncation(self) -> None:
+        from PySide6.QtGui import QFont
+
+        ui_font = theme.create_ui_font(10.0)
+        self.assertEqual(ui_font.styleStrategy(), QFont.StyleStrategy.PreferAntialias)
+        self.assertEqual(ui_font.families()[:3], ["Inter", "Noto Sans", "Segoe UI"])
+
+        mono_font = theme.create_mono_font(pixel_size=28, weight=QFont.Weight.Bold)
+        self.assertEqual(mono_font.styleStrategy(), QFont.StyleStrategy.PreferAntialias)
+        self.assertTrue(mono_font.fixedPitch())
+        self.assertIn("JetBrains Mono", mono_font.families())
+        self.assertIn("Consolas", mono_font.families())
+
+        qss = theme.stylesheet(theme.palette(theme.LIGHT))
+        self.assertIn(theme.MONO_FONT, qss)
+        self.assertIn("QLabel#ShortcutBadge", qss)
+        self.assertIn("font-size: 12px;", qss)
+        self.assertIn("font-size: 12.5px;", qss)
+        self.assertIn("font-size: 11.5px;", qss)
+
+        sidebar = self._track(Sidebar())
+        sidebar.apply_theme(theme.palette(theme.LIGHT), False)
+        sidebar.setStyleSheet(qss)
+        sidebar.resize(sidebar.minimumWidth(), 600)
+        sidebar.show()
+        self._app.processEvents()
+
+        self.assertEqual(sidebar.search_shortcut_badge.text(), "Ctrl+P")
+        for btn in (sidebar.new_btn, sidebar.new_drawing_btn, sidebar.new_infinite_btn):
+            self.assertGreaterEqual(
+                btn.width(),
+                btn.sizeHint().width(),
+                msg=f"Botão '{btn.text()}' truncado: width={btn.width()} < sizeHint={btn.sizeHint().width()}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

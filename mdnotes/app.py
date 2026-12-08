@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QSettings, Qt, QTimer
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from . import __app_name__, __version__
@@ -173,12 +173,10 @@ def main(argv: list[str] | None = None) -> int:
     if ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(ICON_PATH)))
 
-    font = QFont("Inter")
-    font.setPointSizeF(10)
-    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
-    app.setFont(font)
-
+    from .theme import create_ui_font
     from .window import MainWindow
+
+    app.setFont(create_ui_font(10.0))
 
     window = MainWindow()
     window.show()

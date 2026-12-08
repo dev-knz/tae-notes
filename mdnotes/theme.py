@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QFont, QPalette
 
 LIGHT = "light"
 DARK = "dark"
@@ -57,8 +57,52 @@ PALETTES: dict[str, Palette] = {
     ),
 }
 
-UI_FONT = '"Inter", "Noto Sans", "Segoe UI", "Cantarell", sans-serif'
-MONO_FONT = '"JetBrains Mono", "Fira Code", "Cascadia Mono", "DejaVu Sans Mono", "Consolas", monospace'
+UI_FONT_FAMILIES: tuple[str, ...] = ("Inter", "Noto Sans", "Segoe UI", "sans-serif")
+MONO_FONT_FAMILIES: tuple[str, ...] = (
+    "JetBrains Mono",
+    "Consolas",
+    "Fira Code",
+    "Cascadia Mono",
+    "DejaVu Sans Mono",
+    "monospace",
+)
+
+UI_FONT = '"Inter", "Noto Sans", "Segoe UI", system-ui, sans-serif'
+MONO_FONT = '"JetBrains Mono", "Consolas", "Fira Code", "Cascadia Mono", "DejaVu Sans Mono", monospace'
+
+
+def create_ui_font(point_size: float = 10.0) -> QFont:
+    """Cria a fonte padrão da interface com pilha explícita e antialiasing nítido."""
+    font = QFont()
+    font.setFamilies(list(UI_FONT_FAMILIES))
+    font.setPointSizeF(point_size)
+    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    return font
+
+
+def create_mono_font(
+    point_size: float | None = None,
+    *,
+    pixel_size: int | None = None,
+    weight: QFont.Weight | None = None,
+) -> QFont:
+    """Cria fonte monoespaçada nítida com dígitos tabulares (`tnum`) para cronômetros e badges."""
+    font = QFont()
+    font.setFamilies(list(MONO_FONT_FAMILIES))
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    font.setFixedPitch(True)
+    if hasattr(font, "setFeature") and hasattr(QFont, "Tag"):
+        font.setFeature(QFont.Tag("tnum"), 1)
+    if pixel_size is not None:
+        font.setPixelSize(pixel_size)
+    elif point_size is not None:
+        font.setPointSizeF(point_size)
+    if weight is not None:
+        font.setWeight(weight)
+    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    return font
 
 
 def palette(name: str) -> Palette:
@@ -106,21 +150,32 @@ QFrame#Sidebar {{
 }}
 QLabel#FolderLabel {{
     color: {p.text_strong};
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
+    letter-spacing: 0.2px;
     padding: 0 2px;
 }}
 QLabel#SectionLabel {{
     color: {p.muted};
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
-    letter-spacing: 0.4px;
+    letter-spacing: 0.3px;
     padding: 0 16px;
 }}
 QLabel#EmptyListLabel {{
     color: {p.muted};
-    font-size: 12px;
+    font-size: 11.5px;
     padding: 6px 16px;
+}}
+QLabel#ShortcutBadge {{
+    color: {p.muted};
+    background: {p.hover};
+    border: 1px solid {p.border};
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-family: {MONO_FONT};
+    font-size: 11px;
+    font-weight: 500;
 }}
 
 QToolButton, QPushButton#SidebarAction {{
@@ -128,14 +183,14 @@ QToolButton, QPushButton#SidebarAction {{
     color: {p.text};
     border: none;
     border-radius: 5px;
-    font-size: 13px;
+    font-size: 12.5px;
 }}
 QToolButton {{
     padding: 4px;
 }}
 QPushButton#SidebarAction {{
     text-align: left;
-    padding: 6px 10px;
+    padding: 5px 8px;
     color: {p.muted};
 }}
 QToolButton:hover, QPushButton#SidebarAction:hover {{
@@ -153,7 +208,7 @@ QLineEdit#SidebarSearch {{
     border: 1px solid transparent;
     border-radius: 5px;
     padding: 4px 8px;
-    font-size: 12.5px;
+    font-size: 12px;
     selection-background-color: {p.selected};
     selection-color: {p.text_strong};
 }}
@@ -167,11 +222,11 @@ QListWidget#NoteList, QTreeWidget#NoteTree {{
     background: transparent;
     border: none;
     color: {p.text};
-    font-size: 13.5px;
+    font-size: 12.5px;
     padding: 2px 0;
 }}
 QListWidget#NoteList::item, QTreeWidget#NoteTree::item {{
-    padding: 5px 8px;
+    padding: 6px 8px;
     margin: 1px 8px 1px 4px;
     border-radius: 5px;
     border: none;
@@ -272,13 +327,15 @@ QFrame#RightSidebar {{
 }}
 QLabel#PanelTitle {{
     color: {p.text_strong};
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
+    letter-spacing: 0.2px;
     padding: 0 2px;
 }}
 QLabel#PanelBadge {{
     color: {p.muted};
-    font-size: 11px;
+    font-family: {MONO_FONT};
+    font-size: 11.5px;
     font-weight: 500;
     padding: 2px 7px;
     background: {p.hover};
@@ -320,14 +377,15 @@ QPushButton#PomodoroModeBtn:checked {{
 }}
 QLabel#PomodoroTime {{
     color: {p.text_strong};
-    font-size: 29px;
+    font-family: {MONO_FONT};
+    font-size: 28px;
     font-weight: 700;
     letter-spacing: 0.5px;
     background: transparent;
 }}
 QLabel#PomodoroStatus {{
     color: {p.muted};
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 500;
     background: transparent;
 }}
