@@ -328,7 +328,7 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
 
         from mdnotes import theme
-        from mdnotes.flashcards import CardEditorDialog, FlashcardsWidget
+        from mdnotes.flashcards import FlashcardsWidget
 
         widget = self._track(FlashcardsWidget(workspace=self.ws1))
         widget.apply_theme(theme.palette(theme.LIGHT))
@@ -344,16 +344,6 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
         self.assertEqual(widget.deck_table.item(0, 0).text(), "Física")
         self.assertEqual(widget.deck_table.item(0, 1).text(), "2")  # Novos
         self.assertEqual(widget.deck_table.item(0, 4).text(), "2")  # Total
-
-        # Testa diálogo de criação/validação de card
-        dlg = self._track(CardEditorDialog(widget.store.list_decks(), selected_deck_id=deck.id))
-        dlg.front_edit.setPlainText("Fórmula da energia cinética?")
-        dlg.back_edit.setPlainText("Ec = 1/2 m v²")
-        dlg.tags_edit.setText("energia, mecânica")
-        self.assertEqual(
-            dlg.values(),
-            (deck.id, "Fórmula da energia cinética?", "Ec = 1/2 m v²", "energia, mecânica"),
-        )
 
         # Inicia sessão de estudo e valida fluxo com atalhos Espaço e 4 (Fácil)
         widget.start_study(deck.id)
@@ -461,15 +451,12 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
             self.assertTrue((self.ws2 / ".tae-notes" / "flashcards.db").is_file())
 
     def test_browser_search_filter_edit_move_reset_delete(self) -> None:
-        from unittest import mock
-
         from PySide6.QtCore import QEvent, Qt
         from PySide6.QtGui import QKeyEvent
-        from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+        from PySide6.QtWidgets import QApplication
 
         from mdnotes import theme
         from mdnotes.flashcards import FlashcardsWidget
-        from mdnotes.flashcards import browser as browser_mod
 
         widget = self._track(FlashcardsWidget(workspace=self.ws1))
         widget.apply_theme(theme.palette(theme.LIGHT))
@@ -487,7 +474,6 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
         self.assertTrue(widget.is_browsing)
         self.assertIsNone(widget.browser_page.selected_deck_id)
         self.assertEqual(widget.browser_page.cards_table.rowCount(), 2)
-        # Resumo em 1 linha sem quebra de linha
         self.assertNotIn("\n", widget.browser_page.cards_table.item(0, 0).text())
         self.assertNotIn("\n", widget.browser_page.cards_table.item(0, 1).text())
 
@@ -508,29 +494,31 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
         self.assertEqual(widget.browser_page.selected_deck_id, d1.id)
         self.assertEqual(widget.browser_page.cards_table.rowCount(), 1)
 
-        # Resetar progresso volta o card para Novo (ease 2.5, intervalo 0)
-        reset = widget.browser_page.reset_card(c1.id)
-        self.assertIsNotNone(reset)
+        # Resetar progresso via overlay de confirmação volta o card para Novo (ease 2.5, intervalo 0)
+        widget.browser_page.reset_card(c1.id)
+        self.assertTrue(widget.overlay.is_open)
+        widget.overlay.confirm_ok_btn.click()
+        self.assertFalse(widget.overlay.is_open)
+
+        reset = widget.store.get_card(c1.id)
         assert reset is not None
         self.assertEqual(reset.state, STATE_NEW)
         self.assertEqual(reset.ease_factor, DEFAULT_EASE_FACTOR)
         self.assertEqual(reset.interval, 0.0)
         self.assertEqual(widget.browser_page.cards_table.item(0, 4).text(), "Novo")
 
-        # Editar card no browser movendo-o para Geografia
-        class _FakeDialog:
-            def __init__(self, *_args, **_kwargs) -> None:
-                pass
+        # Editar card no browser via overlay movendo-o para Geografia
+        widget.browser_page.edit_card(c1.id)
+        self.assertTrue(widget.overlay.is_open)
+        geo_idx = widget.overlay.deck_combo.findData(d2.id)
+        widget.overlay.deck_combo.setCurrentIndex(geo_idx)
+        widget.overlay.front_edit.setPlainText("Capital histórica do Brasil?")
+        widget.overlay.back_edit.setPlainText("Salvador / Rio / Brasília")
+        widget.overlay.tags_edit.setText("brasil, capitais")
+        widget.overlay.card_save_btn.click()
+        self.assertFalse(widget.overlay.is_open)
 
-            def exec(self) -> int:
-                return int(QDialog.DialogCode.Accepted)
-
-            def values(self) -> tuple[int, str, str, str]:
-                return (d2.id, "Capital histórica do Brasil?", "Salvador / Rio / Brasília", "brasil, capitais")
-
-        with mock.patch.object(browser_mod, "CardEditorDialog", _FakeDialog):
-            updated = widget.browser_page.edit_card(c1.id)
-        self.assertIsNotNone(updated)
+        updated = widget.store.get_card(c1.id)
         assert updated is not None
         self.assertEqual(updated.deck_id, d2.id)
         # Como o filtro está em História, agora fica vazio; mudando para Todos volta com 2 cards em Geografia
@@ -539,22 +527,20 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
         self.assertEqual(widget.browser_page.cards_table.rowCount(), 2)
         self.assertEqual(len(widget.store.list_cards(deck_id=d2.id)), 2)
 
-        # Excluir card com confirmação
-        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-            deleted = widget.browser_page.delete_card(c2.id)
-        self.assertTrue(deleted)
+        # Excluir card com confirmação in-window
+        widget.browser_page.delete_card(c2.id)
+        self.assertTrue(widget.overlay.is_open)
+        widget.overlay.confirm_ok_btn.click()
+        self.assertFalse(widget.overlay.is_open)
         self.assertEqual(widget.browser_page.cards_table.rowCount(), 1)
         self.assertIsNone(widget.store.get_card(c2.id))
 
     def test_study_quick_edit_shortcut_updates_card_live(self) -> None:
-        from unittest import mock
-
         from PySide6.QtCore import QEvent, Qt
         from PySide6.QtGui import QKeyEvent
-        from PySide6.QtWidgets import QApplication, QDialog
+        from PySide6.QtWidgets import QApplication
 
         from mdnotes.flashcards import FlashcardsWidget
-        from mdnotes.flashcards import widget as widget_mod
 
         widget = self._track(FlashcardsWidget(workspace=self.ws1))
         d1 = widget.store.create_deck("Matemática")
@@ -566,92 +552,144 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
         self.assertEqual(widget.current_card.id, c1.id)
         widget.reveal_answer()
 
-        # Atalho E abre edição rápida e atualiza o card exibido imediatamente
-        class _EditInPlaceDialog:
-            def __init__(self, *_args, **_kwargs) -> None:
-                pass
+        # Atalho E abre overlay de edição rápida e Ctrl+Enter salva atualizando o card na hora
+        key_e = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_E, Qt.KeyboardModifier.NoModifier, "e")
+        QApplication.sendEvent(widget, key_e)
+        self.assertTrue(widget.overlay.is_open)
 
-            def exec(self) -> int:
-                return int(QDialog.DialogCode.Accepted)
+        widget.overlay.front_edit.setPlainText("Derivada de x² em relação a x?")
+        widget.overlay.back_edit.setPlainText("2x (regra da potência)")
+        widget.overlay.tags_edit.setText("derivadas")
 
-            def values(self) -> tuple[int, str, str, str]:
-                return (d1.id, "Derivada de x² em relação a x?", "2x (regra da potência)", "derivadas")
-
-        with mock.patch.object(widget_mod, "CardEditorDialog", _EditInPlaceDialog):
-            key_e = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_E, Qt.KeyboardModifier.NoModifier, "e")
-            QApplication.sendEvent(widget, key_e)
+        ctrl_enter = QKeyEvent(
+            QEvent.Type.KeyPress,
+            Qt.Key.Key_Return,
+            Qt.KeyboardModifier.ControlModifier,
+        )
+        QApplication.sendEvent(widget.overlay.front_edit, ctrl_enter)
+        self.assertFalse(widget.overlay.is_open)
 
         self.assertEqual(widget.front_label.text(), "Derivada de x² em relação a x?")
         self.assertEqual(widget.back_label.text(), "2x (regra da potência)")
         self.assertEqual(widget.card_tags_label.text(), "derivadas")
         self.assertTrue(widget.is_answer_revealed)
 
-        # Se mover o card para outro baralho durante o estudo, avança automaticamente para o próximo card
-        class _MoveDeckDialog:
-            def __init__(self, *_args, **_kwargs) -> None:
-                pass
-
-            def exec(self) -> int:
-                return int(QDialog.DialogCode.Accepted)
-
-            def values(self) -> tuple[int, str, str, str]:
-                return (d2.id, "Derivada de x² em relação a x?", "2x", "derivadas")
-
-        with mock.patch.object(widget_mod, "CardEditorDialog", _MoveDeckDialog):
-            widget.edit_card_btn.click()
+        # Mover o card para outro baralho durante o estudo avança automaticamente para o próximo card
+        widget.edit_card_btn.click()
+        self.assertTrue(widget.overlay.is_open)
+        calc_idx = widget.overlay.deck_combo.findData(d2.id)
+        widget.overlay.deck_combo.setCurrentIndex(calc_idx)
+        widget.overlay.card_save_btn.click()
+        self.assertFalse(widget.overlay.is_open)
 
         self.assertIsNotNone(widget.current_card)
         self.assertEqual(widget.current_card.front, "Integral de 2x?")
 
-    def test_card_dialogs_use_top_level_parent_window_modal_and_esc(self) -> None:
-        from unittest import mock
+    def test_in_window_overlay_esc_backdrop_resize_and_zero_qdialogs(self) -> None:
+        import ast
+        from pathlib import Path
 
-        from PySide6.QtCore import QEvent, Qt
-        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+        from PySide6.QtGui import QKeyEvent, QMouseEvent
         from PySide6.QtWidgets import QApplication, QDialog, QMainWindow
 
-        from mdnotes.flashcards import CardEditorDialog, FlashcardsWidget
-        from mdnotes.flashcards import browser as browser_mod
-        from mdnotes.flashcards import widget as widget_mod
+        from mdnotes.flashcards import FlashcardsWidget
 
+        # 1. Auditoria estática: zero QDialog / QInputDialog / QMessageBox em mdnotes/flashcards/
+        fc_dir = Path(__file__).resolve().parent.parent / "mdnotes" / "flashcards"
+        forbidden = {"QDialog", "QInputDialog", "QMessageBox"}
+        for py_file in sorted(fc_dir.glob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        self.assertNotIn(alias.name, forbidden, f"{py_file.name} importa {alias.name}")
+
+        # 2. Overlay é filho da MainWindow (nunca janela QDialog separada) e acompanha resize
         host = self._track(QMainWindow())
+        host.resize(960, 640)
         fc = FlashcardsWidget(workspace=self.ws1, parent=host)
         host.setCentralWidget(fc)
+        host.show()
+        self._app.processEvents()
 
-        deck = fc.store.create_deck("Wayland")
-        card = fc.store.create_card(deck.id, "Frente", "Verso")
-        fc.refresh()
+        # Cria baralho via overlay de texto
+        fc.new_deck_btn.click()
+        self._app.processEvents()
+        self.assertTrue(fc.overlay.is_open)
+        self.assertIs(fc.overlay.parentWidget(), host)
+        self.assertEqual(fc.overlay.geometry(), host.rect())
+        self.assertFalse(isinstance(fc.overlay, QDialog))
+        self.assertEqual(
+            [w for w in QApplication.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible()],
+            [],
+        )
 
-        # CardEditorDialog normaliza parent para janela top-level, usa Qt.Dialog e WindowModal
-        dlg = self._track(CardEditorDialog(fc.store.list_decks(), card=card, parent=fc.browser_page))
-        self.assertIs(dlg.parentWidget(), host)
-        self.assertTrue(bool(dlg.windowFlags() & Qt.WindowType.Dialog))
-        self.assertEqual(dlg.windowModality(), Qt.WindowModality.WindowModal)
+        fc.overlay.text_input.setText("Wayland")
+        fc.overlay.text_save_btn.click()
+        self.assertFalse(fc.overlay.is_open)
+        self.assertEqual([d.name for d in fc.store.list_decks()], ["Wayland"])
 
-        # Esc fecha via reject()
-        rejected = []
-        dlg.rejected.connect(lambda: rejected.append(True))
+        # Abre editor de card in-window e valida redimensionamento da janela host
+        fc.new_card_btn.click()
+        self._app.processEvents()
+        self.assertTrue(fc.overlay.is_open)
+        host.resize(1120, 720)
+        self._app.processEvents()
+        self.assertEqual(fc.overlay.geometry(), host.rect())
+
+        # Validação inline impede salvar frente vazia sem fechar o modal
+        fc.overlay.card_save_btn.click()
+        self.assertTrue(fc.overlay.is_open)
+        self.assertFalse(fc.overlay.card_error_label.isHidden())
+
+        # Clicar dentro do painel central NÃO fecha o overlay
+        inside_pt = fc.overlay.panel.geometry().center()
+        inside_ev = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(inside_pt),
+            QPointF(fc.overlay.mapToGlobal(inside_pt)),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(fc.overlay, inside_ev)
+        self.assertTrue(fc.overlay.is_open)
+
+        # Clicar no backdrop fora do painel central fecha/cancela com segurança
+        backdrop_pt = QPoint(6, 6)
+        self.assertFalse(fc.overlay.panel.geometry().contains(backdrop_pt))
+        outside_ev = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(backdrop_pt),
+            QPointF(fc.overlay.mapToGlobal(backdrop_pt)),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(fc.overlay, outside_ev)
+        self.assertFalse(fc.overlay.is_open)
+
+        # Reabre e fecha via Esc mesmo com foco no campo de texto
+        fc.new_card_btn.click()
+        self._app.processEvents()
+        self.assertTrue(fc.overlay.is_open)
         esc_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
-        QApplication.sendEvent(dlg, esc_ev)
-        self.assertEqual(rejected, [True])
-        self.assertEqual(dlg.result(), int(QDialog.DialogCode.Rejected))
+        QApplication.sendEvent(fc.overlay.front_edit, esc_ev)
+        self.assertFalse(fc.overlay.is_open)
 
-        # Tanto prompt_new_card (widget) quanto edit_card (browser) passam host como parent
-        captured_parents: list[object] = []
+        # Reabre, preenche e salva via Ctrl+Enter
+        fc.new_card_btn.click()
+        self._app.processEvents()
+        fc.overlay.front_edit.setPlainText("Qual protocolo substitui X11?")
+        fc.overlay.back_edit.setPlainText("Wayland")
+        ctrl_ret = QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier
+        )
+        QApplication.sendEvent(fc.overlay.back_edit, ctrl_ret)
+        self.assertFalse(fc.overlay.is_open)
+        self.assertEqual(len(fc.store.list_cards()), 1)
 
-        class _CaptureDialog:
-            def __init__(self, *_args, parent=None, **_kwargs) -> None:
-                captured_parents.append(parent)
-
-            def exec(self) -> int:
-                return int(QDialog.DialogCode.Rejected)
-
-        with mock.patch.object(widget_mod, "CardEditorDialog", _CaptureDialog):
-            fc.prompt_new_card()
-        with mock.patch.object(browser_mod, "CardEditorDialog", _CaptureDialog):
-            fc.browser_page.edit_card(card.id)
-
-        self.assertEqual(captured_parents, [host, host])
         fc.cleanup()
 
 
