@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from .. import icons
 from ..theme import DARK, Palette, create_mono_font
 from .browser import CardBrowserWidget
+from .formatting import has_card_formatting, render_card_html
 from .overlay import FlashcardModalOverlay
 from .scheduler import RATING_LABELS, Rating, preview_intervals
 from .store import Card, Deck, FlashcardStore, FlashcardStoreError
@@ -853,6 +854,16 @@ class FlashcardsWidget(QWidget):
         self._current_card = due[0]
         self._render_study_card(now=ref)
 
+    def _set_card_face_text(self, label: QLabel, text: str, *, reveal_cloze: bool) -> None:
+        if has_card_formatting(text):
+            label.setTextFormat(Qt.TextFormat.RichText)
+            label.setText(
+                render_card_html(text, palette=self._palette, reveal_cloze=reveal_cloze)
+            )
+        else:
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setText(text)
+
     def _render_study_card(self, *, now: datetime | None = None) -> None:
         card = self._current_card
         if card is None:
@@ -862,7 +873,9 @@ class FlashcardsWidget(QWidget):
 
         self.done_label.hide()
         self.front_face_label.show()
-        self.front_label.setText(card.front)
+        self._set_card_face_text(
+            self.front_label, card.front, reveal_cloze=self._answer_revealed
+        )
         self.front_label.setVisible(bool(card.front))
 
         if card.front_image:
@@ -881,7 +894,7 @@ class FlashcardsWidget(QWidget):
         else:
             self.card_tags_label.hide()
 
-        self.back_label.setText(card.back)
+        self._set_card_face_text(self.back_label, card.back, reveal_cloze=True)
         self.answer_divider.setVisible(self._answer_revealed)
         self.back_face_label.setVisible(self._answer_revealed)
         self.back_label.setVisible(self._answer_revealed and bool(card.back))

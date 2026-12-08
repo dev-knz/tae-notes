@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from .. import icons
 from ..theme import DARK, Palette, create_mono_font
+from .formatting import strip_card_formatting
 from .overlay import FlashcardModalOverlay
 from .scheduler import (
     MINUTES_PER_DAY,
@@ -254,28 +255,30 @@ class CardBrowserWidget(QWidget):
             self.cards_table.insertRow(row_idx)
             self.cards_table.setRowHeight(row_idx, 42)
 
-            front_summary = summarize_one_line(card.front) if card.front else (
+            front_plain = strip_card_formatting(card.front)
+            front_summary = summarize_one_line(front_plain) if front_plain else (
                 "[Imagem]" if card.front_image else ""
             )
             front_item = QTableWidgetItem(front_summary)
             front_item.setData(Qt.ItemDataRole.UserRole, card.id)
-            front_tip = card.front or "[Imagem]"
+            front_tip = front_plain or "[Imagem]"
             if card.front_image:
                 front_item.setIcon(img_icon)
-                if card.front:
-                    front_tip = f"{card.front}\n[Imagem anexada]"
+                if front_plain:
+                    front_tip = f"{front_plain}\n[Imagem anexada]"
             front_item.setToolTip(front_tip)
             self.cards_table.setItem(row_idx, 0, front_item)
 
-            back_summary = summarize_one_line(card.back) if card.back else (
+            back_plain = strip_card_formatting(card.back)
+            back_summary = summarize_one_line(back_plain) if back_plain else (
                 "[Imagem]" if card.back_image else ""
             )
             back_item = QTableWidgetItem(back_summary)
-            back_tip = card.back or "[Imagem]"
+            back_tip = back_plain or "[Imagem]"
             if card.back_image:
                 back_item.setIcon(img_icon)
-                if card.back:
-                    back_tip = f"{card.back}\n[Imagem anexada]"
+                if back_plain:
+                    back_tip = f"{back_plain}\n[Imagem anexada]"
             back_item.setToolTip(back_tip)
             back_item.setForeground(col_muted)
             self.cards_table.setItem(row_idx, 1, back_item)
@@ -435,7 +438,7 @@ class CardBrowserWidget(QWidget):
             _do_reset()
             return
 
-        preview = summarize_one_line(card.front or "[Imagem]", max_chars=60)
+        preview = summarize_one_line(strip_card_formatting(card.front) or "[Imagem]", max_chars=60)
         self.overlay.open_confirm(
             "Resetar progresso",
             f'Resetar o progresso SM-2 do card "{preview}" para Novo?',
@@ -458,7 +461,7 @@ class CardBrowserWidget(QWidget):
             _do_delete()
             return
 
-        preview = summarize_one_line(card.front or "[Imagem]", max_chars=60)
+        preview = summarize_one_line(strip_card_formatting(card.front) or "[Imagem]", max_chars=60)
         self.overlay.open_confirm(
             "Excluir card",
             f'Deseja excluir permanentemente o card "{preview}"?',
