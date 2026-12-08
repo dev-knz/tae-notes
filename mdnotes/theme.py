@@ -862,24 +862,6 @@ QPushButton#FlashcardsPrimaryBtn:disabled {{
     color: {'#8a8a86' if p.name == DARK else '#6e6d69'};
     border-color: {'#3a3a38' if p.name == DARK else '#d9d8d3'};
 }}
-QPushButton#FlashcardsStudyRowBtn {{
-    background-color: {'#e6e6e3' if p.name == DARK else '#1f2328'};
-    color: {'#1b1b1b' if p.name == DARK else '#ffffff'};
-    border: 1px solid {'#e6e6e3' if p.name == DARK else '#1f2328'};
-    border-radius: 6px;
-    padding: 0px 12px;
-    font-size: 12px;
-    font-weight: 600;
-}}
-QPushButton#FlashcardsStudyRowBtn:hover {{
-    background-color: {'#ffffff' if p.name == DARK else '#32383f'};
-    border-color: {'#ffffff' if p.name == DARK else '#32383f'};
-}}
-QPushButton#FlashcardsStudyRowBtn:disabled {{
-    background-color: {'#2f2f2e' if p.name == DARK else '#ecebe8'};
-    color: {'#8a8a86' if p.name == DARK else '#6e6d69'};
-    border-color: {'#3a3a38' if p.name == DARK else '#d9d8d3'};
-}}
 QPushButton#FlashcardsSecondaryBtn {{
     background: {p.input_bg};
     color: {p.text};
@@ -925,6 +907,10 @@ QFrame#FlashcardsStudyCard {{
     background: {p.input_bg};
     border: 1px solid {p.border};
     border-radius: 14px;
+}}
+QScrollArea#FlashcardsCardScroll, QWidget#FlashcardsCardInner, QWidget#FlashcardsActionsCell {{
+    background: transparent;
+    border: none;
 }}
 QLabel#FlashcardsCardFaceLabel {{
     color: {p.muted};
@@ -1017,6 +1003,24 @@ QPlainTextEdit#FlashcardsEditorField {{
 }}
 QPlainTextEdit#FlashcardsEditorField:focus {{
     border-color: {p.accent};
+}}
+QTableWidget QPushButton#FlashcardsStudyRowBtn {{
+    background-color: {'#e6e6e3' if p.name == DARK else '#1f2328'};
+    color: {'#1b1b1b' if p.name == DARK else '#ffffff'};
+    border: 1px solid {'#e6e6e3' if p.name == DARK else '#1f2328'};
+    border-radius: 6px;
+    padding: 0px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+QTableWidget QPushButton#FlashcardsStudyRowBtn:hover {{
+    background-color: {'#ffffff' if p.name == DARK else '#32383f'};
+    border-color: {'#ffffff' if p.name == DARK else '#32383f'};
+}}
+QTableWidget QPushButton#FlashcardsStudyRowBtn:disabled {{
+    background-color: {'#2f2f2e' if p.name == DARK else '#ecebe8'};
+    color: {'#8a8a86' if p.name == DARK else '#6e6d69'};
+    border-color: {'#3a3a38' if p.name == DARK else '#d9d8d3'};
 }}
 
 /* ---------- Caderno de desenho (.taedraw) ---------- */

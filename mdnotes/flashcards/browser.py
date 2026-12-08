@@ -398,7 +398,7 @@ class CardBrowserWidget(QWidget):
 
             # Coluna Ações: Editar, Resetar progresso, Excluir
             actions_w = QWidget(self.cards_table)
-            actions_w.setStyleSheet("background: transparent;")
+            actions_w.setObjectName("FlashcardsActionsCell")
             act_layout = QHBoxLayout(actions_w)
             act_layout.setContentsMargins(6, 4, 6, 4)
             act_layout.setSpacing(4)

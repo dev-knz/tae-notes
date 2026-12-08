@@ -235,13 +235,13 @@ class FlashcardsWidget(QWidget):
         )
 
         card_scroll = QScrollArea(self.study_card_frame)
+        card_scroll.setObjectName("FlashcardsCardScroll")
         card_scroll.setFrameShape(QFrame.Shape.NoFrame)
         card_scroll.setWidgetResizable(True)
         card_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        card_scroll.setStyleSheet("background: transparent;")
 
         card_inner = QWidget()
-        card_inner.setStyleSheet("background: transparent;")
+        card_inner.setObjectName("FlashcardsCardInner")
         inner_layout = QVBoxLayout(card_inner)
         inner_layout.setContentsMargins(28, 22, 28, 24)
         inner_layout.setSpacing(12)
@@ -511,7 +511,7 @@ class FlashcardsWidget(QWidget):
 
             # Ações da linha: Estudar + Gerenciar cards + Renomear + Excluir
             actions_widget = QWidget(self.deck_table)
-            actions_widget.setStyleSheet("background: transparent;")
+            actions_widget.setObjectName("FlashcardsActionsCell")
             act_layout = QHBoxLayout(actions_widget)
             act_layout.setContentsMargins(8, 0, 8, 0)
             act_layout.setSpacing(6)
