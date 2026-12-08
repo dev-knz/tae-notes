@@ -8,12 +8,14 @@ problemas de empilhamento/foco em compositores Wayland (ex.: Niri).
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter
+from PySide6.QtCore import QEvent, QMimeData, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QKeyEvent, QKeySequence, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -29,12 +31,55 @@ from PySide6.QtWidgets import (
 
 from .. import icons
 from ..theme import Palette
-from .store import Card, Deck
+from .store import (
+    SUPPORTED_IMAGE_EXTENSIONS,
+    Card,
+    Deck,
+    FlashcardStore,
+    FlashcardStoreError,
+)
 
 
 def _resolve_host(owner: QWidget) -> QWidget:
     top = owner.window()
     return top if top is not None else owner
+
+
+def _first_supported_image_url(source: QMimeData | None) -> Path | None:
+    if source is None or not source.hasUrls():
+        return None
+    for url in source.urls():
+        if not url.isLocalFile():
+            continue
+        candidate = Path(url.toLocalFile())
+        if candidate.is_file() and candidate.suffix.lower() in SUPPORTED_IMAGE_EXTENSIONS:
+            return candidate
+    return None
+
+
+class _ImagePastePlainTextEdit(QPlainTextEdit):
+    """Campo de texto multilinha que intercepta colagem/arraste de imagens mantendo texto normal."""
+
+    imagePasted = Signal(object)  # QImage
+    imageFilePasted = Signal(object)  # Path
+
+    def canInsertFromMimeData(self, source: QMimeData) -> bool:
+        if source.hasImage() or _first_supported_image_url(source) is not None:
+            return True
+        return super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source: QMimeData) -> None:
+        img_file = _first_supported_image_url(source)
+        if img_file is not None:
+            self.imageFilePasted.emit(img_file)
+            return
+        if source.hasImage():
+            raw = source.imageData()
+            img = raw.toImage() if isinstance(raw, QPixmap) else raw
+            if isinstance(img, QImage) and not img.isNull():
+                self.imagePasted.emit(QImage(img))
+                return
+        super().insertFromMimeData(source)
 
 
 class _AdaptiveStackedWidget(QStackedWidget):
@@ -58,7 +103,11 @@ class FlashcardModalOverlay(QWidget):
     _PAGE_TEXT = 1
     _PAGE_CONFIRM = 2
 
-    def __init__(self, owner: QWidget) -> None:
+    def __init__(
+        self,
+        owner: QWidget,
+        store: FlashcardStore | None = None,
+    ) -> None:
         host = _resolve_host(owner)
         super().__init__(host)
         self.setObjectName("FlashcardsModalOverlay")
@@ -67,10 +116,14 @@ class FlashcardModalOverlay(QWidget):
 
         self._owner = owner
         self._host: QWidget = host
+        self._store: FlashcardStore | None = store
         self._palette: Palette | None = None
         self._previous_focus: QWidget | None = None
 
-        self._card_submit_cb: Callable[[int, str, str, str], str | None] | None = None
+        self._front_image_state: str | Path | QImage | None = None
+        self._back_image_state: str | Path | QImage | None = None
+
+        self._card_submit_cb: Callable[[int, str, str, str, str, str], str | None] | None = None
         self._text_submit_cb: Callable[[str], str | None] | None = None
         self._confirm_cb: Callable[[], None] | None = None
         self._cancel_cb: Callable[[], None] | None = None
@@ -131,6 +184,39 @@ class FlashcardModalOverlay(QWidget):
         outer.addLayout(row)
         outer.addStretch(1)
 
+    def _build_image_preview_bar(
+        self, parent: QWidget, side: str
+    ) -> tuple[QFrame, QLabel, QLabel, QToolButton]:
+        bar = QFrame(parent)
+        bar.setObjectName("FlashcardsImagePreviewBar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(6, 5, 6, 5)
+        lay.setSpacing(8)
+
+        thumb = QLabel(bar)
+        thumb.setObjectName("FlashcardsImageThumb")
+        thumb.setFixedSize(78, 46)
+        thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        info = QLabel("", bar)
+        info.setObjectName("FlashcardsSubtitle")
+        info.setWordWrap(False)
+
+        remove_btn = QToolButton(bar)
+        remove_btn.setIconSize(QSize(13, 13))
+        remove_btn.setFixedSize(26, 26)
+        remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        remove_btn.setToolTip(
+            "Remover imagem da frente" if side == "front" else "Remover imagem do verso"
+        )
+        remove_btn.clicked.connect(lambda _=False, s=side: self.clear_side_image(s))
+
+        lay.addWidget(thumb)
+        lay.addWidget(info, 1)
+        lay.addWidget(remove_btn)
+        bar.hide()
+        return bar, thumb, info, remove_btn
+
     def _build_card_page(self) -> QWidget:
         page = QWidget(self.panel)
         page.setObjectName("FlashcardsCardInner")
@@ -145,27 +231,79 @@ class FlashcardModalOverlay(QWidget):
         layout.addWidget(deck_lbl)
         layout.addWidget(self.deck_combo)
 
+        # Frente + botão de anexo de imagem
+        front_hdr = QHBoxLayout()
+        front_hdr.setContentsMargins(0, 0, 0, 0)
+        front_hdr.setSpacing(6)
         front_lbl = QLabel("Frente (pergunta)", page)
         front_lbl.setObjectName("PanelTitle")
-        self.front_edit = QPlainTextEdit(page)
+        self.front_add_image_btn = QPushButton("Imagem", page)
+        self.front_add_image_btn.setObjectName("FlashcardsImageBtn")
+        self.front_add_image_btn.setIconSize(QSize(13, 13))
+        self.front_add_image_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.front_add_image_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.front_add_image_btn.setToolTip(
+            "Anexar imagem na frente (.png, .jpg, .webp) ou cole com Ctrl+V"
+        )
+        self.front_add_image_btn.clicked.connect(lambda: self.choose_image_file("front"))
+        front_hdr.addWidget(front_lbl, 1)
+        front_hdr.addWidget(self.front_add_image_btn)
+        layout.addLayout(front_hdr)
+
+        self.front_edit = _ImagePastePlainTextEdit(page)
         self.front_edit.setObjectName("FlashcardsEditorField")
-        self.front_edit.setPlaceholderText("Digite a pergunta ou conceito…")
-        self.front_edit.setMinimumHeight(86)
-        self.front_edit.setMaximumHeight(160)
+        self.front_edit.setPlaceholderText("Digite a pergunta ou cole uma imagem (Ctrl+V)…")
+        self.front_edit.setMinimumHeight(76)
+        self.front_edit.setMaximumHeight(140)
         self.front_edit.installEventFilter(self)
-        layout.addWidget(front_lbl)
+        self.front_edit.imagePasted.connect(lambda img: self.set_side_image("front", img))
+        self.front_edit.imageFilePasted.connect(lambda p: self.set_side_image("front", p))
         layout.addWidget(self.front_edit)
 
+        (
+            self.front_image_bar,
+            self.front_image_thumb,
+            self.front_image_info,
+            self.front_remove_image_btn,
+        ) = self._build_image_preview_bar(page, "front")
+        layout.addWidget(self.front_image_bar)
+
+        # Verso + botão de anexo de imagem
+        back_hdr = QHBoxLayout()
+        back_hdr.setContentsMargins(0, 0, 0, 0)
+        back_hdr.setSpacing(6)
         back_lbl = QLabel("Verso (resposta)", page)
         back_lbl.setObjectName("PanelTitle")
-        self.back_edit = QPlainTextEdit(page)
+        self.back_add_image_btn = QPushButton("Imagem", page)
+        self.back_add_image_btn.setObjectName("FlashcardsImageBtn")
+        self.back_add_image_btn.setIconSize(QSize(13, 13))
+        self.back_add_image_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_add_image_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.back_add_image_btn.setToolTip(
+            "Anexar imagem no verso (.png, .jpg, .webp) ou cole com Ctrl+V"
+        )
+        self.back_add_image_btn.clicked.connect(lambda: self.choose_image_file("back"))
+        back_hdr.addWidget(back_lbl, 1)
+        back_hdr.addWidget(self.back_add_image_btn)
+        layout.addLayout(back_hdr)
+
+        self.back_edit = _ImagePastePlainTextEdit(page)
         self.back_edit.setObjectName("FlashcardsEditorField")
-        self.back_edit.setPlaceholderText("Digite a resposta…")
-        self.back_edit.setMinimumHeight(96)
-        self.back_edit.setMaximumHeight(180)
+        self.back_edit.setPlaceholderText("Digite a resposta ou cole uma imagem (Ctrl+V)…")
+        self.back_edit.setMinimumHeight(82)
+        self.back_edit.setMaximumHeight(150)
         self.back_edit.installEventFilter(self)
-        layout.addWidget(back_lbl)
+        self.back_edit.imagePasted.connect(lambda img: self.set_side_image("back", img))
+        self.back_edit.imageFilePasted.connect(lambda p: self.set_side_image("back", p))
         layout.addWidget(self.back_edit)
+
+        (
+            self.back_image_bar,
+            self.back_image_thumb,
+            self.back_image_info,
+            self.back_remove_image_btn,
+        ) = self._build_image_preview_bar(page, "back")
+        layout.addWidget(self.back_image_bar)
 
         tags_lbl = QLabel("Tags (opcional, separadas por vírgula)", page)
         tags_lbl.setObjectName("PanelTitle")
@@ -186,7 +324,7 @@ class FlashcardModalOverlay(QWidget):
         btn_row.setContentsMargins(0, 6, 0, 0)
         btn_row.setSpacing(8)
 
-        hint = QLabel("Ctrl+Enter para salvar · Esc para cancelar", page)
+        hint = QLabel("Ctrl+Enter salvar · Ctrl+V colar imagem · Esc cancelar", page)
         hint.setObjectName("FlashcardsSubtitle")
 
         self.card_cancel_btn = QPushButton("Cancelar", page)
@@ -299,6 +437,10 @@ class FlashcardModalOverlay(QWidget):
     def apply_theme(self, p: Palette) -> None:
         self._palette = p
         self.close_btn.setIcon(icons.icon("close", p.muted))
+        self.front_add_image_btn.setIcon(icons.icon("image_plus", p.muted))
+        self.back_add_image_btn.setIcon(icons.icon("image_plus", p.muted))
+        self.front_remove_image_btn.setIcon(icons.icon("trash", p.muted))
+        self.back_remove_image_btn.setIcon(icons.icon("trash", p.muted))
         self.update()
 
     def cleanup(self) -> None:
@@ -307,6 +449,8 @@ class FlashcardModalOverlay(QWidget):
         except RuntimeError:
             pass
         self._clear_callbacks()
+        self.clear_side_image("front")
+        self.clear_side_image("back")
         self.hide()
 
     def _clear_callbacks(self) -> None:
@@ -354,6 +498,8 @@ class FlashcardModalOverlay(QWidget):
     def _finish_close(self, *, cancelled: bool) -> None:
         cancel_cb = self._cancel_cb if cancelled else None
         self._clear_callbacks()
+        self._front_image_state = None
+        self._back_image_state = None
         self.hide()
         prev = self._previous_focus
         self._previous_focus = None
@@ -377,6 +523,151 @@ class FlashcardModalOverlay(QWidget):
         self._finish_close(cancelled=True)
 
     # ------------------------------------------------------------------ #
+    # Anexo e colagem de imagens na Frente e no Verso                    #
+    # ------------------------------------------------------------------ #
+
+    def _side_widgets(self, side: str) -> tuple[QFrame, QLabel, QLabel]:
+        if side == "front":
+            return self.front_image_bar, self.front_image_thumb, self.front_image_info
+        return self.back_image_bar, self.back_image_thumb, self.back_image_info
+
+    def _get_side_state(self, side: str) -> str | Path | QImage | None:
+        return self._front_image_state if side == "front" else self._back_image_state
+
+    def _set_side_state(self, side: str, value: str | Path | QImage | None) -> None:
+        if side == "front":
+            self._front_image_state = value
+        else:
+            self._back_image_state = value
+
+    def has_side_image(self, side: str) -> bool:
+        state = self._get_side_state(side)
+        if state is None:
+            return False
+        if isinstance(state, str):
+            return bool(state.strip())
+        return True
+
+    def clear_side_image(self, side: str) -> None:
+        self._set_side_state(side, None)
+        bar, thumb, info = self._side_widgets(side)
+        thumb.clear()
+        info.clear()
+        bar.hide()
+        if self.is_open and self.pages.currentIndex() == self._PAGE_CARD:
+            self._update_panel_dimensions(self._PAGE_CARD)
+
+    def set_side_image(self, side: str, source: str | Path | QImage | None) -> bool:
+        """Define a imagem pendente/atual de `front` ou `back` e atualiza a miniatura."""
+        if source is None or (isinstance(source, str) and not source.strip()):
+            self.clear_side_image(side)
+            return True
+
+        bar, thumb, info = self._side_widgets(side)
+        pix = QPixmap()
+        label_text = ""
+
+        if isinstance(source, str):
+            rel = source.strip()
+            resolved = (
+                self._store.resolve_media_path(rel)
+                if self._store is not None
+                else None
+            )
+            if resolved is not None and resolved.is_file():
+                pix = QPixmap(str(resolved))
+            if not pix.isNull():
+                label_text = f"{Path(rel).name} ({pix.width()}×{pix.height()})"
+            else:
+                label_text = f"{Path(rel).name} (arquivo ausente)"
+            self._set_side_state(side, rel)
+        elif isinstance(source, Path):
+            if not source.is_file():
+                self.card_error_label.setText("Arquivo de imagem não encontrado.")
+                self.card_error_label.show()
+                return False
+            if source.suffix.lower() not in SUPPORTED_IMAGE_EXTENSIONS:
+                self.card_error_label.setText(
+                    "Formato não suportado. Selecione PNG, JPG ou WEBP."
+                )
+                self.card_error_label.show()
+                return False
+            pix = QPixmap(str(source))
+            if pix.isNull():
+                self.card_error_label.setText("Não foi possível carregar a imagem selecionada.")
+                self.card_error_label.show()
+                return False
+            label_text = f"{source.name} ({pix.width()}×{pix.height()})"
+            self._set_side_state(side, source)
+        elif isinstance(source, QImage):
+            if source.isNull():
+                self.card_error_label.setText("Imagem da área de transferência inválida.")
+                self.card_error_label.show()
+                return False
+            detached = QImage(source)
+            pix = QPixmap.fromImage(detached)
+            label_text = f"Imagem colada ({detached.width()}×{detached.height()})"
+            self._set_side_state(side, detached)
+        else:
+            return False
+
+        if not pix.isNull():
+            scaled = pix.scaled(
+                72,
+                40,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            thumb.setPixmap(scaled)
+        else:
+            thumb.clear()
+            thumb.setText("—")
+
+        info.setText(label_text)
+        info.setToolTip(label_text)
+        bar.show()
+        self.card_error_label.hide()
+        if self.is_open and self.pages.currentIndex() == self._PAGE_CARD:
+            self._update_panel_dimensions(self._PAGE_CARD)
+        return True
+
+    def choose_image_file(self, side: str) -> bool:
+        start_dir = (
+            str(self._store.workspace)
+            if self._store is not None and self._store.workspace is not None
+            else ""
+        )
+        file_str, _ = QFileDialog.getOpenFileName(
+            self._host,
+            "Selecionar imagem",
+            start_dir,
+            "Imagens (*.png *.jpg *.jpeg *.webp)",
+        )
+        if not file_str:
+            return False
+        return self.set_side_image(side, Path(file_str))
+
+    def paste_image_from_clipboard(self, side: str) -> bool:
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return False
+        mime = clipboard.mimeData()
+        img_file = _first_supported_image_url(mime)
+        if img_file is not None:
+            return self.set_side_image(side, img_file)
+        if mime is not None and mime.hasImage():
+            img = clipboard.image()
+            if img.isNull():
+                raw = mime.imageData()
+                img = raw.toImage() if isinstance(raw, QPixmap) else raw
+            if isinstance(img, QImage) and not img.isNull():
+                return self.set_side_image(side, img)
+        img = clipboard.image()
+        if not img.isNull():
+            return self.set_side_image(side, img)
+        return False
+
+    # ------------------------------------------------------------------ #
     # APIs de abertura                                                   #
     # ------------------------------------------------------------------ #
 
@@ -386,7 +677,7 @@ class FlashcardModalOverlay(QWidget):
         *,
         selected_deck_id: int | None = None,
         card: Card | None = None,
-        on_submit: Callable[[int, str, str, str], str | None],
+        on_submit: Callable[[int, str, str, str, str, str], str | None],
         on_cancel: Callable[[], None] | None = None,
     ) -> None:
         self._clear_callbacks()
@@ -406,6 +697,8 @@ class FlashcardModalOverlay(QWidget):
         self.front_edit.setPlainText(card.front if card is not None else "")
         self.back_edit.setPlainText(card.back if card is not None else "")
         self.tags_edit.setText(card.tags if card is not None else "")
+        self.set_side_image("front", card.front_image if card is not None else None)
+        self.set_side_image("back", card.back_image if card is not None else None)
         self.card_error_label.hide()
         self.card_save_btn.setText("Salvar card" if card is not None else "Adicionar card")
 
@@ -490,6 +783,19 @@ class FlashcardModalOverlay(QWidget):
     # Submissão e validação                                              #
     # ------------------------------------------------------------------ #
 
+    def _persist_pending_image(
+        self, state: str | Path | QImage | None, newly_saved: list[str]
+    ) -> str:
+        if state is None:
+            return ""
+        if isinstance(state, str):
+            return state.strip()
+        if self._store is None:
+            raise FlashcardStoreError("Nenhum workspace aberto para salvar imagens.")
+        saved_rel = self._store.save_media_image(state)
+        newly_saved.append(saved_rel)
+        return saved_rel
+
     def submit_card(self) -> bool:
         if self.deck_combo.count() == 0:
             self.card_error_label.setText("Crie um baralho antes de adicionar um card.")
@@ -497,22 +803,35 @@ class FlashcardModalOverlay(QWidget):
             return False
         front = self.front_edit.toPlainText().strip()
         back = self.back_edit.toPlainText().strip()
-        if not front:
+        if not front and not self.has_side_image("front"):
             self.card_error_label.setText("A frente do card não pode ficar vazia.")
             self.card_error_label.show()
             self.front_edit.setFocus()
             return False
-        if not back:
+        if not back and not self.has_side_image("back"):
             self.card_error_label.setText("O verso do card não pode ficar vazio.")
             self.card_error_label.show()
             self.back_edit.setFocus()
             return False
 
+        newly_saved: list[str] = []
+        try:
+            front_img = self._persist_pending_image(self._front_image_state, newly_saved)
+            back_img = self._persist_pending_image(self._back_image_state, newly_saved)
+        except FlashcardStoreError as exc:
+            if newly_saved and self._store is not None:
+                self._store._delete_if_unreferenced(newly_saved)
+            self.card_error_label.setText(str(exc))
+            self.card_error_label.show()
+            return False
+
         deck_id = int(self.deck_combo.currentData())
         tags = self.tags_edit.text().strip()
         if self._card_submit_cb is not None:
-            error = self._card_submit_cb(deck_id, front, back, tags)
+            error = self._card_submit_cb(deck_id, front, back, tags, front_img, back_img)
             if error:
+                if newly_saved and self._store is not None:
+                    self._store._delete_if_unreferenced(newly_saved)
                 self.card_error_label.setText(error)
                 self.card_error_label.show()
                 return False
@@ -596,4 +915,15 @@ class FlashcardModalOverlay(QWidget):
             ):
                 self.submit_card()
                 return True
+            if (
+                self.pages.currentIndex() == self._PAGE_CARD
+                and obj in (self.front_edit, self.back_edit)
+                and (
+                    event.matches(QKeySequence.StandardKey.Paste)
+                    or (bool(mods & Qt.KeyboardModifier.ControlModifier) and key == Qt.Key.Key_V)
+                )
+            ):
+                side = "front" if obj is self.front_edit else "back"
+                if self.paste_image_from_clipboard(side):
+                    return True
         return super().eventFilter(obj, event)

@@ -64,7 +64,7 @@ class FlashcardsWidget(QWidget):
         self._answer_revealed: bool = False
         self._study_now: datetime | None = None  # opcional para testes determinísticos
 
-        self.overlay = FlashcardModalOverlay(self)
+        self.overlay = FlashcardModalOverlay(self, store=self.store)
 
         self._build_ui()
         self.refresh()
@@ -651,9 +651,23 @@ class FlashcardsWidget(QWidget):
             )
             return
 
-        def _on_submit(chosen_deck_id: int, front: str, back: str, tags: str) -> str | None:
+        def _on_submit(
+            chosen_deck_id: int,
+            front: str,
+            back: str,
+            tags: str,
+            front_image: str,
+            back_image: str,
+        ) -> str | None:
             try:
-                self.store.create_card(chosen_deck_id, front, back, tags)
+                self.store.create_card(
+                    chosen_deck_id,
+                    front,
+                    back,
+                    tags,
+                    front_image=front_image,
+                    back_image=back_image,
+                )
             except FlashcardStoreError as exc:
                 return str(exc)
             self.refresh()
@@ -671,7 +685,14 @@ class FlashcardsWidget(QWidget):
         card_to_edit = self._current_card
         decks = self.store.list_decks()
 
-        def _on_submit(chosen_deck_id: int, front: str, back: str, tags: str) -> str | None:
+        def _on_submit(
+            chosen_deck_id: int,
+            front: str,
+            back: str,
+            tags: str,
+            front_image: str,
+            back_image: str,
+        ) -> str | None:
             try:
                 updated = self.store.update_card(
                     card_to_edit.id,
@@ -679,6 +700,8 @@ class FlashcardsWidget(QWidget):
                     front=front,
                     back=back,
                     tags=tags,
+                    front_image=front_image,
+                    back_image=back_image,
                 )
             except FlashcardStoreError as exc:
                 return str(exc)

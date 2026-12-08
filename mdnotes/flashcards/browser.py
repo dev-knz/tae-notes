@@ -75,7 +75,9 @@ class CardBrowserWidget(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.store = store
         self._owns_overlay = overlay is None
-        self.overlay = overlay if overlay is not None else FlashcardModalOverlay(self)
+        self.overlay = (
+            overlay if overlay is not None else FlashcardModalOverlay(self, store=self.store)
+        )
         self._palette: Palette | None = None
         self._selected_deck_id: int | None = None
         self._cards: list[Card] = []
@@ -334,9 +336,24 @@ class CardBrowserWidget(QWidget):
             )
             return
 
-        def _on_submit(deck_id: int, front: str, back: str, tags: str) -> str | None:
+        def _on_submit(
+            deck_id: int,
+            front: str,
+            back: str,
+            tags: str,
+            front_image: str,
+            back_image: str,
+        ) -> str | None:
             try:
-                self.store.create_card(deck_id, front, back, tags, now=self._now)
+                self.store.create_card(
+                    deck_id,
+                    front,
+                    back,
+                    tags,
+                    front_image=front_image,
+                    back_image=back_image,
+                    now=self._now,
+                )
             except FlashcardStoreError as exc:
                 return str(exc)
             self.refresh()
@@ -355,7 +372,14 @@ class CardBrowserWidget(QWidget):
             return
         decks = self.store.list_decks(now=self._now)
 
-        def _on_submit(deck_id: int, front: str, back: str, tags: str) -> str | None:
+        def _on_submit(
+            deck_id: int,
+            front: str,
+            back: str,
+            tags: str,
+            front_image: str,
+            back_image: str,
+        ) -> str | None:
             try:
                 self.store.update_card(
                     card_id,
@@ -363,6 +387,8 @@ class CardBrowserWidget(QWidget):
                     front=front,
                     back=back,
                     tags=tags,
+                    front_image=front_image,
+                    back_image=back_image,
                     now=self._now,
                 )
             except FlashcardStoreError as exc:
