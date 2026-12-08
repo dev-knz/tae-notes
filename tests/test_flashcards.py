@@ -460,6 +460,149 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
             self.assertEqual(win.flashcards_view.deck_table.rowCount(), 0)
             self.assertTrue((self.ws2 / ".tae-notes" / "flashcards.db").is_file())
 
+    def test_browser_search_filter_edit_move_reset_delete(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+
+        from mdnotes import theme
+        from mdnotes.flashcards import FlashcardsWidget
+        from mdnotes.flashcards import browser as browser_mod
+
+        widget = self._track(FlashcardsWidget(workspace=self.ws1))
+        widget.apply_theme(theme.palette(theme.LIGHT))
+
+        d1 = widget.store.create_deck("História")
+        d2 = widget.store.create_deck("Geografia")
+        c1 = widget.store.create_card(d1.id, "Ano da Independência?\n(Brasil)", "1822\n7 de setembro", "brasil")
+        c2 = widget.store.create_card(d2.id, "Capital do Japão?", "Tóquio", "ásia, capitais")
+        widget.store.review_card(c1.id, Rating.EASY)
+        widget.refresh()
+
+        # Atalho B na tela de baralhos abre Gerenciar cards (Todos os baralhos)
+        key_b = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_B, Qt.KeyboardModifier.NoModifier, "b")
+        QApplication.sendEvent(widget, key_b)
+        self.assertTrue(widget.is_browsing)
+        self.assertIsNone(widget.browser_page.selected_deck_id)
+        self.assertEqual(widget.browser_page.cards_table.rowCount(), 2)
+        # Resumo em 1 linha sem quebra de linha
+        self.assertNotIn("\n", widget.browser_page.cards_table.item(0, 0).text())
+        self.assertNotIn("\n", widget.browser_page.cards_table.item(0, 1).text())
+
+        # Busca em tempo real (frente/verso/tags)
+        widget.browser_page.search_input.setText("tóquio")
+        self.assertEqual(widget.browser_page.cards_table.rowCount(), 1)
+        self.assertEqual(widget.browser_page.cards_table.item(0, 0).text(), "Capital do Japão?")
+
+        # Voltar aos baralhos e abrir filtrado por duplo clique na linha do baralho "História"
+        widget.browser_page.back_btn.click()
+        self.assertFalse(widget.is_browsing)
+        hist_row = next(
+            r for r in range(widget.deck_table.rowCount())
+            if widget.deck_table.item(r, 0).text() == "História"
+        )
+        widget._on_deck_row_double_clicked(hist_row, 0)
+        self.assertTrue(widget.is_browsing)
+        self.assertEqual(widget.browser_page.selected_deck_id, d1.id)
+        self.assertEqual(widget.browser_page.cards_table.rowCount(), 1)
+
+        # Resetar progresso volta o card para Novo (ease 2.5, intervalo 0)
+        reset = widget.browser_page.reset_card(c1.id)
+        self.assertIsNotNone(reset)
+        assert reset is not None
+        self.assertEqual(reset.state, STATE_NEW)
+        self.assertEqual(reset.ease_factor, DEFAULT_EASE_FACTOR)
+        self.assertEqual(reset.interval, 0.0)
+        self.assertEqual(widget.browser_page.cards_table.item(0, 4).text(), "Novo")
+
+        # Editar card no browser movendo-o para Geografia
+        class _FakeDialog:
+            def __init__(self, *_args, **_kwargs) -> None:
+                pass
+
+            def exec(self) -> int:
+                return int(QDialog.DialogCode.Accepted)
+
+            def values(self) -> tuple[int, str, str, str]:
+                return (d2.id, "Capital histórica do Brasil?", "Salvador / Rio / Brasília", "brasil, capitais")
+
+        with mock.patch.object(browser_mod, "CardEditorDialog", _FakeDialog):
+            updated = widget.browser_page.edit_card(c1.id)
+        self.assertIsNotNone(updated)
+        assert updated is not None
+        self.assertEqual(updated.deck_id, d2.id)
+        # Como o filtro está em História, agora fica vazio; mudando para Todos volta com 2 cards em Geografia
+        self.assertEqual(widget.browser_page.cards_table.rowCount(), 0)
+        widget.browser_page.open_for_deck(None)
+        self.assertEqual(widget.browser_page.cards_table.rowCount(), 2)
+        self.assertEqual(len(widget.store.list_cards(deck_id=d2.id)), 2)
+
+        # Excluir card com confirmação
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            deleted = widget.browser_page.delete_card(c2.id)
+        self.assertTrue(deleted)
+        self.assertEqual(widget.browser_page.cards_table.rowCount(), 1)
+        self.assertIsNone(widget.store.get_card(c2.id))
+
+    def test_study_quick_edit_shortcut_updates_card_live(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication, QDialog
+
+        from mdnotes.flashcards import FlashcardsWidget
+        from mdnotes.flashcards import widget as widget_mod
+
+        widget = self._track(FlashcardsWidget(workspace=self.ws1))
+        d1 = widget.store.create_deck("Matemática")
+        d2 = widget.store.create_deck("Cálculo")
+        c1 = widget.store.create_card(d1.id, "Derivada de x²?", "2x", "básico")
+        widget.store.create_card(d1.id, "Integral de 2x?", "x² + C", "básico")
+
+        widget.start_study(d1.id)
+        self.assertEqual(widget.current_card.id, c1.id)
+        widget.reveal_answer()
+
+        # Atalho E abre edição rápida e atualiza o card exibido imediatamente
+        class _EditInPlaceDialog:
+            def __init__(self, *_args, **_kwargs) -> None:
+                pass
+
+            def exec(self) -> int:
+                return int(QDialog.DialogCode.Accepted)
+
+            def values(self) -> tuple[int, str, str, str]:
+                return (d1.id, "Derivada de x² em relação a x?", "2x (regra da potência)", "derivadas")
+
+        with mock.patch.object(widget_mod, "CardEditorDialog", _EditInPlaceDialog):
+            key_e = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_E, Qt.KeyboardModifier.NoModifier, "e")
+            QApplication.sendEvent(widget, key_e)
+
+        self.assertEqual(widget.front_label.text(), "Derivada de x² em relação a x?")
+        self.assertEqual(widget.back_label.text(), "2x (regra da potência)")
+        self.assertEqual(widget.card_tags_label.text(), "derivadas")
+        self.assertTrue(widget.is_answer_revealed)
+
+        # Se mover o card para outro baralho durante o estudo, avança automaticamente para o próximo card
+        class _MoveDeckDialog:
+            def __init__(self, *_args, **_kwargs) -> None:
+                pass
+
+            def exec(self) -> int:
+                return int(QDialog.DialogCode.Accepted)
+
+            def values(self) -> tuple[int, str, str, str]:
+                return (d2.id, "Derivada de x² em relação a x?", "2x", "derivadas")
+
+        with mock.patch.object(widget_mod, "CardEditorDialog", _MoveDeckDialog):
+            widget.edit_card_btn.click()
+
+        self.assertIsNotNone(widget.current_card)
+        self.assertEqual(widget.current_card.front, "Integral de 2x?")
+
 
 if __name__ == "__main__":
     unittest.main()
