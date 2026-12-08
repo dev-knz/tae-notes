@@ -224,5 +224,186 @@ class FlashcardStoreTests(unittest.TestCase):
         self.assertEqual([d.name for d in self.store.list_decks(now=self.now)], ["Biologia"])
 
 
+class FlashcardsWidgetAndWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        cls._app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.ws1 = Path(self._tmp.name) / "estudos_1"
+        self.ws2 = Path(self._tmp.name) / "estudos_2"
+        self.ws1.mkdir()
+        self.ws2.mkdir()
+        self._widgets = []
+
+    def tearDown(self) -> None:
+        import gc
+
+        for w in self._widgets:
+            if hasattr(w, "flashcards_view"):
+                w.flashcards_view.cleanup()
+            if hasattr(w, "drawing_view"):
+                w.drawing_view.cleanup()
+            if hasattr(w, "cleanup"):
+                w.cleanup()
+            w.close()
+            w.deleteLater()
+        self._widgets.clear()
+        self._app.processEvents()
+        gc.collect()
+        self._tmp.cleanup()
+
+    def _track(self, widget):
+        self._widgets.append(widget)
+        return widget
+
+    def test_widget_deck_table_study_shortcuts_and_theme(self) -> None:
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication
+
+        from mdnotes import theme
+        from mdnotes.flashcards import CardEditorDialog, FlashcardsWidget
+
+        widget = self._track(FlashcardsWidget(workspace=self.ws1))
+        widget.apply_theme(theme.palette(theme.LIGHT))
+        self.assertEqual(widget.deck_table.rowCount(), 0)
+        self.assertFalse(widget.empty_decks_label.isHidden())
+
+        deck = widget.store.create_deck("Física")
+        widget.store.create_card(deck.id, "Segunda lei de Newton?", "F = m * a", "mecânica")
+        widget.store.create_card(deck.id, "Unidade de força no SI?", "Newton (N)", "unidades")
+        widget.refresh()
+
+        self.assertEqual(widget.deck_table.rowCount(), 1)
+        self.assertEqual(widget.deck_table.item(0, 0).text(), "Física")
+        self.assertEqual(widget.deck_table.item(0, 1).text(), "2")  # Novos
+        self.assertEqual(widget.deck_table.item(0, 4).text(), "2")  # Total
+
+        # Testa diálogo de criação/validação de card
+        dlg = self._track(CardEditorDialog(widget.store.list_decks(), selected_deck_id=deck.id))
+        dlg.front_edit.setPlainText("Fórmula da energia cinética?")
+        dlg.back_edit.setPlainText("Ec = 1/2 m v²")
+        dlg.tags_edit.setText("energia, mecânica")
+        self.assertEqual(
+            dlg.values(),
+            (deck.id, "Fórmula da energia cinética?", "Ec = 1/2 m v²", "energia, mecânica"),
+        )
+
+        # Inicia sessão de estudo e valida fluxo com atalhos Espaço e 4 (Fácil)
+        widget.start_study(deck.id)
+        self.assertTrue(widget.is_studying)
+        self.assertIsNotNone(widget.current_card)
+        self.assertFalse(widget.is_answer_revealed)
+        self.assertTrue(widget.back_label.isHidden())
+
+        # Espaço revela a resposta e mostra os 4 botões com intervalos previstos
+        space_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier, " ")
+        QApplication.sendEvent(widget, space_ev)
+        self.assertTrue(widget.is_answer_revealed)
+        self.assertFalse(widget.back_label.isHidden())
+        self.assertIn("1 min", widget.rate_buttons[Rating.AGAIN].text())
+        self.assertIn("10 min", widget.rate_buttons[Rating.GOOD].text())
+        self.assertIn("4 dias", widget.rate_buttons[Rating.EASY].text())
+
+        # Tecla 4 avalia como Fácil (gradua por 4 dias) e avança para o 2º card
+        key4_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_4, Qt.KeyboardModifier.NoModifier, "4")
+        QApplication.sendEvent(widget, key4_ev)
+        self.assertFalse(widget.is_answer_revealed)
+        self.assertIsNotNone(widget.current_card)
+        self.assertEqual(widget.current_card.front, "Unidade de força no SI?")
+
+        # Revela e avalia o 2º card como Fácil -> sessão concluída
+        widget.reveal_answer()
+        widget.rate_current_card(Rating.EASY)
+        self.assertIsNone(widget.current_card)
+        self.assertFalse(widget.done_label.isHidden())
+
+        # Tema escuro + Esc volta para baralhos
+        widget.apply_theme(theme.palette(theme.DARK))
+        esc_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(widget, esc_ev)
+        self.assertFalse(widget.is_studying)
+
+    def test_main_window_flashcards_tab_and_hidden_metadata_dir(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtCore import QSettings, Signal
+        from PySide6.QtWidgets import QWidget
+
+        from mdnotes import storage
+        from mdnotes import window as window_mod
+
+        class _StubEditor(QWidget):
+            saveRequested = Signal(str, str)
+            imagePasteRequested = Signal(str, str)
+            noteLinkClicked = Signal(str)
+            metaUpdated = Signal(int, list)
+            exportPdfRequested = Signal()
+            exportHtmlRequested = Signal()
+            ready = Signal()
+
+            def set_theme(self, _name: str, _bg: str) -> None:
+                pass
+
+            def setZoomFactor(self, _zoom: float) -> None:
+                pass
+
+            def set_base_dir(self, _folder) -> None:
+                pass
+
+            def load_document(self, *_args, **_kwargs) -> None:
+                pass
+
+            def show_empty(self, *_args, **_kwargs) -> None:
+                pass
+
+            def focus_editor(self) -> None:
+                pass
+
+            def flush(self, callback) -> None:
+                callback(None)
+
+        settings_ini = self.ws1.parent / "win_flashcards.ini"
+        settings = QSettings(str(settings_ini), QSettings.Format.IniFormat)
+        storage.create_note(self.ws1, "Resumo")
+
+        with mock.patch.object(window_mod, "EditorView", _StubEditor):
+            win = self._track(window_mod.MainWindow(settings=settings))
+            win.set_folder(self.ws1)
+
+            # .tae-notes/flashcards.db foi criado e NÃO aparece na árvore da Sidebar
+            self.assertTrue((self.ws1 / ".tae-notes" / "flashcards.db").is_file())
+            root_item = win.sidebar.tree.invisibleRootItem()
+            names = [root_item.child(i).text(0) for i in range(root_item.childCount())]
+            self.assertNotIn(".tae-notes", names)
+
+            # Troca para a aba Flashcards (terceira aba)
+            win.flashcards_tab_btn.click()
+            self.assertEqual(win.active_tab, window_mod.TAB_FLASHCARDS)
+            self.assertTrue(win.flashcards_tab_btn.isChecked())
+            self.assertFalse(win.notes_tab_btn.isChecked())
+            self.assertFalse(win.calendar_tab_btn.isChecked())
+            self.assertIs(win.central_stack.currentWidget(), win.flashcards_view)
+
+            win.flashcards_view.store.create_deck("Química")
+            win.flashcards_view.refresh()
+            self.assertEqual(win.flashcards_view.deck_table.rowCount(), 1)
+
+            # Trocar de pasta raiz muda o banco de flashcards de forma limpa
+            win.set_folder(self.ws2)
+            self.assertEqual(win.flashcards_view.deck_table.rowCount(), 0)
+            self.assertTrue((self.ws2 / ".tae-notes" / "flashcards.db").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
