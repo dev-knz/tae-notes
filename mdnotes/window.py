@@ -54,9 +54,9 @@ TAB_CALENDAR = "calendar"
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
-        self.settings = QSettings()
+        self.settings = settings if settings is not None else QSettings()
         self.task_store = TaskStore(settings=self.settings)
         self.folder: Path | None = None
         self.current: Path | None = None
@@ -278,6 +278,7 @@ class MainWindow(QMainWindow):
 
         self.right_sidebar = RightSidebar(settings=self.settings, task_store=self.task_store)
         self.right_sidebar.openDateInCalendarRequested.connect(self.open_calendar_date)
+        self.right_sidebar.collapseSidebarRequested.connect(self.toggle_right_sidebar)
 
         center = QWidget()
         center.setObjectName("Central")
@@ -349,7 +350,12 @@ class MainWindow(QMainWindow):
         else:
             self.resize(1280, 760)
         visible = self.settings.value("sidebarVisible", True, bool)
-        right_visible = self.settings.value("rightSidebarVisible", True, bool)
+        if self.settings.contains("ui/right_sidebar_collapsed"):
+            right_visible = not bool(
+                self.settings.value("ui/right_sidebar_collapsed", False, bool)
+            )
+        else:
+            right_visible = bool(self.settings.value("rightSidebarVisible", True, bool))
         self.sidebar.setVisible(visible)
         self.right_sidebar.setVisible(right_visible)
         left_w = self._sidebar_width if visible else 0
@@ -357,6 +363,7 @@ class MainWindow(QMainWindow):
         center_w = max(400, self.width() - left_w - right_w)
         self.splitter.setSizes([left_w, center_w, right_w])
         self._update_toggle_icon()
+        self._update_right_sidebar_toggle_tooltip(right_visible)
         zoom = float(self.settings.value("zoom", 1.0))
         self.editor.setZoomFactor(zoom)
 
@@ -1354,6 +1361,13 @@ class MainWindow(QMainWindow):
         self._ensure_right_sidebar_visible()
         self.right_sidebar.focus_task_input()
 
+    def _update_right_sidebar_toggle_tooltip(self, visible: bool | None = None) -> None:
+        is_vis = self._right_sidebar_visible() if visible is None else bool(visible)
+        action = "Recolher" if is_vis else "Expandir"
+        self.right_toggle_btn.setToolTip(
+            f"{action} barra lateral direita — Pomodoro e Tarefas  (Ctrl+Shift+\\ ou Ctrl+Alt+B)"
+        )
+
     def _set_right_sidebar_visible(self, show: bool) -> None:
         sizes = self.splitter.sizes()
         total = max(sum(sizes), self.width())
@@ -1377,6 +1391,9 @@ class MainWindow(QMainWindow):
             self.right_sidebar.show()
             self.splitter.setSizes([left_w, max(total - left_w - w, 1), w])
             self.setUpdatesEnabled(True)
+        self.settings.setValue("ui/right_sidebar_collapsed", not show)
+        self.settings.setValue("rightSidebarVisible", show)
+        self._update_right_sidebar_toggle_tooltip(show)
 
     def _on_splitter_moved(self, _pos: int, _index: int) -> None:
         sizes = self.splitter.sizes()
@@ -1446,7 +1463,9 @@ class MainWindow(QMainWindow):
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("sidebarVisible", self._sidebar_visible())
         self.settings.setValue("sidebarWidth", self._sidebar_width)
-        self.settings.setValue("rightSidebarVisible", self._right_sidebar_visible())
+        right_visible = self._right_sidebar_visible()
+        self.settings.setValue("ui/right_sidebar_collapsed", not right_visible)
+        self.settings.setValue("rightSidebarVisible", right_visible)
         self.settings.setValue("rightSidebarWidth", self._right_sidebar_width)
         self.settings.sync()
 

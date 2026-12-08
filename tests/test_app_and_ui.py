@@ -658,6 +658,7 @@ class AppAndUiTests(unittest.TestCase):
         click_ev = QMouseEvent(
             QEvent.Type.MouseButtonRelease,
             QPointF(6.0, 6.0),
+            QPointF(6.0, 6.0),
             Qt.MouseButton.LeftButton,
             Qt.MouseButton.NoButton,
             Qt.KeyboardModifier.NoModifier,
@@ -667,6 +668,62 @@ class AppAndUiTests(unittest.TestCase):
         self.assertFalse(panel2.pomo_body.isHidden())
         self.assertEqual(panel2.pomo_collapse_btn.text(), "▾")
         self.assertFalse(settings.value("ui/pomodoro_collapsed", True, bool))
+
+    def test_main_window_right_sidebar_toggle_and_persistence(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtCore import Signal
+
+        from mdnotes import window as window_mod
+
+        class _StubEditor(QWidget):
+            saveRequested = Signal(str, str)
+            imagePasteRequested = Signal(str, str)
+            noteLinkClicked = Signal(str)
+            metaUpdated = Signal(int, list)
+            exportPdfRequested = Signal()
+            exportHtmlRequested = Signal()
+            ready = Signal()
+
+            def set_theme(self, _name: str, _bg: str) -> None:
+                pass
+
+            def setZoomFactor(self, _zoom: float) -> None:
+                pass
+
+            def focus_editor(self) -> None:
+                pass
+
+            def flush(self, callback) -> None:
+                callback(None)
+
+        settings_ini = self.root / "right_sidebar_win.ini"
+        settings = QSettings(str(settings_ini), QSettings.Format.IniFormat)
+
+        with mock.patch.object(window_mod, "EditorView", _StubEditor):
+            win = self._track(window_mod.MainWindow(settings=settings))
+            self.assertFalse(win.right_sidebar.isHidden())
+
+            # Recolher pelo botão no topo da barra direita
+            win.right_sidebar.collapse_sidebar_btn.click()
+            self.assertTrue(win.right_sidebar.isHidden())
+            self.assertTrue(settings.value("ui/right_sidebar_collapsed", False, bool))
+            self.assertIn("Expandir", win.right_toggle_btn.toolTip())
+
+            # Nova janela deve restaurar o painel direito recolhido
+            win2 = self._track(window_mod.MainWindow(settings=settings))
+            self.assertTrue(win2.right_sidebar.isHidden())
+            self.assertIn("Expandir", win2.right_toggle_btn.toolTip())
+
+            # Restaurar com um clique no botão da barra superior
+            win2.right_toggle_btn.click()
+            self.assertFalse(win2.right_sidebar.isHidden())
+            self.assertFalse(settings.value("ui/right_sidebar_collapsed", True, bool))
+            self.assertIn("Recolher", win2.right_toggle_btn.toolTip())
+
+            # Garante limpeza determinística do canvas embutido antes do teardown
+            win.drawing_view.cleanup()
+            win2.drawing_view.cleanup()
 
 
 if __name__ == "__main__":

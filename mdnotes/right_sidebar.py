@@ -322,6 +322,7 @@ class RightSidebar(QFrame):
     pomodoroPhaseFinished = Signal(str, int)  # (modo_encerrado, ciclos_concluidos)
     pomodoroTick = Signal(str, int, bool)     # (modo_atual, segundos_restantes, rodando)
     pomodoroCollapsedChanged = Signal(bool)
+    collapseSidebarRequested = Signal()
     tasksChanged = Signal()
     openDateInCalendarRequested = Signal(str)  # data ISO 'YYYY-MM-DD'
 
@@ -400,6 +401,17 @@ class RightSidebar(QFrame):
         self.pomo_collapse_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.pomo_collapse_btn.clicked.connect(self.toggle_pomodoro_collapsed)
 
+        self.collapse_sidebar_btn = QToolButton()
+        self.collapse_sidebar_btn.setObjectName("RightSidebarCollapseBtn")
+        self.collapse_sidebar_btn.setIconSize(QSize(15, 15))
+        self.collapse_sidebar_btn.setFixedSize(22, 22)
+        self.collapse_sidebar_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.collapse_sidebar_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.collapse_sidebar_btn.setToolTip(
+            "Recolher barra lateral direita  (Ctrl+Shift+\\ ou Ctrl+Alt+B)"
+        )
+        self.collapse_sidebar_btn.clicked.connect(self.collapseSidebarRequested.emit)
+
         pomo_header = QHBoxLayout()
         pomo_header.setContentsMargins(14, 12, 10, 8)
         pomo_header.setSpacing(4)
@@ -407,6 +419,7 @@ class RightSidebar(QFrame):
         pomo_header.addWidget(self.cycle_badge)
         pomo_header.addWidget(self.reset_cycles_btn)
         pomo_header.addWidget(self.pomo_collapse_btn)
+        pomo_header.addWidget(self.collapse_sidebar_btn)
 
         # Cartão principal do Pomodoro
         self.pomo_card = QFrame()
@@ -1082,6 +1095,7 @@ class RightSidebar(QFrame):
     def apply_theme(self, p: Palette) -> None:
         self._palette = p
         self.reset_cycles_btn.setIcon(icons.icon("rotate_ccw", p.muted))
+        self.collapse_sidebar_btn.setIcon(icons.icon("sidebar_right", p.muted))
         self.minus_min_btn.setIcon(icons.icon("minus", p.muted))
         self.plus_min_btn.setIcon(icons.icon("plus", p.muted))
         self.reset_btn.setIcon(icons.icon("rotate_ccw", p.muted))
