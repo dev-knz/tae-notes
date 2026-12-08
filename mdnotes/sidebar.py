@@ -338,9 +338,16 @@ class Sidebar(QFrame):
         self.search_input.setFocus()
         self.search_input.selectAll()
 
+    def _selected_item(self) -> QTreeWidgetItem | None:
+        selected = self.tree.selectedItems()
+        if not selected:
+            return None
+        cur = self.tree.currentItem()
+        return cur if cur in selected else selected[0]
+
     def target_directory(self) -> Path:
         """Retorna a subpasta selecionada (ou pasta pai da nota selecionada)."""
-        item = self.tree.currentItem()
+        item = self._selected_item()
         if item is not None:
             path = Path(item.data(0, PATH_ROLE))
             is_dir = bool(item.data(0, IS_DIR_ROLE))
@@ -438,6 +445,11 @@ class Sidebar(QFrame):
             force_expand=bool(query),
             skip_notes=hoisted_pinned,
         )
+
+        if self._current_note is None:
+            self.tree.clearSelection()
+            self.tree.setCurrentIndex(QModelIndex())
+            self.tree.setCurrentItem(None)
 
         self.tree.blockSignals(False)
         self.tree.verticalScrollBar().setValue(scroll)
@@ -654,7 +666,7 @@ class Sidebar(QFrame):
             self.new_folder_btn.setToolTip(f'Nova pasta em "{target.name}"  (Ctrl+Shift+N)')
 
     def _update_item_actions(self) -> None:
-        has_current = self.tree.currentItem() is not None
+        has_current = self._selected_item() is not None
         self.rename_btn.setEnabled(has_current)
         self.delete_btn.setEnabled(has_current)
         self._update_new_folder_tooltip()
