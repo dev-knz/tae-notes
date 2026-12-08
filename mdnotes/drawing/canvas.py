@@ -28,6 +28,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsItem,
+    QGraphicsRectItem,
     QGraphicsScene,
     QGraphicsView,
     QMenu,
@@ -214,6 +215,7 @@ class DrawingCanvas(QGraphicsView):
         self._selected_image_id: str | None = None
         self._content_bottom = 0.0
         self._current_page_index = 0
+        self._search_highlight_items: list[QGraphicsRectItem] = []
 
         # Estado de interação
         self.is_tablet_active = False
@@ -599,6 +601,85 @@ class DrawingCanvas(QGraphicsView):
         pi = self._pages[idx]
         target_y = pi.pos().y() + min(pi.page.height / 2.0, self.viewport().height() / max(2.0 * self.scale_factor, 1e-6))
         self.centerOn(pi.page.width / 2.0, target_y)
+        self._emit_current_page(force=True)
+
+    @property
+    def pdf_cache(self) -> PdfDocumentCache:
+        return self._pdf_cache
+
+    @property
+    def base_dir(self) -> Path | None:
+        return self._base_dir
+
+    def page_nav_infos(self) -> list:
+        """Retorna metadados leves das páginas para o painel de navegação (`pdf_nav.py`)."""
+        from ..pdf_nav import PageNavInfo
+
+        infos: list[PageNavInfo] = []
+        for idx, pi in enumerate(self._pages):
+            pid = pi.page_id
+            has_annot = bool(self._page_strokes.get(pid)) or any(
+                p == pid for p in self._image_page.values()
+            )
+            bg = pi.page.background if pi.page.background is not None else self._background
+            bg_col = pi.page.background_color if pi.page.background_color is not None else self._background_color
+            infos.append(
+                PageNavInfo(
+                    index=idx,
+                    page_id=pid,
+                    is_pdf=pi.is_pdf,
+                    pdf_path=pi.page.pdf_path,
+                    pdf_page_index=pi.page.pdf_page_index,
+                    width=pi.page.width,
+                    height=pi.page.height,
+                    background=bg,
+                    background_color=None if pi.is_pdf else bg_col,
+                    has_annotations=has_annot,
+                )
+            )
+        return infos
+
+    def clear_search_highlights(self) -> None:
+        for item in self._search_highlight_items:
+            if item.scene() is self._scene:
+                self._scene.removeItem(item)
+        self._search_highlight_items.clear()
+
+    def set_search_highlights(self, matches: list, active_index: int = -1) -> None:
+        """Destaca ocorrências de busca no PDF diretamente sobre a cena."""
+        self.clear_search_highlights()
+        if not matches or not self._pages:
+            return
+        for idx, match in enumerate(matches):
+            if not (0 <= match.page_index < len(self._pages)):
+                continue
+            pi = self._pages[match.page_index]
+            nx0, ny0, nx1, ny1 = match.rect_norm
+            x = pi.pos().x() + nx0 * pi.page.width
+            y = pi.pos().y() + ny0 * pi.page.height
+            w = max(2.0, (nx1 - nx0) * pi.page.width)
+            h = max(2.0, (ny1 - ny0) * pi.page.height)
+            rect_item = QGraphicsRectItem(QRectF(x - 2.0, y - 1.5, w + 4.0, h + 3.0))
+            is_active = idx == active_index
+            if is_active:
+                rect_item.setBrush(QColor(255, 196, 0, 120))
+                rect_item.setPen(QPen(QColor(214, 122, 0, 220), 1.8))
+                rect_item.setZValue(901.0)
+            else:
+                rect_item.setBrush(QColor(255, 226, 74, 85))
+                rect_item.setPen(QPen(Qt.PenStyle.NoPen))
+                rect_item.setZValue(900.0)
+            self._scene.addItem(rect_item)
+            self._search_highlight_items.append(rect_item)
+
+    def scroll_to_search_match(self, match) -> None:
+        if not (0 <= match.page_index < len(self._pages)):
+            return
+        pi = self._pages[match.page_index]
+        nx0, ny0, nx1, ny1 = match.rect_norm
+        cx = pi.pos().x() + 0.5 * (nx0 + nx1) * pi.page.width
+        cy = pi.pos().y() + 0.5 * (ny0 + ny1) * pi.page.height
+        self.centerOn(cx, cy)
         self._emit_current_page(force=True)
 
     def _page_stroke_items(self, page_id: str) -> list[StrokeItem]:
@@ -1034,6 +1115,7 @@ class DrawingCanvas(QGraphicsView):
         self._img_drag_mode = None
         self._img_drag_orig_rect = None
         self._scene.clear()
+        self._search_highlight_items.clear()
         self._pages.clear()
         self._pages_by_id.clear()
         self._items.clear()
