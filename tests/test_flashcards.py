@@ -1077,6 +1077,167 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
         widget.overlay.dismiss()
         widget.cleanup()
 
+    def test_card_formatting_shortcuts_study_cloze_and_browser_preview(self) -> None:
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent, QTextCursor
+        from PySide6.QtWidgets import QApplication, QMainWindow
+
+        from mdnotes import theme
+        from mdnotes.flashcards import FlashcardsWidget
+
+        host = self._track(QMainWindow())
+        host.resize(1000, 680)
+        widget = FlashcardsWidget(workspace=self.ws1, parent=host)
+        host.setCentralWidget(widget)
+        widget.apply_theme(theme.palette(theme.LIGHT))
+        host.show()
+        self._app.processEvents()
+
+        deck = widget.store.create_deck("Biologia")
+        widget.refresh()
+
+        # 1. Testa atalhos Ctrl+B (aplicar e remover), Ctrl+Shift+C (cloze) e botão código multilinha
+        widget.prompt_new_card(deck_id=deck.id)
+        self._app.processEvents()
+
+        widget.overlay.front_edit.setPlainText("A mitocôndria produz ATP.")
+        cursor = widget.overlay.front_edit.textCursor()
+        cursor.setPosition(21)
+        cursor.setPosition(24, QTextCursor.MoveMode.KeepAnchor)  # "ATP"
+        widget.overlay.front_edit.setTextCursor(cursor)
+
+        ctrl_b = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_B, Qt.KeyboardModifier.ControlModifier)
+        QApplication.sendEvent(widget.overlay.front_edit, ctrl_b)
+        self.assertEqual(widget.overlay.front_edit.toPlainText(), "A mitocôndria produz **ATP**.")
+
+        # Selecionar o trecho já formatado e pressionar Ctrl+B novamente remove os marcadores
+        cursor = widget.overlay.front_edit.textCursor()
+        cursor.setPosition(21)
+        cursor.setPosition(28, QTextCursor.MoveMode.KeepAnchor)  # "**ATP**"
+        widget.overlay.front_edit.setTextCursor(cursor)
+        QApplication.sendEvent(widget.overlay.front_edit, ctrl_b)
+        self.assertEqual(widget.overlay.front_edit.toPlainText(), "A mitocôndria produz ATP.")
+
+        # Aplica Cloze via Ctrl+Shift+C em "mitocôndria" e negrito via botão em "ATP"
+        cursor = widget.overlay.front_edit.textCursor()
+        cursor.setPosition(2)
+        cursor.setPosition(13, QTextCursor.MoveMode.KeepAnchor)  # "mitocôndria"
+        widget.overlay.front_edit.setTextCursor(cursor)
+        ctrl_shift_c = QKeyEvent(
+            QEvent.Type.KeyPress,
+            Qt.Key.Key_C,
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+        )
+        QApplication.sendEvent(widget.overlay.front_edit, ctrl_shift_c)
+        self.assertEqual(
+            widget.overlay.front_edit.toPlainText(),
+            "A {{c1::mitocôndria}} produz ATP.",
+        )
+
+        # Define frente com dica no cloze e verso com código, destaque e lista
+        widget.overlay.front_edit.setPlainText("A {{c1::mitocôndria::organela}} produz **ATP**.")
+        widget.overlay.back_edit.setPlainText(
+            "Função ==principal==:\n- Respiração celular\n- `C6H12O6 + O2`\n```\nATP >= 30\n```"
+        )
+        self.assertTrue(widget.overlay.submit_card())
+
+        # 2. Revisão: antes de revelar, cloze mostra [organela] e oculta "mitocôndria"
+        widget.start_study(deck.id)
+        self._app.processEvents()
+        self.assertEqual(widget.front_label.textFormat(), Qt.TextFormat.RichText)
+        self.assertIn("[organela]", widget.front_label.text())
+        self.assertNotIn("mitocôndria", widget.front_label.text())
+        self.assertIn("<b>ATP</b>", widget.front_label.text())
+
+        # Após revelar, cloze exibe "mitocôndria" e verso renderiza lista, código e bloco <pre> escapado
+        widget.reveal_answer()
+        self._app.processEvents()
+        self.assertIn("mitocôndria", widget.front_label.text())
+        self.assertNotIn("[organela]", widget.front_label.text())
+        self.assertEqual(widget.back_label.textFormat(), Qt.TextFormat.RichText)
+        self.assertIn("<ul", widget.back_label.text())
+        self.assertIn("<code", widget.back_label.text())
+        self.assertIn("<pre", widget.back_label.text())
+        self.assertIn("ATP &gt;= 30", widget.back_label.text())
+
+        # Tema escuro re-renderiza sem erros
+        widget.apply_theme(theme.palette(theme.DARK))
+        host.grab()
+
+        # 3. Gerenciador mostra resumo limpo sem sintaxe bruta ({{c1:: / ** / ==)
+        widget.show_browser(deck.id)
+        self._app.processEvents()
+        self.assertEqual(
+            widget.browser_page.cards_table.item(0, 0).text(),
+            "A mitocôndria produz ATP.",
+        )
+        self.assertNotIn("==", widget.browser_page.cards_table.item(0, 1).text())
+        self.assertNotIn("```", widget.browser_page.cards_table.item(0, 1).text())
+
+        widget.cleanup()
+
+
+class CardFormattingTests(unittest.TestCase):
+    def test_detection_escaping_markdown_lists_code_and_cloze(self) -> None:
+        from mdnotes import theme
+        from mdnotes.flashcards import (
+            has_card_formatting,
+            render_card_html,
+            strip_card_formatting,
+        )
+
+        # Texto puro e fórmulas com '*' cercado por espaços NÃO ativam RichText
+        self.assertFalse(has_card_formatting("Segunda lei de Newton?"))
+        self.assertFalse(has_card_formatting("F = m * a"))
+        self.assertFalse(has_card_formatting("2 * 3 * 4 = 24"))
+
+        # Sintaxes suportadas ativam formatação
+        for sample in (
+            "**negrito**",
+            "*itálico*",
+            "~~riscado~~",
+            "==destaque==",
+            "`O(n log n)`",
+            "{{c1::resposta}}",
+            "- item 1",
+            "1. passo 1",
+            "```\nx = 1\n```",
+        ):
+            self.assertTrue(has_card_formatting(sample), f"Falhou em detectar: {sample}")
+
+        # Escapa HTML malicioso e preserva '*' dentro de código inline
+        rendered = render_card_html(
+            "<script>alert(1)</script> **a < b** *it* ~~old~~ `x * y`",
+            palette=theme.palette(theme.LIGHT),
+        )
+        self.assertNotIn("<script>", rendered)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rendered)
+        self.assertIn("<b>a &lt; b</b>", rendered)
+        self.assertIn("<i>it</i>", rendered)
+        self.assertIn("<s>old</s>", rendered)
+        self.assertIn("x * y</code>", rendered)
+
+        # Cloze sem dica -> […] antes de revelar e resposta depois
+        hidden = render_card_html(
+            "Capital: {{c1::Brasília}}",
+            palette=theme.palette(theme.DARK),
+            reveal_cloze=False,
+        )
+        shown = render_card_html(
+            "Capital: {{c1::Brasília}}",
+            palette=theme.palette(theme.DARK),
+            reveal_cloze=True,
+        )
+        self.assertIn("[…]", hidden)
+        self.assertNotIn("Brasília", hidden)
+        self.assertIn("Brasília", shown)
+
+        # strip_card_formatting limpa todos os marcadores
+        self.assertEqual(
+            strip_card_formatting("**Frente** com `código`, ==destaque== e {{c1::cloze::dica}}"),
+            "Frente com código, destaque e cloze",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
