@@ -709,12 +709,24 @@ class Sidebar(QFrame):
 
         QTimer.singleShot(0, emit)
 
-    def _show_context_menu(self, pos) -> None:
+    def _build_context_menu(self, pos) -> QMenu:
         item = self.tree.itemAt(pos)
         menu = QMenu(self)
-        target_dir = self._root_folder or Path.home()
+        root_dir = self._root_folder or Path.home()
 
-        if item is not None:
+        if item is None:
+            new_folder = menu.addAction(self._icon("folder_plus"), "Nova pasta")
+            new_folder.triggered.connect(lambda: self.newFolderRequested.emit(root_dir))
+
+            new_note = menu.addAction(self._icon("plus"), "Nova nota")
+            new_note.triggered.connect(lambda: self.newNoteRequested.emit(root_dir))
+
+            new_draw = menu.addAction(self._icon("pen"), "Novo desenho")
+            new_draw.triggered.connect(lambda: self.newDrawingRequested.emit(root_dir))
+
+            new_inf = menu.addAction(self._icon("infinity"), "Quadro infinito")
+            new_inf.triggered.connect(lambda: self.newInfiniteDrawingRequested.emit(root_dir))
+        else:
             path = Path(item.data(0, PATH_ROLE))
             is_dir = bool(item.data(0, IS_DIR_ROLE))
             target_dir = path if is_dir else path.parent
@@ -741,17 +753,20 @@ class Sidebar(QFrame):
             delete.triggered.connect(lambda: self.deleteRequested.emit(path))
             menu.addSeparator()
 
-        new_note = menu.addAction(self._icon("plus"), "Nova nota aqui")
-        new_note.triggered.connect(lambda: self.newNoteRequested.emit(target_dir))
+            new_note = menu.addAction(self._icon("plus"), "Nova nota aqui")
+            new_note.triggered.connect(lambda: self.newNoteRequested.emit(target_dir))
 
-        new_draw = menu.addAction(self._icon("pen"), "Novo desenho aqui")
-        new_draw.triggered.connect(lambda: self.newDrawingRequested.emit(target_dir))
+            new_draw = menu.addAction(self._icon("pen"), "Novo desenho aqui")
+            new_draw.triggered.connect(lambda: self.newDrawingRequested.emit(target_dir))
 
-        new_inf = menu.addAction(self._icon("infinity"), "Novo quadro infinito aqui")
-        new_inf.triggered.connect(lambda: self.newInfiniteDrawingRequested.emit(target_dir))
+            new_inf = menu.addAction(self._icon("infinity"), "Novo quadro infinito aqui")
+            new_inf.triggered.connect(lambda: self.newInfiniteDrawingRequested.emit(target_dir))
 
-        new_sub = menu.addAction(self._icon("folder_plus"), "Nova subpasta")
-        new_sub.triggered.connect(lambda: self.newFolderRequested.emit(target_dir))
+            new_sub = menu.addAction(self._icon("folder_plus"), "Nova subpasta")
+            new_sub.triggered.connect(lambda: self.newFolderRequested.emit(target_dir))
+
+            new_root_folder = menu.addAction(self._icon("folder_plus"), "Nova pasta na raiz")
+            new_root_folder.triggered.connect(lambda: self.newFolderRequested.emit(root_dir))
 
         if self._current_note is not None and not storage.is_drawing(self._current_note):
             menu.addSeparator()
@@ -768,6 +783,10 @@ class Sidebar(QFrame):
             )
             clean_act.triggered.connect(self.cleanAssetsRequested)
 
+        return menu
+
+    def _show_context_menu(self, pos) -> None:
+        menu = self._build_context_menu(pos)
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def eventFilter(self, obj, event) -> bool:
