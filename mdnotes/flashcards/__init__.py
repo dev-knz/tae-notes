@@ -29,6 +29,7 @@ from .store import (
     FlashcardStore,
     FlashcardStoreError,
 )
+from .widget import CardEditorDialog, FlashcardsWidget
 
 __all__ = [
     "CARD_STATES",
@@ -46,9 +47,11 @@ __all__ = [
     "STATE_RELEARNING",
     "STATE_REVIEW",
     "Card",
+    "CardEditorDialog",
     "Deck",
     "FlashcardStore",
     "FlashcardStoreError",
+    "FlashcardsWidget",
     "Rating",
     "ScheduleState",
     "format_interval",
