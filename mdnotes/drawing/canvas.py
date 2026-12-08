@@ -217,6 +217,7 @@ class DrawingCanvas(QGraphicsView):
 
         # Estado de interação
         self.is_tablet_active = False
+        self._tablet_pressure_started = False
         self._last_tablet_ts = 0.0
         self._mouse_drawing = False
         self._temp_eraser = False
@@ -1362,8 +1363,14 @@ class DrawingCanvas(QGraphicsView):
             x, y, fp = raw_x, raw_y, eff_p
 
         lx, ly, _ = item.stroke.points[-1]
-        min_dist = min(MIN_POINT_DISTANCE, MIN_POINT_DISTANCE / max(self.scale_factor, 1.0))
-        if (x - lx) ** 2 + (y - ly) ** 2 < min_dist * min_dist:
+        dx = x - lx
+        dy = y - ly
+        dist_sq = dx * dx + dy * dy
+        if len(item.stroke.points) >= 3:
+            min_dist = min(MIN_POINT_DISTANCE, MIN_POINT_DISTANCE / max(self.scale_factor, 1.0))
+            if dist_sq < min_dist * min_dist:
+                return
+        elif dist_sq <= 1e-6:
             return
         item.add_point(x, y, fp)
         self._maybe_grow_single_blank_page(pi, y)
@@ -2338,51 +2345,81 @@ class DrawingCanvas(QGraphicsView):
         self._last_tablet_ts = time.monotonic()
         etype = event.type()
         pos = event.position()
+        pressure = float(event.pressure())
         if etype == QTabletEvent.Type.TabletPress:
-            self.is_tablet_active = True
             self.setFocus()
+            if self.is_tablet_active and self._tablet_pressure_started:
+                # Traço já iniciado no primeiro contato (TabletMove com pressure > 0):
+                # promove para estado pressionado sem reiniciar nem perder os primeiros milímetros.
+                self._tablet_pressure_started = False
+                self._continue_interaction(pos, pressure)
+                return
+            self.is_tablet_active = True
+            self._tablet_pressure_started = False
             self._temp_eraser = self._is_tablet_eraser(event)
             self._temp_pan = self._is_tablet_side_pan(event)
-            self._begin_interaction(pos, event.pressure())
+            self._begin_interaction(pos, pressure)
         elif etype == QTabletEvent.Type.TabletMove:
-            if self.is_tablet_active:
-                if not self._temp_pan:
-                    want_eraser = self._is_tablet_eraser(event)
-                    if want_eraser and not self._temp_eraser and self._tool != TOOL_ERASER:
-                        if self._laser_active:
-                            self.end_laser()
-                        elif self._current is not None:
-                            if len(self._current.stroke.points) <= 2:
-                                self._hold_timer.stop()
-                                self._scene.removeItem(self._current)
-                                self._current = None
-                                self._active_page = None
-                                self._one_euro = None
-                                self._width_modulator = None
-                                self._raw_points = []
-                                self.strokeEnded.emit()
-                            else:
-                                self.end_stroke()
-                        self._temp_eraser = True
-                        self._erasing = True
-                        self._erased = []
-                        self._erased_pages_accum = {}
+            if not self.is_tablet_active:
+                # Garantia explícita contra hover no ar: pressure == 0.0 nunca inicia traço.
+                if not (pressure > 0.0):
+                    return
+                # Qualquer contato físico real (pressure > 0.0, ex.: 0.005) inicia o traço imediatamente.
+                self.is_tablet_active = True
+                self._tablet_pressure_started = True
+                self.setFocus()
+                self._temp_eraser = self._is_tablet_eraser(event)
+                self._temp_pan = self._is_tablet_side_pan(event)
+                self._begin_interaction(pos, pressure)
+                return
+            if (
+                self._tablet_pressure_started
+                and not (pressure > 0.0)
+                and event.buttons() == Qt.MouseButton.NoButton
+            ):
+                # Contato leve encerrado sem ter disparado TabletPress/TabletRelease: finaliza o traço.
+                self._end_interaction()
+                self.is_tablet_active = False
+                self._tablet_pressure_started = False
+                return
+            if not self._temp_pan:
+                want_eraser = self._is_tablet_eraser(event)
+                if want_eraser and not self._temp_eraser and self._tool != TOOL_ERASER:
+                    if self._laser_active:
+                        self.end_laser()
+                    elif self._current is not None:
+                        if len(self._current.stroke.points) <= 2:
+                            self._hold_timer.stop()
+                            self._scene.removeItem(self._current)
+                            self._current = None
+                            self._active_page = None
+                            self._one_euro = None
+                            self._width_modulator = None
+                            self._raw_points = []
+                            self.strokeEnded.emit()
+                        else:
+                            self.end_stroke()
+                    self._temp_eraser = True
+                    self._erasing = True
+                    self._erased = []
+                    self._erased_pages_accum = {}
+                    self._last_erase_pos = None
+                elif not want_eraser and self._temp_eraser and self._tool != TOOL_ERASER:
+                    self._temp_eraser = False
+                    if self._erasing:
+                        self._erasing = False
                         self._last_erase_pos = None
-                    elif not want_eraser and self._temp_eraser and self._tool != TOOL_ERASER:
-                        self._temp_eraser = False
-                        if self._erasing:
-                            self._erasing = False
-                            self._last_erase_pos = None
-                            erased, self._erased = self._erased, []
-                            erased_pages, self._erased_pages_accum = self._erased_pages_accum, {}
-                            if erased:
-                                self._last_erased_pages = erased_pages
-                                self.strokesErased.emit(erased)
-                self._continue_interaction(pos, event.pressure())
+                        erased, self._erased = self._erased, []
+                        erased_pages, self._erased_pages_accum = self._erased_pages_accum, {}
+                        if erased:
+                            self._last_erased_pages = erased_pages
+                            self.strokesErased.emit(erased)
+            self._continue_interaction(pos, pressure)
         elif etype == QTabletEvent.Type.TabletRelease:
             if self.is_tablet_active:
                 self._end_interaction()
             self.is_tablet_active = False
+            self._tablet_pressure_started = False
 
     def _mouse_blocked(self) -> bool:
         return self.is_tablet_active or (time.monotonic() - self._last_tablet_ts) < TABLET_MOUSE_GUARD_S

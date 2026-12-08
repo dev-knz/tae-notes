@@ -765,14 +765,27 @@ class PenSettings:
         return cls.from_dict(parsed)
 
 
+SOFT_PRESSURE_CONTACT_FLOOR = 0.42  # piso efetivo em curva macia (-50): largura mínima ~0.51 da nominal
+
+
+def _soft_pressure_floor(curva_gamma: float) -> float:
+    """Piso mínimo de pressão efetiva quando `curva_gamma < 0` (curva macia); 0.0 para neutra/firme."""
+    clamped = max(-50.0, min(50.0, float(curva_gamma)))
+    if clamped >= 0.0:
+        return 0.0
+    return SOFT_PRESSURE_CONTACT_FLOOR * (-clamped / 50.0)
+
+
 def gamma_from_curve(curva_gamma: float) -> float:
     """Converte dureza [-50, +50] no expoente gamma de p^gamma.
 
-    -50 (mais macia) -> gamma ≈ 0.35 (atinge espessura máxima com pouca força)
-      0 (neutra)     -> gamma = 1.00 (resposta linear)
-    +50 (mais firme) -> gamma ≈ 2.83 (exige mais pressão para engrossar o traço)
+    -50 (mais macia) -> gamma = 0.125 (curva côncava responsiva para toques leves)
+      0 (neutra)     -> gamma = 1.00  (resposta linear)
+    +50 (mais firme) -> gamma ≈ 2.83  (exige mais pressão para engrossar o traço)
     """
     clamped = max(-50.0, min(50.0, float(curva_gamma)))
+    if clamped < 0.0:
+        return 2.0 ** (clamped / (50.0 / 3.0))
     return 2.0 ** (clamped / (50.0 / 1.5))
 
 
@@ -780,14 +793,19 @@ def apply_pressure_curve(raw_pressure: float, sensitivity: float, curva_gamma: f
     """Calcula a pressão efetiva em [0, 1] após curva p^gamma e sensibilidade [0, 100].
 
     Com sensibilidade 0%, retorna sempre 1.0 (traço uniforme estilo monoline).
-    Com sensibilidade 100%, retorna p^gamma (variação máxima entre fino e grosso).
+    Com sensibilidade 100%, retorna p^gamma; quando `curva_gamma < 0` ("Macia"), aplica piso mínimo
+    de contato e curva côncava mais responsiva, preservando intactas as curvas Neutra (0) e Firme (> 0).
     """
     p = max(0.0, min(1.0, float(raw_pressure)))
     s = max(0.0, min(100.0, float(sensitivity))) / 100.0
     if s <= 0.0:
         return 1.0
     gamma = gamma_from_curve(curva_gamma)
-    curved = (p ** gamma) if p > 0.0 else 0.0
+    if p <= 0.0:
+        curved = 0.0
+    else:
+        floor = _soft_pressure_floor(curva_gamma)
+        curved = floor + (1.0 - floor) * (p ** gamma)
     return (1.0 - s) + s * curved
 
 
@@ -903,13 +921,17 @@ class StrokeWidthModulator:
         self._last_t = ts
         self._sample_count += 1
 
-        if 0.001 < raw_p < 0.999:
+        if 0.0 < raw_p < 0.999:
             self._has_real_pressure = True
 
         if self._has_real_pressure:
             p_curve = apply_pressure_curve(raw_p, self.sensitivity, self.curva_gamma)
             vel_factor = velocity_attenuation(self._smooth_speed, self.sensitivity, VELOCITY_MAX_ATTENUATION)
             target = p_curve * vel_factor
+            if raw_p > 0.0 and self.curva_gamma < 0.0:
+                s = self.sensitivity / 100.0
+                min_eff = (1.0 - s) + s * _soft_pressure_floor(self.curva_gamma)
+                target = max(min_eff, target)
         else:
             base_p = apply_pressure_curve(VELOCITY_FALLBACK_BASE_PRESSURE, self.sensitivity, self.curva_gamma)
             entry_factor = (1.0 - 0.14 * (self.sensitivity / 100.0)) if self._sample_count == 1 else 1.0

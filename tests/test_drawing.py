@@ -173,6 +173,32 @@ class DrawingModelAndStorageTests(unittest.TestCase):
         self.assertGreater(soft, neutral)
         self.assertGreater(neutral, firm)
 
+    def test_soft_pressure_curve_light_touch_and_floor(self) -> None:
+        base_w = 4.0
+        # Curva Macia (-50) com sensibilidade padrão (75%): toque leve (0.01 e 0.05) entrega ~80-90% da espessura
+        for p in (0.01, 0.05):
+            eff = apply_pressure_curve(p, sensitivity=75, curva_gamma=-50)
+            ratio = segment_width_for_pressure(base_w, eff) / base_w
+            self.assertGreaterEqual(ratio, 0.80)
+            self.assertLessEqual(ratio, 0.92)
+
+        # Mesmo em sensibilidade 100% e toque mínimo > 0, largura respeita piso elevado (~0.45-0.55+)
+        eff_tiny = apply_pressure_curve(1e-4, sensitivity=100, curva_gamma=-50)
+        self.assertGreaterEqual(segment_width_for_pressure(base_w, eff_tiny) / base_w, 0.45)
+        eff_05 = apply_pressure_curve(0.05, sensitivity=100, curva_gamma=-50)
+        ratio_05 = segment_width_for_pressure(base_w, eff_05) / base_w
+        self.assertGreaterEqual(ratio_05, 0.80)
+        self.assertLessEqual(ratio_05, 0.90)
+
+        # Curvas Neutra (0), Firme (> 0) e monoline (sens=0) permanecem intactas
+        self.assertAlmostEqual(apply_pressure_curve(0.05, sensitivity=100, curva_gamma=0), 0.05, places=6)
+        self.assertAlmostEqual(
+            apply_pressure_curve(0.05, sensitivity=100, curva_gamma=50),
+            0.05 ** (2.0 ** 1.5),
+            places=6,
+        )
+        self.assertAlmostEqual(apply_pressure_curve(0.01, sensitivity=0, curva_gamma=-50), 1.0, places=6)
+
     def test_ema_and_chaikin_smoothing_reduce_tremor(self) -> None:
         self.assertEqual(ema_step(10.0, 20.0, 50.0, 80.0, smoothing=0), (50.0, 80.0))
         ex, ey = ema_step(10.0, 20.0, 50.0, 80.0, smoothing=100)
@@ -435,6 +461,62 @@ class DrawingCanvasTests(unittest.TestCase):
             soft_item.segment_width(soft_stroke.points[2][2]),
             firm_item.segment_width(firm_stroke.points[2][2]),
         )
+
+    def test_tablet_light_contact_starts_immediately_and_hover_never_draws(self) -> None:
+        c = self.canvas
+        c.set_pen_settings(PenSettings(espessura=4.0, sensibilidade_pressao=75, curva_gamma=-50, suavizacao=0))
+        before = len(self.added)
+
+        # 1. Hover no ar (TabletMove com pressure == 0.0 e sem botão) NUNCA dispara traço
+        for i in range(6):
+            c.tabletEvent(
+                _tablet_event(
+                    QEvent.Type.TabletMove,
+                    120.0 + i * 15.0,
+                    140.0 + i * 5.0,
+                    0.0,
+                    button=Qt.MouseButton.NoButton,
+                )
+            )
+        self.assertFalse(c.is_tablet_active)
+        self.assertFalse(c.has_active_stroke)
+        self.assertEqual(len(self.added), before)
+
+        # 2. Contato físico baixíssimo (pressure = 0.005) em TabletMove inicia imediatamente
+        #    e preserva micro-movimentos iniciais (< MIN_POINT_DISTANCE) sem descartar o início
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 140.0, 180.0, 0.005, button=Qt.MouseButton.NoButton))
+        self.assertTrue(c.is_tablet_active)
+        self.assertTrue(c.has_active_stroke)
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 140.3, 180.2, 0.01, button=Qt.MouseButton.NoButton))
+        self.assertIsNotNone(c._current)
+        assert c._current is not None
+        self.assertGreaterEqual(len(c._current.stroke.points), 2)
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 156.0, 184.0, 0.05, button=Qt.MouseButton.NoButton))
+        # Levantar a caneta (pressure = 0.0 sem clique) encerra o traço iniciado por pressão leve
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 158.0, 184.0, 0.0, button=Qt.MouseButton.NoButton))
+        self.assertFalse(c.is_tablet_active)
+        self.assertFalse(c.has_active_stroke)
+        self.assertEqual(len(self.added), before + 1)
+
+        light_stroke = self.added[-1]
+        light_item = c._items[light_stroke.id]
+        self.assertGreaterEqual(len(light_stroke.points), 3)
+        for _x, _y, eff_p in light_stroke.points:
+            ratio = light_item.segment_width(eff_p) / light_stroke.width
+            self.assertGreaterEqual(ratio, 0.78)
+
+        # 3. Transição contínua: contato leve via TabletMove seguido de TabletPress e TabletRelease
+        #    gera exatamente 1 traço sem perder o ponto inicial
+        before_handoff = len(self.added)
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 200.0, 240.0, 0.01, button=Qt.MouseButton.NoButton))
+        self.assertTrue(c.has_active_stroke)
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 200.3, 240.2, 0.05))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 230.0, 246.0, 0.15))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 230.0, 246.0, 0.0))
+        self.assertFalse(c.is_tablet_active)
+        self.assertFalse(c.has_active_stroke)
+        self.assertEqual(len(self.added), before_handoff + 1)
+        self.assertGreaterEqual(len(self.added[-1].points), 3)
 
     def test_canvas_ema_and_chaikin_stabilization(self) -> None:
         c = self.canvas

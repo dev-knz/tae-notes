@@ -20,6 +20,7 @@ from mdnotes.drawing_model import (
     StrokeWidthModulator,
     catmull_rom_smooth_points,
     ema_step,
+    segment_width_for_pressure,
     smooth_stroke_points,
     velocity_attenuation,
 )
@@ -254,6 +255,22 @@ class OneEuroAndCatmullRomTests(unittest.TestCase):
         for i in range(10):
             self.assertEqual(mono.update(i * 20.0, 0.0, 0.0, timestamp=i * 0.01), 1.0)
             self.assertEqual(hl.update(i * 20.0, 0.0, 0.2, timestamp=i * 0.01), 1.0)
+
+        # 6. Curva Macia (-50): toques leves (0.01 e 0.05) entregam ~80-90% da espessura
+        #    e mantêm piso mínimo mesmo em velocidade alta
+        for light_p in (0.01, 0.05):
+            soft_slow = StrokeWidthModulator(sensitivity=75, curva_gamma=-50)
+            soft_fast = StrokeWidthModulator(sensitivity=100, curva_gamma=-50)
+            for i in range(20):
+                p_slow = soft_slow.update(10.0 + i * 0.5, 10.0, light_p, timestamp=i * 0.01)
+                p_fast = soft_fast.update(10.0 + i * 22.0, 10.0, light_p, timestamp=i * 0.01)
+            self.assertTrue(soft_slow.has_real_pressure)
+            self.assertTrue(soft_fast.has_real_pressure)
+            ratio_slow = segment_width_for_pressure(4.0, p_slow) / 4.0
+            ratio_fast = segment_width_for_pressure(4.0, p_fast) / 4.0
+            self.assertGreaterEqual(ratio_slow, 0.80)
+            self.assertLessEqual(ratio_slow, 0.92)
+            self.assertGreaterEqual(ratio_fast, 0.50)
 
     def test_high_freq_tablet_capture_and_stroke_item_cache_lifecycle(self) -> None:
         canvas = DrawingCanvas(use_opengl=False)
