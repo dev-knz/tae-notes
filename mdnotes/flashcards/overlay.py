@@ -93,6 +93,16 @@ class _AdaptiveStackedWidget(QStackedWidget):
         cur = self.currentWidget()
         return cur.minimumSizeHint() if cur is not None else super().minimumSizeHint()
 
+    def hasHeightForWidth(self) -> bool:
+        cur = self.currentWidget()
+        return cur.hasHeightForWidth() if cur is not None else super().hasHeightForWidth()
+
+    def heightForWidth(self, width: int) -> int:
+        cur = self.currentWidget()
+        if cur is not None and cur.hasHeightForWidth():
+            return cur.heightForWidth(width)
+        return self.sizeHint().height()
+
 
 class FlashcardModalOverlay(QWidget):
     """Overlay modal in-window reutilizável (editor de card, prompt de texto, confirmação e aviso)."""
@@ -147,11 +157,11 @@ class FlashcardModalOverlay(QWidget):
 
         self.panel = QFrame(self)
         self.panel.setObjectName("FlashcardsModalPanel")
-        self.panel.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.panel.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Maximum)
 
         panel_layout = QVBoxLayout(self.panel)
-        panel_layout.setContentsMargins(20, 16, 20, 18)
-        panel_layout.setSpacing(12)
+        panel_layout.setContentsMargins(20, 18, 20, 18)
+        panel_layout.setSpacing(14)
 
         # Cabeçalho comum (título + botão fechar)
         hdr = QHBoxLayout()
@@ -173,7 +183,7 @@ class FlashcardModalOverlay(QWidget):
         panel_layout.addLayout(hdr)
 
         self.pages = _AdaptiveStackedWidget(self.panel)
-        self.pages.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.pages.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self.pages.addWidget(self._build_card_page())
         self.pages.addWidget(self._build_text_page())
         self.pages.addWidget(self._build_confirm_page())
@@ -389,17 +399,24 @@ class FlashcardModalOverlay(QWidget):
     def _build_confirm_page(self) -> QWidget:
         page = QWidget(self.panel)
         page.setObjectName("FlashcardsCardInner")
+        page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(14)
 
         self.confirm_message_label = QLabel("", page)
         self.confirm_message_label.setObjectName("FlashcardsCardAnswer")
         self.confirm_message_label.setWordWrap(True)
+        self.confirm_message_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        )
+        self.confirm_message_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
         layout.addWidget(self.confirm_message_label)
 
         btn_row = QHBoxLayout()
-        btn_row.setContentsMargins(0, 6, 0, 0)
+        btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(8)
         btn_row.addStretch(1)
 
@@ -467,13 +484,18 @@ class FlashcardModalOverlay(QWidget):
         for idx in range(self.pages.count()):
             page = self.pages.widget(idx)
             if idx == page_index:
-                page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                page.setMinimumHeight(0)
+                page.setMaximumHeight(16777215)
+                page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
             else:
                 page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+                page.setMinimumHeight(0)
+                page.setMaximumHeight(0)
 
         self.pages.setCurrentIndex(page_index)
         self._update_panel_dimensions(page_index)
         self.show()
+        self._update_panel_dimensions(page_index)
         self.raise_()
         focus_widget.setFocus()
 
@@ -489,10 +511,20 @@ class FlashcardModalOverlay(QWidget):
             self.panel.setFixedWidth(target_w)
             self.panel.setMinimumHeight(0)
             self.panel.setMaximumHeight(16777215)
+
+        cur_page = self.pages.currentWidget()
+        if cur_page is not None and cur_page.layout() is not None:
+            cur_page.layout().invalidate()
+            cur_page.adjustSize()
+        if self.pages.layout() is not None:
+            self.pages.layout().invalidate()
+        if self.panel.layout() is not None:
+            self.panel.layout().invalidate()
         self.pages.updateGeometry()
         self.panel.updateGeometry()
         self.panel.adjustSize()
         if self.layout() is not None:
+            self.layout().invalidate()
             self.layout().activate()
 
     def _finish_close(self, *, cancelled: bool) -> None:
