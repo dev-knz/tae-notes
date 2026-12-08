@@ -788,6 +788,150 @@ class AppAndUiTests(unittest.TestCase):
         (bad_dir / "corrompida.ttf").write_bytes(b"not-a-ttf")
         self.assertEqual(theme.load_bundled_fonts(fonts_dir=bad_dir), [])
 
+    def test_sidebar_empty_click_clears_selection_and_creates_in_root(self) -> None:
+        from PySide6.QtCore import QPoint
+
+        sub = storage.create_subfolder(self.root, "Estudos")
+        root_note = storage.create_note(self.root, "Raiz")
+        nested_note = storage.create_note(sub, "Aula")
+
+        sidebar = self._track(Sidebar())
+        sidebar.resize(260, 500)
+        sidebar.set_folder(self.root)
+        sidebar.set_notes(storage.list_notes(self.root), None)
+        sidebar.show()
+        self._app.processEvents()
+
+        # Sem seleção inicial -> aponta para a raiz
+        self.assertEqual(sidebar.target_directory(), self.root)
+        self.assertTrue(sidebar.new_folder_btn.toolTip().startswith("Nova pasta na raiz"))
+
+        # Seleciona a subpasta "Estudos"
+        sub_item = sidebar._item_for(sub)
+        self.assertIsNotNone(sub_item)
+        sidebar.tree.setCurrentItem(sub_item)
+        self._app.processEvents()
+        self.assertEqual(sidebar.target_directory(), sub)
+        self.assertTrue(sidebar.new_folder_btn.toolTip().startswith('Nova pasta em "Estudos"'))
+
+        # Clica com botão esquerdo na área vazia abaixo dos itens da árvore
+        vp = sidebar.tree.viewport()
+        empty_pos = QPoint(10, vp.height() - 10)
+        self.assertFalse(sidebar.tree.indexAt(empty_pos).isValid())
+        press_ev = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(empty_pos),
+            QPointF(vp.mapToGlobal(empty_pos)),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(vp, press_ev)
+        self._app.processEvents()
+
+        self.assertIsNone(sidebar.tree.currentItem())
+        self.assertEqual(sidebar.tree.selectedItems(), [])
+        self.assertEqual(sidebar.target_directory(), self.root)
+        self.assertTrue(sidebar.new_folder_btn.toolTip().startswith("Nova pasta na raiz"))
+
+        # Todos os botões de criação voltam a apontar para a raiz
+        created_folders: list[Path] = []
+        created_notes: list[Path] = []
+        created_drawings: list[Path] = []
+        created_inf: list[Path] = []
+        sidebar.newFolderRequested.connect(created_folders.append)
+        sidebar.newNoteRequested.connect(created_notes.append)
+        sidebar.newDrawingRequested.connect(created_drawings.append)
+        sidebar.newInfiniteDrawingRequested.connect(created_inf.append)
+
+        sidebar.new_folder_btn.click()
+        sidebar.new_btn.click()
+        sidebar.new_drawing_btn.click()
+        sidebar.new_infinite_btn.click()
+
+        self.assertEqual(created_folders, [self.root])
+        self.assertEqual(created_notes, [self.root])
+        self.assertEqual(created_drawings, [self.root])
+        self.assertEqual(created_inf, [self.root])
+
+        # Arquivo na raiz -> tooltip "Nova pasta na raiz"
+        sidebar.select(root_note)
+        self.assertEqual(sidebar.target_directory(), self.root)
+        self.assertTrue(sidebar.new_folder_btn.toolTip().startswith("Nova pasta na raiz"))
+
+        # Arquivo dentro da subpasta -> tooltip 'Nova pasta em "Estudos"'
+        sidebar.select(nested_note)
+        self.assertEqual(sidebar.target_directory(), sub)
+        self.assertTrue(sidebar.new_folder_btn.toolTip().startswith('Nova pasta em "Estudos"'))
+
+    def test_sidebar_context_menu_empty_area_and_new_root_folder_option(self) -> None:
+        from PySide6.QtCore import QPoint
+
+        sub = storage.create_subfolder(self.root, "Projetos")
+        nested_note = storage.create_note(sub, "Plano")
+
+        sidebar = self._track(Sidebar())
+        sidebar.resize(260, 500)
+        sidebar.set_folder(self.root)
+        sidebar.set_notes(storage.list_notes(self.root), nested_note)
+        sidebar.show()
+        self._app.processEvents()
+
+        # Mesmo com item aninhado selecionado, menu na área vazia cria na raiz
+        vp = sidebar.tree.viewport()
+        empty_pos = QPoint(10, vp.height() - 10)
+        self.assertIsNone(sidebar.tree.itemAt(empty_pos))
+
+        folders: list[Path] = []
+        notes: list[Path] = []
+        drawings: list[Path] = []
+        infinites: list[Path] = []
+        sidebar.newFolderRequested.connect(folders.append)
+        sidebar.newNoteRequested.connect(notes.append)
+        sidebar.newDrawingRequested.connect(drawings.append)
+        sidebar.newInfiniteDrawingRequested.connect(infinites.append)
+
+        empty_menu = sidebar._build_context_menu(empty_pos)
+        empty_actions = {act.text(): act for act in empty_menu.actions() if act.text()}
+        for expected in ("Nova pasta", "Nova nota", "Novo desenho", "Quadro infinito"):
+            self.assertIn(expected, empty_actions)
+
+        empty_actions["Nova pasta"].trigger()
+        empty_actions["Nova nota"].trigger()
+        empty_actions["Novo desenho"].trigger()
+        empty_actions["Quadro infinito"].trigger()
+
+        self.assertEqual(folders, [self.root])
+        self.assertEqual(notes, [self.root])
+        self.assertEqual(drawings, [self.root])
+        self.assertEqual(infinites, [self.root])
+
+        # Menu de contexto na pasta "Projetos" oferece "Nova subpasta" e "Nova pasta na raiz"
+        sub_item = sidebar._item_for(sub)
+        self.assertIsNotNone(sub_item)
+        sub_pos = sidebar.tree.visualItemRect(sub_item).center()
+        sub_menu = sidebar._build_context_menu(sub_pos)
+        sub_actions = {act.text(): act for act in sub_menu.actions() if act.text()}
+        self.assertIn("Nova subpasta", sub_actions)
+        self.assertIn("Nova pasta na raiz", sub_actions)
+
+        folders.clear()
+        sub_actions["Nova subpasta"].trigger()
+        sub_actions["Nova pasta na raiz"].trigger()
+        self.assertEqual(folders, [sub, self.root])
+
+        # Menu de contexto em nota aninhada também oferece "Nova pasta na raiz"
+        note_item = sidebar._item_for(nested_note)
+        self.assertIsNotNone(note_item)
+        note_pos = sidebar.tree.visualItemRect(note_item).center()
+        note_menu = sidebar._build_context_menu(note_pos)
+        note_actions = {act.text(): act for act in note_menu.actions() if act.text()}
+        self.assertIn("Nova pasta na raiz", note_actions)
+
+        folders.clear()
+        note_actions["Nova pasta na raiz"].trigger()
+        self.assertEqual(folders, [self.root])
+
 
 if __name__ == "__main__":
     unittest.main()
