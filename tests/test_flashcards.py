@@ -619,6 +619,8 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
         self.assertTrue(fc.overlay.is_open)
         self.assertIs(fc.overlay.parentWidget(), host)
         self.assertEqual(fc.overlay.geometry(), host.rect())
+        self.assertEqual(fc.overlay.panel.width(), 420)
+        self.assertLess(fc.overlay.panel.height(), 260)
         self.assertFalse(isinstance(fc.overlay, QDialog))
         self.assertEqual(
             [w for w in QApplication.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible()],
@@ -634,6 +636,8 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
         fc.new_card_btn.click()
         self._app.processEvents()
         self.assertTrue(fc.overlay.is_open)
+        self.assertEqual(fc.overlay.panel.width(), 520)
+        self.assertGreater(fc.overlay.panel.height(), 360)
         host.resize(1120, 720)
         self._app.processEvents()
         self.assertEqual(fc.overlay.geometry(), host.rect())

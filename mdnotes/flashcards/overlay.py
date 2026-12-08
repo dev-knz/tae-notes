@@ -37,6 +37,18 @@ def _resolve_host(owner: QWidget) -> QWidget:
     return top if top is not None else owner
 
 
+class _AdaptiveStackedWidget(QStackedWidget):
+    """QStackedWidget cujo sizeHint acompanha apenas a página ativa, sem herdar altura de páginas ocultas."""
+
+    def sizeHint(self) -> QSize:
+        cur = self.currentWidget()
+        return cur.sizeHint() if cur is not None else super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        cur = self.currentWidget()
+        return cur.minimumSizeHint() if cur is not None else super().minimumSizeHint()
+
+
 class FlashcardModalOverlay(QWidget):
     """Overlay modal in-window reutilizável (editor de card, prompt de texto, confirmação e aviso)."""
 
@@ -82,9 +94,7 @@ class FlashcardModalOverlay(QWidget):
 
         self.panel = QFrame(self)
         self.panel.setObjectName("FlashcardsModalPanel")
-        self.panel.setMinimumWidth(420)
-        self.panel.setMaximumWidth(540)
-        self.panel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.panel.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
         panel_layout = QVBoxLayout(self.panel)
         panel_layout.setContentsMargins(20, 16, 20, 18)
@@ -109,13 +119,14 @@ class FlashcardModalOverlay(QWidget):
         hdr.addWidget(self.close_btn)
         panel_layout.addLayout(hdr)
 
-        self.pages = QStackedWidget(self.panel)
+        self.pages = _AdaptiveStackedWidget(self.panel)
+        self.pages.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.pages.addWidget(self._build_card_page())
         self.pages.addWidget(self._build_text_page())
         self.pages.addWidget(self._build_confirm_page())
         panel_layout.addWidget(self.pages)
 
-        row.addWidget(self.panel, 1)
+        row.addWidget(self.panel)
         row.addStretch(1)
         outer.addLayout(row)
         outer.addStretch(1)
@@ -308,11 +319,37 @@ class FlashcardModalOverlay(QWidget):
         self._previous_focus = QApplication.focusWidget()
         self._sync_host()
         self.title_label.setText(title)
+
+        for idx in range(self.pages.count()):
+            page = self.pages.widget(idx)
+            if idx == page_index:
+                page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            else:
+                page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+
         self.pages.setCurrentIndex(page_index)
-        self.panel.adjustSize()
+        self._update_panel_dimensions(page_index)
         self.show()
         self.raise_()
         focus_widget.setFocus()
+
+    def _update_panel_dimensions(self, page_index: int) -> None:
+        avail_w = max(320, self._host.width() - 48)
+        if page_index == self._PAGE_CARD:
+            target_w = min(520, avail_w)
+            self.panel.setFixedWidth(target_w)
+            self.panel.setMinimumHeight(0)
+            self.panel.setMaximumHeight(max(480, self._host.height() - 48))
+        else:
+            target_w = min(420, avail_w)
+            self.panel.setFixedWidth(target_w)
+            self.panel.setMinimumHeight(0)
+            self.panel.setMaximumHeight(16777215)
+        self.pages.updateGeometry()
+        self.panel.updateGeometry()
+        self.panel.adjustSize()
+        if self.layout() is not None:
+            self.layout().activate()
 
     def _finish_close(self, *, cancelled: bool) -> None:
         cancel_cb = self._cancel_cb if cancelled else None
@@ -544,6 +581,7 @@ class FlashcardModalOverlay(QWidget):
         if obj is self._host and event.type() == QEvent.Type.Resize:
             self.setGeometry(self._host.rect())
             if self.is_open:
+                self._update_panel_dimensions(self.pages.currentIndex())
                 self.raise_()
         elif event.type() == QEvent.Type.KeyPress and self.is_open:
             key = event.key()
