@@ -828,6 +828,179 @@ QLabel#CalendarDaySubtitle {{
     background: transparent;
 }}
 
+/* ---------- Aba de Flashcards (SM-2) ---------- */
+QWidget#FlashcardsView, QWidget#FlashcardsDecksPage, QWidget#FlashcardsStudyPage {{
+    background: {p.editor_bg};
+}}
+QLabel#FlashcardsTitle {{
+    color: {p.text_strong};
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+    background: transparent;
+}}
+QLabel#FlashcardsSubtitle {{
+    color: {p.muted};
+    font-size: 12px;
+    background: transparent;
+}}
+QPushButton#FlashcardsPrimaryBtn {{
+    background: {p.text_strong};
+    color: {p.input_bg};
+    border: 1px solid {p.text_strong};
+    border-radius: 7px;
+    padding: 6px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+}}
+QPushButton#FlashcardsPrimaryBtn:hover {{
+    background: {p.text};
+    border-color: {p.text};
+}}
+QPushButton#FlashcardsPrimaryBtn:disabled {{
+    background: {p.hover};
+    color: {p.muted};
+    border-color: {p.border};
+}}
+QPushButton#FlashcardsSecondaryBtn {{
+    background: {p.input_bg};
+    color: {p.text};
+    border: 1px solid {p.border};
+    border-radius: 7px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    font-weight: 500;
+}}
+QPushButton#FlashcardsSecondaryBtn:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+    border-color: {p.accent};
+}}
+QFrame#FlashcardsDeckCard {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 12px;
+}}
+QTableWidget#FlashcardsDeckTable {{
+    background: transparent;
+    color: {p.text};
+    border: none;
+    gridline-color: {p.border};
+    font-size: 13px;
+    selection-background-color: {p.hover};
+    selection-color: {p.text_strong};
+}}
+QTableWidget#FlashcardsDeckTable::item {{
+    padding: 6px 10px;
+    border-bottom: 1px solid {p.border};
+}}
+QHeaderView::section {{
+    background: {p.sidebar_bg};
+    color: {p.muted};
+    border: none;
+    border-bottom: 1px solid {p.border};
+    padding: 7px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+}}
+QFrame#FlashcardsStudyCard {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 14px;
+}}
+QLabel#FlashcardsCardFaceLabel {{
+    color: {p.muted};
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    background: transparent;
+}}
+QLabel#FlashcardsCardPrompt {{
+    color: {p.text_strong};
+    font-size: 18px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#FlashcardsCardAnswer {{
+    color: {p.text};
+    font-size: 15px;
+    background: transparent;
+}}
+QLabel#FlashcardsTagBadge {{
+    color: {p.muted};
+    background: {p.hover};
+    border: 1px solid {p.border};
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-family: {MONO_FONT};
+    font-size: 11px;
+}}
+QLabel#FlashcardsCountNew {{
+    color: {'#6fa0d1' if p.name == DARK else '#3f6f9f'};
+    font-family: {MONO_FONT};
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#FlashcardsCountLearn {{
+    color: {'#d99a4e' if p.name == DARK else '#c07a2c'};
+    font-family: {MONO_FONT};
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#FlashcardsCountReview {{
+    color: {'#63ab8f' if p.name == DARK else '#3f846b'};
+    font-family: {MONO_FONT};
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+}}
+QPushButton#FlashcardsRateAgain,
+QPushButton#FlashcardsRateHard,
+QPushButton#FlashcardsRateGood,
+QPushButton#FlashcardsRateEasy {{
+    background: {p.input_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.border};
+    border-radius: 9px;
+    padding: 8px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+    min-width: 108px;
+}}
+QPushButton#FlashcardsRateAgain:hover {{
+    background: {p.hover};
+    border-color: {'#e07a6a' if p.name == DARK else '#c45544'};
+    color: {'#e07a6a' if p.name == DARK else '#c45544'};
+}}
+QPushButton#FlashcardsRateHard:hover {{
+    background: {p.hover};
+    border-color: {'#d99a4e' if p.name == DARK else '#c07a2c'};
+    color: {'#d99a4e' if p.name == DARK else '#c07a2c'};
+}}
+QPushButton#FlashcardsRateGood:hover {{
+    background: {p.hover};
+    border-color: {'#63ab8f' if p.name == DARK else '#3f846b'};
+    color: {'#63ab8f' if p.name == DARK else '#3f846b'};
+}}
+QPushButton#FlashcardsRateEasy:hover {{
+    background: {p.hover};
+    border-color: {'#6fa0d1' if p.name == DARK else '#3f6f9f'};
+    color: {'#6fa0d1' if p.name == DARK else '#3f6f9f'};
+}}
+QPlainTextEdit#FlashcardsEditorField {{
+    background: {p.input_bg};
+    color: {p.text_strong};
+    border: 1px solid {p.border};
+    border-radius: 7px;
+    padding: 6px 8px;
+    font-size: 13px;
+}}
+QPlainTextEdit#FlashcardsEditorField:focus {{
+    border-color: {p.accent};
+}}
+
 /* ---------- Caderno de desenho (.taedraw) ---------- */
 QWidget#DrawingView {{
     background: {p.editor_bg};

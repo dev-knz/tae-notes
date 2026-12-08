@@ -173,6 +173,10 @@ _PATHS: dict[str, str] = {
         '<line x1="9" x2="9" y1="3" y2="18"/>'
         '<line x1="15" x2="15" y1="6" y2="21"/>'
     ),
+    "flashcards": (
+        '<rect x="3" y="7" width="14" height="12" rx="2"/>'
+        '<path d="M7 7V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2"/>'
+    ),
 }
 
 _TEMPLATE = (
