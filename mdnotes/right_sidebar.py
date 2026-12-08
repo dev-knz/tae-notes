@@ -380,15 +380,18 @@ class RightSidebar(QFrame):
         # ---- Seção 1: Pomodoro ----
         self.pomo_title = QLabel("Pomodoro")
         self.pomo_title.setObjectName("PanelTitle")
+        self.pomo_title.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.pomo_title.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pomo_title.setToolTip("Recolher / expandir Pomodoro")
         self.pomo_title.installEventFilter(self)
 
         self.cycle_badge = QLabel("0 ciclos")
         self.cycle_badge.setObjectName("PanelBadge")
+        self.cycle_badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.cycle_badge.setToolTip("Ciclos de foco concluídos")
 
         self.reset_cycles_btn = QToolButton()
+        self.reset_cycles_btn.setFixedSize(24, 24)
         self.reset_cycles_btn.setIconSize(QSize(13, 13))
         self.reset_cycles_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.reset_cycles_btn.setToolTip("Zerar contador de ciclos")
@@ -396,7 +399,7 @@ class RightSidebar(QFrame):
 
         self.pomo_collapse_btn = QToolButton()
         self.pomo_collapse_btn.setObjectName("PomodoroCollapseBtn")
-        self.pomo_collapse_btn.setFixedSize(22, 22)
+        self.pomo_collapse_btn.setFixedSize(24, 24)
         self.pomo_collapse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pomo_collapse_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.pomo_collapse_btn.clicked.connect(self.toggle_pomodoro_collapsed)
@@ -404,7 +407,7 @@ class RightSidebar(QFrame):
         self.collapse_sidebar_btn = QToolButton()
         self.collapse_sidebar_btn.setObjectName("RightSidebarCollapseBtn")
         self.collapse_sidebar_btn.setIconSize(QSize(15, 15))
-        self.collapse_sidebar_btn.setFixedSize(22, 22)
+        self.collapse_sidebar_btn.setFixedSize(24, 24)
         self.collapse_sidebar_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.collapse_sidebar_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.collapse_sidebar_btn.setToolTip(
@@ -412,14 +415,20 @@ class RightSidebar(QFrame):
         )
         self.collapse_sidebar_btn.clicked.connect(self.collapseSidebarRequested.emit)
 
+        pomo_actions = QHBoxLayout()
+        pomo_actions.setContentsMargins(0, 0, 0, 0)
+        pomo_actions.setSpacing(2)
+        pomo_actions.addWidget(self.reset_cycles_btn)
+        pomo_actions.addWidget(self.pomo_collapse_btn)
+        pomo_actions.addWidget(self.collapse_sidebar_btn)
+
         pomo_header = QHBoxLayout()
-        pomo_header.setContentsMargins(14, 12, 10, 8)
-        pomo_header.setSpacing(4)
-        pomo_header.addWidget(self.pomo_title, 1)
+        pomo_header.setContentsMargins(12, 10, 8, 6)
+        pomo_header.setSpacing(6)
+        pomo_header.addWidget(self.pomo_title)
+        pomo_header.addStretch(1)
         pomo_header.addWidget(self.cycle_badge)
-        pomo_header.addWidget(self.reset_cycles_btn)
-        pomo_header.addWidget(self.pomo_collapse_btn)
-        pomo_header.addWidget(self.collapse_sidebar_btn)
+        pomo_header.addLayout(pomo_actions)
 
         # Cartão principal do Pomodoro
         self.pomo_card = QFrame()

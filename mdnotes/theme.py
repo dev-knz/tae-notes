@@ -380,11 +380,14 @@ QLabel#PanelTitle {{
 QLabel#PanelBadge {{
     color: {p.muted};
     font-family: {MONO_FONT};
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 500;
-    padding: 2px 7px;
+    padding: 2px 6px;
     background: {p.hover};
     border-radius: 9px;
+}}
+QToolButton#PomodoroCollapseBtn, QToolButton#RightSidebarCollapseBtn {{
+    padding: 2px;
 }}
 QFrame#SidebarDivider {{
     background: {p.border};
