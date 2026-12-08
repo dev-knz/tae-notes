@@ -1022,6 +1022,36 @@ QTableWidget QPushButton#FlashcardsStudyRowBtn:disabled {{
     color: {'#8a8a86' if p.name == DARK else '#6e6d69'};
     border-color: {'#3a3a38' if p.name == DARK else '#d9d8d3'};
 }}
+QFrame#FlashcardsModalPanel {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 12px;
+}}
+QLabel#FlashcardsModalTitle {{
+    color: {p.text_strong};
+    font-size: 15px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#FlashcardsModalError {{
+    color: {p.danger};
+    font-size: 11.5px;
+    font-weight: 500;
+    background: transparent;
+}}
+QPushButton#FlashcardsDangerBtn {{
+    background-color: {p.danger};
+    color: #ffffff;
+    border: 1px solid {p.danger};
+    border-radius: 7px;
+    padding: 5px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+}}
+QPushButton#FlashcardsDangerBtn:hover {{
+    background-color: {'#eb8d7f' if p.name == DARK else '#9f3d31'};
+    border-color: {'#eb8d7f' if p.name == DARK else '#9f3d31'};
+}}
 
 /* ---------- Caderno de desenho (.taedraw) ---------- */
 QWidget#DrawingView {{
