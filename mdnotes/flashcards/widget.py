@@ -149,6 +149,7 @@ class FlashcardsWidget(QWidget):
             ["Baralho", "Novos", "Aprender", "Revisar", "Total", "Ações"]
         )
         self.deck_table.verticalHeader().setVisible(False)
+        self.deck_table.verticalHeader().setDefaultSectionSize(44)
         self.deck_table.setShowGrid(False)
         self.deck_table.setAlternatingRowColors(False)
         self.deck_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -162,7 +163,7 @@ class FlashcardsWidget(QWidget):
         for col in (1, 2, 3, 4):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
-        self.deck_table.setColumnWidth(5, 196)
+        self.deck_table.setColumnWidth(5, 216)
 
         self.empty_decks_label = QLabel(
             "Nenhum baralho criado ainda.\nClique em “Novo baralho” para começar seus estudos.",
@@ -512,42 +513,49 @@ class FlashcardsWidget(QWidget):
             actions_widget = QWidget(self.deck_table)
             actions_widget.setStyleSheet("background: transparent;")
             act_layout = QHBoxLayout(actions_widget)
-            act_layout.setContentsMargins(6, 4, 6, 4)
-            act_layout.setSpacing(4)
+            act_layout.setContentsMargins(8, 0, 8, 0)
+            act_layout.setSpacing(6)
+            act_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
 
             study_btn = QPushButton("Estudar", actions_widget)
-            study_btn.setObjectName(
-                "FlashcardsPrimaryBtn" if deck.due_total > 0 else "FlashcardsSecondaryBtn"
-            )
-            study_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            study_btn.setObjectName("FlashcardsStudyRowBtn")
             study_btn.setFixedHeight(28)
+            study_btn.setMinimumWidth(78)
+            has_due = deck.due_total > 0
+            study_btn.setEnabled(has_due)
+            study_btn.setCursor(
+                Qt.CursorShape.PointingHandCursor if has_due else Qt.CursorShape.ArrowCursor
+            )
+            study_btn.setToolTip(
+                "Iniciar sessão de estudo" if has_due else "Nenhum card pendente neste baralho"
+            )
             study_btn.clicked.connect(lambda _=False, did=deck.id: self.start_study(did))
 
             browse_btn = QToolButton(actions_widget)
             browse_btn.setIcon(icons.icon("toc", col_muted.name()))
-            browse_btn.setIconSize(QSize(13, 13))
-            browse_btn.setFixedSize(26, 26)
+            browse_btn.setIconSize(QSize(14, 14))
+            browse_btn.setFixedSize(28, 28)
             browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             browse_btn.setToolTip("Gerenciar cards deste baralho")
             browse_btn.clicked.connect(lambda _=False, did=deck.id: self.show_browser(did))
 
             rename_btn = QToolButton(actions_widget)
             rename_btn.setIcon(icons.icon("pencil", col_muted.name()))
-            rename_btn.setIconSize(QSize(13, 13))
-            rename_btn.setFixedSize(26, 26)
+            rename_btn.setIconSize(QSize(14, 14))
+            rename_btn.setFixedSize(28, 28)
             rename_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             rename_btn.setToolTip("Renomear baralho")
             rename_btn.clicked.connect(lambda _=False, did=deck.id: self.prompt_rename_deck(did))
 
             del_btn = QToolButton(actions_widget)
             del_btn.setIcon(icons.icon("trash", col_muted.name()))
-            del_btn.setIconSize(QSize(13, 13))
-            del_btn.setFixedSize(26, 26)
+            del_btn.setIconSize(QSize(14, 14))
+            del_btn.setFixedSize(28, 28)
             del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             del_btn.setToolTip("Excluir baralho")
             del_btn.clicked.connect(lambda _=False, did=deck.id: self.confirm_delete_deck(did))
 
-            act_layout.addWidget(study_btn, 1)
+            act_layout.addWidget(study_btn)
             act_layout.addWidget(browse_btn)
             act_layout.addWidget(rename_btn)
             act_layout.addWidget(del_btn)
