@@ -1176,6 +1176,124 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
 
         widget.cleanup()
 
+    def test_card_editor_preview_toggle_ctrl_p_height_and_footer(self) -> None:
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent
+        from PySide6.QtWidgets import QApplication, QMainWindow
+
+        from mdnotes import theme
+        from mdnotes.flashcards import FlashcardsWidget
+
+        host = self._track(QMainWindow())
+        host.resize(1024, 700)
+        widget = FlashcardsWidget(workspace=self.ws1, parent=host)
+        host.setCentralWidget(widget)
+        widget.apply_theme(theme.palette(theme.LIGHT))
+        host.show()
+        self._app.processEvents()
+
+        deck = widget.store.create_deck("Programação")
+        widget.refresh()
+
+        # Seletor Editar|Preview fica oculto em modais de confirmação/texto
+        widget.confirm_delete_deck(deck.id)
+        self._app.processEvents()
+        self.assertTrue(widget.overlay.card_mode_toggle_frame.isHidden())
+        widget.overlay.dismiss()
+
+        # Abre editor de card -> seletor visível, modo Editar ativo e rodapé encurtado
+        widget.prompt_new_card(deck_id=deck.id)
+        self._app.processEvents()
+        self.assertFalse(widget.overlay.card_mode_toggle_frame.isHidden())
+        self.assertFalse(widget.overlay.is_card_preview_mode)
+        self.assertTrue(widget.overlay.edit_mode_btn.isChecked())
+        self.assertFalse(widget.overlay.preview_mode_btn.isChecked())
+        self.assertEqual(
+            widget.overlay.card_hint_label.text(),
+            "Ctrl+Enter salvar · Ctrl+V imagem · Esc sair",
+        )
+
+        # Preenche com Markdown, cloze e imagem anexada
+        widget.overlay.front_edit.setPlainText(
+            "**Complexidade** *média* de `dict` em {{c1::Python}}?"
+        )
+        widget.overlay.back_edit.setPlainText("==O(1)== via *tabela hash* (`hash()`).")
+        sample_img = QImage(220, 120, QImage.Format.Format_ARGB32)
+        sample_img.fill(QColor("#3f6f9f"))
+        widget.overlay.set_side_image("front", sample_img)
+        self._app.processEvents()
+
+        edit_panel_h = widget.overlay.panel.height()
+        host_size_before = host.size()
+
+        # Alterna para Preview via Ctrl+P -> renderiza HTML + cloze [...] + imagem sem mudar altura
+        ctrl_p = QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_P, Qt.KeyboardModifier.ControlModifier
+        )
+        QApplication.sendEvent(widget.overlay.front_edit, ctrl_p)
+        self._app.processEvents()
+
+        self.assertTrue(widget.overlay.is_card_preview_mode)
+        self.assertTrue(widget.overlay.preview_mode_btn.isChecked())
+        self.assertFalse(widget.overlay.edit_mode_btn.isChecked())
+        self.assertIs(
+            widget.overlay.card_body_stack.currentWidget(),
+            widget.overlay.card_preview_body,
+        )
+        self.assertEqual(widget.overlay.panel.height(), edit_panel_h)
+        self.assertEqual(host.size(), host_size_before)
+
+        self.assertEqual(widget.overlay.preview_front_label.textFormat(), Qt.TextFormat.RichText)
+        self.assertIn("<b>Complexidade</b>", widget.overlay.preview_front_label.text())
+        self.assertIn("<i>média</i>", widget.overlay.preview_front_label.text())
+        self.assertIn("<code", widget.overlay.preview_front_label.text())
+        self.assertIn("[…]", widget.overlay.preview_front_label.text())
+        self.assertNotIn("Python", widget.overlay.preview_front_label.text())
+        self.assertFalse(widget.overlay.preview_front_image.isHidden())
+        self.assertFalse(widget.overlay.preview_front_image.pixmap().isNull())
+
+        self.assertEqual(widget.overlay.preview_back_label.textFormat(), Qt.TextFormat.RichText)
+        self.assertIn("O(1)", widget.overlay.preview_back_label.text())
+        self.assertIn("<i>tabela hash</i>", widget.overlay.preview_back_label.text())
+        self.assertIn("<code", widget.overlay.preview_back_label.text())
+
+        # Renderização do Preview em ambos os temas
+        host.grab()
+        widget.apply_theme(theme.palette(theme.DARK))
+        host.grab()
+
+        # Clicar no preview do verso volta para Editar com foco no campo de texto
+        click_pt = QPointF(widget.overlay.preview_back_label.rect().center())
+        click_ev = QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            click_pt,
+            QPointF(widget.overlay.preview_back_label.mapToGlobal(click_pt.toPoint())),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(widget.overlay.preview_back_label, click_ev)
+        self._app.processEvents()
+        self.assertFalse(widget.overlay.is_card_preview_mode)
+        self.assertIs(
+            widget.overlay.card_body_stack.currentWidget(),
+            widget.overlay.card_edit_body,
+        )
+        self.assertIs(QApplication.focusWidget(), widget.overlay.back_edit)
+
+        # Volta ao Preview pelo botão e salva via Ctrl+Enter
+        widget.overlay.preview_mode_btn.click()
+        self._app.processEvents()
+        self.assertTrue(widget.overlay.is_card_preview_mode)
+        ctrl_enter = QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier
+        )
+        QApplication.sendEvent(widget.overlay, ctrl_enter)
+        self.assertFalse(widget.overlay.is_open)
+        self.assertEqual(len(widget.store.list_cards(deck.id)), 1)
+
+        widget.cleanup()
+
 
 class CardFormattingTests(unittest.TestCase):
     def test_detection_escaping_markdown_lists_code_and_cloze(self) -> None:
