@@ -760,6 +760,34 @@ class AppAndUiTests(unittest.TestCase):
                 msg=f"Botão '{btn.text()}' truncado: width={btn.width()} < sizeHint={btn.sizeHint().width()}",
             )
 
+    def test_load_bundled_fonts_registers_inter_and_jetbrains_mono(self) -> None:
+        from PySide6.QtGui import QFontDatabase
+
+        families = theme.load_bundled_fonts()
+        self.assertTrue(families, "Nenhuma fonte embutida foi registrada")
+        lower_families = {f.lower() for f in families}
+        self.assertTrue(
+            any("inter" in f for f in lower_families),
+            f"Família Inter não encontrada em {families}",
+        )
+        self.assertTrue(
+            any("jetbrains mono" in f for f in lower_families),
+            f"Família JetBrains Mono não encontrada em {families}",
+        )
+
+        # Disponíveis no QFontDatabase após o registro
+        db_families = {f.lower() for f in QFontDatabase.families()}
+        self.assertTrue(any("inter" in f for f in db_families))
+        self.assertTrue(any("jetbrains mono" in f for f in db_families))
+
+        # Fallback silencioso quando diretório não existe ou contém arquivo inválido
+        missing_dir = self.root / "nao_existe"
+        self.assertEqual(theme.load_bundled_fonts(fonts_dir=missing_dir), [])
+        bad_dir = self.root / "bad_fonts"
+        bad_dir.mkdir()
+        (bad_dir / "corrompida.ttf").write_bytes(b"not-a-ttf")
+        self.assertEqual(theme.load_bundled_fonts(fonts_dir=bad_dir), [])
+
 
 if __name__ == "__main__":
     unittest.main()

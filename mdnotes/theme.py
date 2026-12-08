@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from importlib import resources
+from pathlib import Path
 
-from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 
 LIGHT = "light"
 DARK = "dark"
@@ -103,6 +105,49 @@ def create_mono_font(
     font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     return font
+
+
+def _register_ttf_directory(directory: Path) -> list[str]:
+    if not directory.is_dir():
+        return []
+    loaded: list[str] = []
+    seen: set[str] = set()
+    for ttf_path in sorted(directory.glob("*.ttf")):
+        if not ttf_path.is_file():
+            continue
+        try:
+            font_id = QFontDatabase.addApplicationFont(str(ttf_path))
+        except Exception:  # noqa: BLE001 - fallback silencioso se fonte estiver corrompida/ilegível
+            continue
+        if font_id < 0:
+            continue
+        for family in QFontDatabase.applicationFontFamilies(font_id):
+            if family not in seen:
+                seen.add(family)
+                loaded.append(family)
+    return loaded
+
+
+def load_bundled_fonts(fonts_dir: Path | None = None) -> list[str]:
+    """Registra fontes `.ttf` embutidas em `mdnotes/assets/fonts/` no QFontDatabase.
+
+    Retorna a lista de famílias carregadas; faz fallback silencioso se o diretório
+    ou algum arquivo `.ttf` estiver ausente.
+    """
+    if fonts_dir is not None:
+        return _register_ttf_directory(Path(fonts_dir))
+
+    try:
+        fonts_resource = resources.files("mdnotes").joinpath("assets", "fonts")
+        with resources.as_file(fonts_resource) as resolved_dir:
+            loaded = _register_ttf_directory(Path(resolved_dir))
+            if loaded:
+                return loaded
+    except Exception:  # noqa: BLE001 - fallback para caminho relativo ao pacote
+        pass
+
+    fallback_dir = Path(__file__).resolve().parent / "assets" / "fonts"
+    return _register_ttf_directory(fallback_dir)
 
 
 def palette(name: str) -> Palette:

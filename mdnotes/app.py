@@ -173,9 +173,10 @@ def main(argv: list[str] | None = None) -> int:
     if ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(ICON_PATH)))
 
-    from .theme import create_ui_font
+    from .theme import create_ui_font, load_bundled_fonts
     from .window import MainWindow
 
+    load_bundled_fonts()
     app.setFont(create_ui_font(10.0))
 
     window = MainWindow()
