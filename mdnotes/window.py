@@ -40,6 +40,7 @@ from .calendar_view import CalendarView
 from .drawing_model import DrawingFormatError, resolve_portable_path
 from .drawing_view import DrawingView
 from .editor import EditorView
+from .flashcards import FlashcardsWidget
 from .pdf_engine import PdfEngineError
 from .right_sidebar import RightSidebar
 from .sidebar import Sidebar
@@ -51,6 +52,7 @@ DEFAULT_FOLDER = Path.home() / "Notas"
 
 TAB_NOTES = "notes"
 TAB_CALENDAR = "calendar"
+TAB_FLASHCARDS = "flashcards"
 
 
 class MainWindow(QMainWindow):
@@ -151,11 +153,20 @@ class MainWindow(QMainWindow):
         self.calendar_tab_btn.setToolTip("Aba de Calendário  (Ctrl+2 ou Ctrl+Shift+C)")
         self.calendar_tab_btn.clicked.connect(lambda: self.set_active_tab(TAB_CALENDAR))
 
+        self.flashcards_tab_btn = QPushButton("Flashcards")
+        self.flashcards_tab_btn.setObjectName("ViewTabBtn")
+        self.flashcards_tab_btn.setCheckable(True)
+        self.flashcards_tab_btn.setIconSize(QSize(13, 13))
+        self.flashcards_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.flashcards_tab_btn.setToolTip("Aba de Flashcards  (Ctrl+3)")
+        self.flashcards_tab_btn.clicked.connect(lambda: self.set_active_tab(TAB_FLASHCARDS))
+
         tab_bar_layout = QHBoxLayout(self.view_tab_bar)
         tab_bar_layout.setContentsMargins(2, 2, 2, 2)
         tab_bar_layout.setSpacing(2)
         tab_bar_layout.addWidget(self.notes_tab_btn)
         tab_bar_layout.addWidget(self.calendar_tab_btn)
+        tab_bar_layout.addWidget(self.flashcards_tab_btn)
 
         self.title_label = QLabel("")
         self.title_label.setObjectName("TitleLabel")
@@ -271,10 +282,13 @@ class MainWindow(QMainWindow):
         self.drawing_view.aboutToSave.connect(self._on_drawing_about_to_save)
         self.drawing_view.saveFailed.connect(self._on_drawing_save_failed)
 
+        self.flashcards_view = FlashcardsWidget()
+
         self.central_stack = QStackedWidget()
         self.central_stack.addWidget(self.editor)
         self.central_stack.addWidget(self.calendar_view)
         self.central_stack.addWidget(self.drawing_view)
+        self.central_stack.addWidget(self.flashcards_view)
 
         self.right_sidebar = RightSidebar(settings=self.settings, task_store=self.task_store)
         self.right_sidebar.openDateInCalendarRequested.connect(self.open_calendar_date)
@@ -318,6 +332,7 @@ class MainWindow(QMainWindow):
         sc("Ctrl+P", self.focus_sidebar_search)
         sc("Ctrl+1", lambda: self.set_active_tab(TAB_NOTES))
         sc("Ctrl+2", lambda: self.set_active_tab(TAB_CALENDAR))
+        sc("Ctrl+3", lambda: self.set_active_tab(TAB_FLASHCARDS))
         sc("Ctrl+Shift+C", self.toggle_calendar_tab)
         sc(["Ctrl+\\", "Ctrl+Shift+B"], self.toggle_sidebar)
         sc(["Ctrl+Shift+\\", "Ctrl+Alt+B"], self.toggle_right_sidebar)
@@ -385,21 +400,32 @@ class MainWindow(QMainWindow):
         return self._active_tab
 
     def set_active_tab(self, tab: str) -> None:
-        if tab not in (TAB_NOTES, TAB_CALENDAR):
+        if tab not in (TAB_NOTES, TAB_CALENDAR, TAB_FLASHCARDS):
             return
-        if tab == TAB_CALENDAR and self._active_tab != TAB_CALENDAR:
+        if tab != TAB_NOTES and self._active_tab == TAB_NOTES:
             self.save_now()
         self._active_tab = tab
         is_notes = tab == TAB_NOTES
+        is_calendar = tab == TAB_CALENDAR
+        is_flashcards = tab == TAB_FLASHCARDS
 
-        self.notes_tab_btn.blockSignals(True)
-        self.calendar_tab_btn.blockSignals(True)
-        self.notes_tab_btn.setChecked(is_notes)
-        self.calendar_tab_btn.setChecked(not is_notes)
-        self.notes_tab_btn.blockSignals(False)
-        self.calendar_tab_btn.blockSignals(False)
+        for btn, checked in (
+            (self.notes_tab_btn, is_notes),
+            (self.calendar_tab_btn, is_calendar),
+            (self.flashcards_tab_btn, is_flashcards),
+        ):
+            btn.blockSignals(True)
+            btn.setChecked(checked)
+            btn.blockSignals(False)
 
-        self.central_stack.setCurrentWidget(self._notes_surface() if is_notes else self.calendar_view)
+        if is_notes:
+            self.central_stack.setCurrentWidget(self._notes_surface())
+        elif is_calendar:
+            self.central_stack.setCurrentWidget(self.calendar_view)
+        else:
+            self.flashcards_view.refresh()
+            self.central_stack.setCurrentWidget(self.flashcards_view)
+
         self.editor_topbar_tools.setVisible(is_notes)
         self.topbar_spacer.setVisible(not is_notes)
         self._update_surface_controls()
@@ -853,6 +879,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue("folder", str(folder))
         self.sidebar.set_folder(folder)
         self.editor.set_base_dir(folder)
+        self.flashcards_view.set_workspace(folder)
         self.setWindowTitle(f"{folder.name} — {__app_name__}")
 
         notes = storage.list_notes(folder, sort_by=self.sort_by, pinned=self.pinned)
@@ -1409,10 +1436,15 @@ class MainWindow(QMainWindow):
     def _update_toggle_icon(self) -> None:
         p = theme.palette(self.theme_name)
         is_notes = self._active_tab == TAB_NOTES
+        is_calendar = self._active_tab == TAB_CALENDAR
+        is_flashcards = self._active_tab == TAB_FLASHCARDS
         self.toggle_btn.setIcon(icons.icon("sidebar", p.muted))
         self.notes_tab_btn.setIcon(icons.icon("file", p.text_strong if is_notes else p.muted))
         self.calendar_tab_btn.setIcon(
-            icons.icon("calendar", p.muted if is_notes else p.text_strong)
+            icons.icon("calendar", p.text_strong if is_calendar else p.muted)
+        )
+        self.flashcards_tab_btn.setIcon(
+            icons.icon("flashcards", p.text_strong if is_flashcards else p.muted)
         )
         self.right_toggle_btn.setIcon(icons.icon("sidebar_right", p.muted))
         self.toc_btn.setIcon(icons.icon("toc", p.muted))
@@ -1440,6 +1472,7 @@ class MainWindow(QMainWindow):
         self.right_sidebar.apply_theme(p)
         self.calendar_view.apply_theme(p)
         self.drawing_view.apply_theme(p)
+        self.flashcards_view.apply_theme(p)
         self.editor.set_theme(self.theme_name, p.editor_bg)
         self._update_toggle_icon()
 
@@ -1480,6 +1513,7 @@ class MainWindow(QMainWindow):
             if self._closing:
                 return
             self._closing = True
+            self.flashcards_view.cleanup()
             self.close()
 
         self._flush_then(finish)
