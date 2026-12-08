@@ -9,14 +9,11 @@ from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -27,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from .. import icons
 from ..theme import DARK, Palette, create_mono_font
+from .overlay import FlashcardModalOverlay
 from .scheduler import (
     MINUTES_PER_DAY,
     STATE_LEARNING,
@@ -35,7 +33,7 @@ from .scheduler import (
     ensure_utc,
     format_interval,
 )
-from .store import Card, Deck, FlashcardStore, FlashcardStoreError
+from .store import Card, FlashcardStore, FlashcardStoreError
 
 
 def summarize_one_line(text: str, max_chars: int = 80) -> str:
@@ -60,138 +58,6 @@ def format_next_review(card: Card, *, now: datetime | None = None) -> str:
     return card.due_at.astimezone().strftime("%d/%m/%Y")
 
 
-def _dialog_parent(widget: QWidget) -> QWidget:
-    """Retorna a janela top-level (MainWindow) como parent para `xdg_toplevel.set_parent` no Wayland."""
-    top = widget.window()
-    return top if top is not None else widget
-
-
-class CardEditorDialog(QDialog):
-    """Diálogo minimalista para criar ou editar um flashcard (Baralho, Frente, Verso e Tags)."""
-
-    def __init__(
-        self,
-        decks: list[Deck],
-        *,
-        selected_deck_id: int | None = None,
-        card: Card | None = None,
-        parent: QWidget | None = None,
-    ) -> None:
-        top_parent = _dialog_parent(parent) if parent is not None else None
-        super().__init__(top_parent, Qt.WindowType.Dialog)
-        self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.setWindowTitle("Editar card" if card is not None else "Novo card")
-        self.setMinimumSize(460, 380)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(10)
-
-        deck_lbl = QLabel("Baralho", self)
-        deck_lbl.setObjectName("PanelTitle")
-        self.deck_combo = QComboBox(self)
-        target_deck_id = card.deck_id if card is not None else selected_deck_id
-        selected_idx = 0
-        for idx, deck in enumerate(decks):
-            self.deck_combo.addItem(deck.name, deck.id)
-            if target_deck_id is not None and deck.id == target_deck_id:
-                selected_idx = idx
-        if decks:
-            self.deck_combo.setCurrentIndex(selected_idx)
-        layout.addWidget(deck_lbl)
-        layout.addWidget(self.deck_combo)
-
-        front_lbl = QLabel("Frente (pergunta)", self)
-        front_lbl.setObjectName("PanelTitle")
-        self.front_edit = QPlainTextEdit(self)
-        self.front_edit.setObjectName("FlashcardsEditorField")
-        self.front_edit.setPlaceholderText("Digite a pergunta ou conceito…")
-        self.front_edit.setMinimumHeight(86)
-        if card is not None:
-            self.front_edit.setPlainText(card.front)
-        layout.addWidget(front_lbl)
-        layout.addWidget(self.front_edit, 1)
-
-        back_lbl = QLabel("Verso (resposta)", self)
-        back_lbl.setObjectName("PanelTitle")
-        self.back_edit = QPlainTextEdit(self)
-        self.back_edit.setObjectName("FlashcardsEditorField")
-        self.back_edit.setPlaceholderText("Digite a resposta…")
-        self.back_edit.setMinimumHeight(96)
-        if card is not None:
-            self.back_edit.setPlainText(card.back)
-        layout.addWidget(back_lbl)
-        layout.addWidget(self.back_edit, 1)
-
-        tags_lbl = QLabel("Tags (opcional, separadas por vírgula)", self)
-        tags_lbl.setObjectName("PanelTitle")
-        self.tags_edit = QLineEdit(self)
-        self.tags_edit.setObjectName("SidebarSearch")
-        self.tags_edit.setPlaceholderText("ex.: revisão, prova, capítulo 2")
-        if card is not None:
-            self.tags_edit.setText(card.tags)
-        layout.addWidget(tags_lbl)
-        layout.addWidget(self.tags_edit)
-
-        self.error_label = QLabel("", self)
-        self.error_label.setObjectName("CalcErrorLabel")
-        self.error_label.hide()
-        layout.addWidget(self.error_label)
-
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        btn_row.addStretch(1)
-
-        self.cancel_btn = QPushButton("Cancelar", self)
-        self.cancel_btn.setObjectName("FlashcardsSecondaryBtn")
-        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.cancel_btn.clicked.connect(self.reject)
-
-        self.save_btn = QPushButton("Salvar card" if card is not None else "Adicionar card", self)
-        self.save_btn.setObjectName("FlashcardsPrimaryBtn")
-        self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.save_btn.clicked.connect(self._on_accept)
-
-        btn_row.addWidget(self.cancel_btn)
-        btn_row.addWidget(self.save_btn)
-        layout.addLayout(btn_row)
-
-        self.front_edit.setFocus()
-
-    def _on_accept(self) -> None:
-        if self.deck_combo.count() == 0:
-            self.error_label.setText("Crie um baralho antes de adicionar um card.")
-            self.error_label.show()
-            return
-        if not self.front_edit.toPlainText().strip():
-            self.error_label.setText("A frente do card não pode ficar vazia.")
-            self.error_label.show()
-            self.front_edit.setFocus()
-            return
-        if not self.back_edit.toPlainText().strip():
-            self.error_label.setText("O verso do card não pode ficar vazio.")
-            self.error_label.show()
-            self.back_edit.setFocus()
-            return
-        self.accept()
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() == Qt.Key.Key_Escape:
-            self.reject()
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
-    def values(self) -> tuple[int, str, str, str]:
-        deck_id = int(self.deck_combo.currentData())
-        return (
-            deck_id,
-            self.front_edit.toPlainText().strip(),
-            self.back_edit.toPlainText().strip(),
-            self.tags_edit.text().strip(),
-        )
-
-
 class CardBrowserWidget(QWidget):
     """Visão 'Gerenciar cards' com filtro por baralho, busca em tempo real e ações por linha."""
 
@@ -201,12 +67,15 @@ class CardBrowserWidget(QWidget):
     def __init__(
         self,
         store: FlashcardStore,
+        overlay: FlashcardModalOverlay | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FlashcardsDecksPage")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.store = store
+        self._owns_overlay = overlay is None
+        self.overlay = overlay if overlay is not None else FlashcardModalOverlay(self)
         self._palette: Palette | None = None
         self._selected_deck_id: int | None = None
         self._cards: list[Card] = []
@@ -454,89 +323,112 @@ class CardBrowserWidget(QWidget):
             self.edit_card(int(item.data(Qt.ItemDataRole.UserRole)))
 
     # ------------------------------------------------------------------ #
-    # Ações sobre cards                                                  #
+    # Ações sobre cards (via overlay modal in-window)                    #
     # ------------------------------------------------------------------ #
 
-    def prompt_new_card(self) -> Card | None:
+    def prompt_new_card(self) -> None:
         decks = self.store.list_decks(now=self._now)
-        top = _dialog_parent(self)
         if not decks:
-            QMessageBox.information(
-                top, "Flashcards", "Crie um baralho antes de adicionar um novo card."
+            self.overlay.open_notice(
+                "Flashcards", "Crie um baralho antes de adicionar um novo card."
             )
-            return None
-        dlg = CardEditorDialog(decks, selected_deck_id=self._selected_deck_id, parent=top)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return None
-        deck_id, front, back, tags = dlg.values()
-        try:
-            card = self.store.create_card(deck_id, front, back, tags, now=self._now)
-        except FlashcardStoreError as exc:
-            QMessageBox.warning(top, "Flashcards", str(exc))
-            return None
-        self.refresh()
-        self.cardsChanged.emit()
-        return card
+            return
 
-    def edit_card(self, card_id: int) -> Card | None:
+        def _on_submit(deck_id: int, front: str, back: str, tags: str) -> str | None:
+            try:
+                self.store.create_card(deck_id, front, back, tags, now=self._now)
+            except FlashcardStoreError as exc:
+                return str(exc)
+            self.refresh()
+            self.cardsChanged.emit()
+            return None
+
+        self.overlay.open_card_editor(
+            decks,
+            selected_deck_id=self._selected_deck_id,
+            on_submit=_on_submit,
+        )
+
+    def edit_card(self, card_id: int) -> None:
         card = self.store.get_card(card_id)
         if card is None:
-            return None
-        top = _dialog_parent(self)
+            return
         decks = self.store.list_decks(now=self._now)
-        dlg = CardEditorDialog(decks, card=card, parent=top)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return None
-        deck_id, front, back, tags = dlg.values()
-        try:
-            updated = self.store.update_card(
-                card_id,
-                deck_id=deck_id,
-                front=front,
-                back=back,
-                tags=tags,
-                now=self._now,
-            )
-        except FlashcardStoreError as exc:
-            QMessageBox.warning(top, "Flashcards", str(exc))
-            return None
-        self.refresh()
-        self.cardsChanged.emit()
-        return updated
 
-    def reset_card(self, card_id: int) -> Card | None:
-        try:
-            updated = self.store.reset_card_progress(card_id, now=self._now)
-        except FlashcardStoreError as exc:
-            QMessageBox.warning(_dialog_parent(self), "Flashcards", str(exc))
+        def _on_submit(deck_id: int, front: str, back: str, tags: str) -> str | None:
+            try:
+                self.store.update_card(
+                    card_id,
+                    deck_id=deck_id,
+                    front=front,
+                    back=back,
+                    tags=tags,
+                    now=self._now,
+                )
+            except FlashcardStoreError as exc:
+                return str(exc)
+            self.refresh()
+            self.cardsChanged.emit()
             return None
-        self.refresh()
-        self.cardsChanged.emit()
-        return updated
 
-    def delete_card(self, card_id: int, *, confirm: bool = True) -> bool:
+        self.overlay.open_card_editor(decks, card=card, on_submit=_on_submit)
+
+    def reset_card(self, card_id: int, *, confirm: bool = True) -> None:
         card = self.store.get_card(card_id)
         if card is None:
-            return False
-        if confirm:
-            preview = summarize_one_line(card.front, max_chars=60)
-            res = QMessageBox.question(
-                _dialog_parent(self),
-                "Excluir card",
-                f'Deseja excluir permanentemente o card "{preview}"?',
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if res != QMessageBox.StandardButton.Yes:
-                return False
-        self.store.delete_card(card_id)
-        self.refresh()
-        self.cardsChanged.emit()
-        return True
+            return
+
+        def _do_reset() -> None:
+            try:
+                self.store.reset_card_progress(card_id, now=self._now)
+            except FlashcardStoreError as exc:
+                self.overlay.open_notice("Flashcards", str(exc))
+                return
+            self.refresh()
+            self.cardsChanged.emit()
+
+        if not confirm:
+            _do_reset()
+            return
+
+        preview = summarize_one_line(card.front, max_chars=60)
+        self.overlay.open_confirm(
+            "Resetar progresso",
+            f'Resetar o progresso SM-2 do card "{preview}" para Novo?',
+            confirm_label="Resetar",
+            danger=False,
+            on_confirm=_do_reset,
+        )
+
+    def delete_card(self, card_id: int, *, confirm: bool = True) -> None:
+        card = self.store.get_card(card_id)
+        if card is None:
+            return
+
+        def _do_delete() -> None:
+            self.store.delete_card(card_id)
+            self.refresh()
+            self.cardsChanged.emit()
+
+        if not confirm:
+            _do_delete()
+            return
+
+        preview = summarize_one_line(card.front, max_chars=60)
+        self.overlay.open_confirm(
+            "Excluir card",
+            f'Deseja excluir permanentemente o card "{preview}"?',
+            confirm_label="Excluir",
+            danger=True,
+            on_confirm=_do_delete,
+        )
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Escape:
-            self.backRequested.emit()
+            if self.overlay.is_open:
+                self.overlay.dismiss()
+            else:
+                self.backRequested.emit()
             event.accept()
             return
         super().keyPressEvent(event)

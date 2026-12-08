@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from .browser import (
     CardBrowserWidget,
-    CardEditorDialog,
     format_next_review,
     summarize_one_line,
 )
+from .overlay import FlashcardModalOverlay
 from .scheduler import (
     CARD_STATES,
     DEFAULT_EASE_FACTOR,
@@ -54,8 +54,8 @@ __all__ = [
     "STATE_REVIEW",
     "Card",
     "CardBrowserWidget",
-    "CardEditorDialog",
     "Deck",
+    "FlashcardModalOverlay",
     "FlashcardStore",
     "FlashcardStoreError",
     "FlashcardsWidget",

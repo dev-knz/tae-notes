@@ -9,13 +9,10 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
-    QInputDialog,
     QLabel,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -29,7 +26,8 @@ from PySide6.QtWidgets import (
 
 from .. import icons
 from ..theme import DARK, Palette, create_mono_font
-from .browser import CardBrowserWidget, CardEditorDialog, _dialog_parent
+from .browser import CardBrowserWidget
+from .overlay import FlashcardModalOverlay
 from .scheduler import RATING_LABELS, Rating, preview_intervals
 from .store import Card, Deck, FlashcardStore, FlashcardStoreError
 
@@ -66,6 +64,8 @@ class FlashcardsWidget(QWidget):
         self._answer_revealed: bool = False
         self._study_now: datetime | None = None  # opcional para testes determinísticos
 
+        self.overlay = FlashcardModalOverlay(self)
+
         self._build_ui()
         self.refresh()
 
@@ -81,7 +81,9 @@ class FlashcardsWidget(QWidget):
         self.stack = QStackedWidget(self)
         self.decks_page = self._build_decks_page()
         self.study_page = self._build_study_page()
-        self.browser_page = CardBrowserWidget(store=self.store, parent=self)
+        self.browser_page = CardBrowserWidget(
+            store=self.store, overlay=self.overlay, parent=self
+        )
         self.browser_page.backRequested.connect(self.show_decks)
         self.browser_page.cardsChanged.connect(self._on_browser_cards_changed)
         self.stack.addWidget(self.decks_page)
@@ -410,6 +412,7 @@ class FlashcardsWidget(QWidget):
 
     def set_workspace(self, workspace: Path | None) -> None:
         """Alterna o banco SQLite para o workspace atual e retorna à visão de baralhos."""
+        self.overlay.dismiss()
         self.store.set_workspace(workspace)
         self._active_deck_id = None
         self._current_card = None
@@ -418,7 +421,8 @@ class FlashcardsWidget(QWidget):
         self.refresh()
 
     def cleanup(self) -> None:
-        """Fecha recursos SQLite no encerramento da janela."""
+        """Fecha recursos SQLite e remove o overlay no encerramento da janela."""
+        self.overlay.cleanup()
         self.store.close()
 
     def apply_theme(self, p: Palette) -> None:
@@ -429,10 +433,12 @@ class FlashcardsWidget(QWidget):
         self.back_btn.setIcon(icons.icon("chevron_left", p.muted))
         self.edit_card_btn.setIcon(icons.icon("pencil", p.muted))
         self.delete_card_btn.setIcon(icons.icon("trash", p.muted))
+        self.overlay.apply_theme(p)
         self.browser_page.apply_theme(p)
         self.refresh()
 
     def show_decks(self) -> None:
+        self.overlay.dismiss()
         self._active_deck_id = None
         self._current_card = None
         self._answer_revealed = False
@@ -442,6 +448,7 @@ class FlashcardsWidget(QWidget):
 
     def show_browser(self, deck_id: int | None = None) -> None:
         """Abre a tela de gerenciamento de cards (opcionalmente filtrada por baralho)."""
+        self.overlay.dismiss()
         self._active_deck_id = None
         self._current_card = None
         self._answer_revealed = False
@@ -568,132 +575,138 @@ class FlashcardsWidget(QWidget):
             self.show_browser(deck_id)
 
     # ------------------------------------------------------------------ #
-    # CRUD interativo (Baralhos e Cards)                                 #
+    # CRUD interativo (via overlay modal in-window)                      #
     # ------------------------------------------------------------------ #
 
-    def _prompt_text(self, title: str, label: str, *, text: str = "") -> tuple[str, bool]:
-        top = _dialog_parent(self)
-        dlg = QInputDialog(top, Qt.WindowType.Dialog)
-        dlg.setWindowModality(Qt.WindowModality.WindowModal)
-        dlg.setWindowTitle(title)
-        dlg.setLabelText(label)
-        dlg.setTextValue(text)
-        accepted = dlg.exec() == QDialog.DialogCode.Accepted
-        return dlg.textValue(), accepted
-
-    def prompt_new_deck(self) -> Deck | None:
+    def prompt_new_deck(self) -> None:
         if self.store.workspace is None:
+            return
+
+        def _on_submit(name: str) -> str | None:
+            try:
+                self.store.create_deck(name)
+            except FlashcardStoreError as exc:
+                return str(exc)
+            self.refresh()
             return None
-        top = _dialog_parent(self)
-        name, ok = self._prompt_text("Novo baralho", "Nome do baralho:")
-        if not ok or not name.strip():
-            return None
-        try:
-            deck = self.store.create_deck(name)
-        except FlashcardStoreError as exc:
-            QMessageBox.warning(top, "Flashcards", str(exc))
-            return None
-        self.refresh()
-        return deck
+
+        self.overlay.open_text_prompt(
+            "Novo baralho",
+            "Nome do baralho:",
+            placeholder="ex.: Biologia, Algoritmos…",
+            confirm_label="Criar baralho",
+            on_submit=_on_submit,
+        )
 
     def prompt_rename_deck(self, deck_id: int) -> None:
         deck = self.store.get_deck(deck_id)
         if deck is None:
             return
-        top = _dialog_parent(self)
-        new_name, ok = self._prompt_text(
-            "Renomear baralho", "Novo nome do baralho:", text=deck.name
+
+        def _on_submit(new_name: str) -> str | None:
+            if new_name == deck.name:
+                return None
+            try:
+                self.store.rename_deck(deck_id, new_name)
+            except FlashcardStoreError as exc:
+                return str(exc)
+            self.refresh()
+            return None
+
+        self.overlay.open_text_prompt(
+            "Renomear baralho",
+            "Novo nome do baralho:",
+            text=deck.name,
+            confirm_label="Renomear",
+            on_submit=_on_submit,
         )
-        if not ok or not new_name.strip() or new_name.strip() == deck.name:
-            return
-        try:
-            self.store.rename_deck(deck_id, new_name)
-        except FlashcardStoreError as exc:
-            QMessageBox.warning(top, "Flashcards", str(exc))
-            return
-        self.refresh()
 
     def confirm_delete_deck(self, deck_id: int) -> None:
         deck = self.store.get_deck(deck_id)
         if deck is None:
             return
-        res = QMessageBox.question(
-            _dialog_parent(self),
+
+        def _do_delete() -> None:
+            self.store.delete_deck(deck_id)
+            if self._active_deck_id == deck_id:
+                self.show_decks()
+            else:
+                self.refresh()
+
+        self.overlay.open_confirm(
             "Excluir baralho",
             f'Excluir o baralho "{deck.name}" e todos os seus {deck.total_count} card(s)?',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            confirm_label="Excluir",
+            danger=True,
+            on_confirm=_do_delete,
         )
-        if res != QMessageBox.StandardButton.Yes:
-            return
-        self.store.delete_deck(deck_id)
-        if self._active_deck_id == deck_id:
-            self.show_decks()
-        else:
-            self.refresh()
 
-    def prompt_new_card(self, *, deck_id: int | None = None) -> Card | None:
+    def prompt_new_card(self, *, deck_id: int | None = None) -> None:
         if self.store.workspace is None:
-            return None
-        top = _dialog_parent(self)
+            return
         decks = self.store.list_decks()
         if not decks:
-            QMessageBox.information(
-                top, "Flashcards", "Crie um baralho antes de adicionar um novo card."
+            self.overlay.open_notice(
+                "Flashcards", "Crie um baralho antes de adicionar um novo card."
             )
+            return
+
+        def _on_submit(chosen_deck_id: int, front: str, back: str, tags: str) -> str | None:
+            try:
+                self.store.create_card(chosen_deck_id, front, back, tags)
+            except FlashcardStoreError as exc:
+                return str(exc)
+            self.refresh()
             return None
-        dlg = CardEditorDialog(decks, selected_deck_id=deck_id or self._active_deck_id, parent=top)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return None
-        chosen_deck_id, front, back, tags = dlg.values()
-        try:
-            card = self.store.create_card(chosen_deck_id, front, back, tags)
-        except FlashcardStoreError as exc:
-            QMessageBox.warning(top, "Flashcards", str(exc))
-            return None
-        self.refresh()
-        return card
+
+        self.overlay.open_card_editor(
+            decks,
+            selected_deck_id=deck_id or self._active_deck_id,
+            on_submit=_on_submit,
+        )
 
     def prompt_edit_current_card(self) -> None:
         if self._current_card is None:
             return
-        top = _dialog_parent(self)
+        card_to_edit = self._current_card
         decks = self.store.list_decks()
-        dlg = CardEditorDialog(decks, card=self._current_card, parent=top)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        chosen_deck_id, front, back, tags = dlg.values()
-        try:
-            updated = self.store.update_card(
-                self._current_card.id,
-                deck_id=chosen_deck_id,
-                front=front,
-                back=back,
-                tags=tags,
-            )
-        except FlashcardStoreError as exc:
-            QMessageBox.warning(top, "Flashcards", str(exc))
-            return
-        if self._active_deck_id is not None and updated.deck_id != self._active_deck_id:
-            self._load_next_card()
-        else:
-            self._current_card = updated
-            self._render_study_card()
+
+        def _on_submit(chosen_deck_id: int, front: str, back: str, tags: str) -> str | None:
+            try:
+                updated = self.store.update_card(
+                    card_to_edit.id,
+                    deck_id=chosen_deck_id,
+                    front=front,
+                    back=back,
+                    tags=tags,
+                )
+            except FlashcardStoreError as exc:
+                return str(exc)
+            if self._active_deck_id is not None and updated.deck_id != self._active_deck_id:
+                self._load_next_card()
+            else:
+                self._current_card = updated
+                self._render_study_card()
+            return None
+
+        self.overlay.open_card_editor(decks, card=card_to_edit, on_submit=_on_submit)
 
     def delete_current_card(self) -> None:
         if self._current_card is None:
             return
-        res = QMessageBox.question(
-            _dialog_parent(self),
+        card_id = self._current_card.id
+
+        def _do_delete() -> None:
+            self.store.delete_card(card_id)
+            self._load_next_card()
+
+        self.overlay.open_confirm(
             "Excluir card",
             "Deseja excluir permanentemente este flashcard?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            confirm_label="Excluir",
+            danger=True,
+            on_confirm=_do_delete,
         )
-        if res != QMessageBox.StandardButton.Yes:
-            return
-        self.store.delete_card(self._current_card.id)
-        self._load_next_card()
 
     # ------------------------------------------------------------------ #
     # Sessão de Estudo SM-2                                              #
@@ -814,6 +827,14 @@ class FlashcardsWidget(QWidget):
         key = event.key()
         mods = event.modifiers()
         no_mods = mods == Qt.KeyboardModifier.NoModifier
+
+        if self.overlay.is_open:
+            if key == Qt.Key.Key_Escape:
+                self.overlay.dismiss()
+                event.accept()
+                return
+            super().keyPressEvent(event)
+            return
 
         if self.is_browsing:
             if key == Qt.Key.Key_Escape:
