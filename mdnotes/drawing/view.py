@@ -32,6 +32,7 @@ from PySide6.QtGui import (
     QIcon,
     QImage,
     QIntValidator,
+    QKeyEvent,
     QKeySequence,
     QPainter,
     QPen,
@@ -42,8 +43,10 @@ from PySide6.QtGui import (
     QUndoStack,
 )
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QButtonGroup,
+    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -51,6 +54,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
+    QTextEdit,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -375,6 +380,7 @@ class DrawingView(QWidget):
         btn.setCheckable(checkable)
         btn.setToolTip(tooltip)
         btn.setIconSize(QSize(15, 15))
+        btn.setFixedSize(24, 24)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         return btn
@@ -392,18 +398,21 @@ class DrawingView(QWidget):
         row.setContentsMargins(5, 3, 5, 3)
         row.setSpacing(1)
 
-        # Ferramentas: caneta / borracha / laço / abrir espaço / selecionar imagem / laser
+        # Ferramentas: caneta / borracha / laço / abrir espaço / selecionar imagem / mão / laser
         self.pen_btn = self._tool_button(
-            "Caneta — clique novamente para ajustar espessura, pressão e estabilização"
+            "Caneta  (P ou B) — clique novamente para ajustar espessura, pressão e estabilização"
         )
         self.pen_btn.setIconSize(QSize(22, 15))
+        self.pen_btn.setFixedSize(28, 24)
         self.pen_btn.installEventFilter(self)
-        self.eraser_btn = self._tool_button("Borracha de traço (apaga o traço inteiro)")
-        self.lasso_btn = self._tool_button("Laço — selecionar, mover, redimensionar ou editar traços")
-        self.insert_space_btn = self._tool_button("Abrir / fechar espaço vertical (arraste para baixo ou para cima)")
-        self.select_btn = self._tool_button("Selecionar / mover imagens  (Delete para remover)")
-        self.hand_btn = self._tool_button("Mão — arrastar a tela (ou segure botão lateral / Espaço)")
-        self.laser_btn = self._tool_button("Ponteira laser (rastro luminoso temporário)")
+        self.eraser_btn = self._tool_button("Borracha de traço  (E) — apaga o traço inteiro")
+        self.lasso_btn = self._tool_button("Laço  (L) — selecionar, mover, redimensionar ou editar traços")
+        self.insert_space_btn = self._tool_button(
+            "Abrir / fechar espaço vertical  (I) — arraste para baixo ou para cima"
+        )
+        self.select_btn = self._tool_button("Selecionar / mover imagens  (V · Delete para remover)")
+        self.hand_btn = self._tool_button("Mão  (H) — arrastar a tela (ou segure botão lateral / Espaço)")
+        self.laser_btn = self._tool_button("Ponteira laser  (K) — rastro luminoso temporário")
         tool_group = QButtonGroup(self)
         tool_group.setExclusive(True)
         tool_group.addButton(self.pen_btn)
@@ -749,6 +758,25 @@ class DrawingView(QWidget):
         self.page_popover.paperColorSelected.connect(self._on_paper_preset_selected)
         self.page_popover.customColorRequested.connect(self.open_paper_color_popover)
 
+    _TOOL_SHORTCUT_MAP: dict[Qt.Key, str] = {
+        Qt.Key.Key_P: TOOL_PEN,
+        Qt.Key.Key_B: TOOL_PEN,
+        Qt.Key.Key_E: TOOL_ERASER,
+        Qt.Key.Key_L: TOOL_LASSO,
+        Qt.Key.Key_K: TOOL_LASER,
+        Qt.Key.Key_H: TOOL_HAND,
+        Qt.Key.Key_V: TOOL_SELECT,
+        Qt.Key.Key_I: TOOL_INSERT_SPACE,
+    }
+    _COLOR_SLOT_KEYS: tuple[Qt.Key, ...] = (
+        Qt.Key.Key_1,
+        Qt.Key.Key_2,
+        Qt.Key.Key_3,
+        Qt.Key.Key_4,
+        Qt.Key.Key_5,
+        Qt.Key.Key_6,
+    )
+
     def _build_shortcuts(self) -> None:
         for keys, slot in (
             ("Ctrl+Z", self.undo),
@@ -763,6 +791,37 @@ class DrawingView(QWidget):
             sc = QShortcut(QKeySequence(keys), self)
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             sc.activated.connect(slot)
+
+    @staticmethod
+    def _is_text_input_focused() -> bool:
+        focus = QApplication.focusWidget()
+        if focus is None:
+            return False
+        if isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+            return True
+        if isinstance(focus, QComboBox) and focus.isEditable():
+            return True
+        return False
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if (
+            event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and not event.isAutoRepeat()
+            and not self._is_text_input_focused()
+        ):
+            key = Qt.Key(event.key())
+            tool = self._TOOL_SHORTCUT_MAP.get(key)
+            if tool is not None:
+                self.set_tool(tool)
+                event.accept()
+                return
+            if key in self._COLOR_SLOT_KEYS:
+                idx = self._COLOR_SLOT_KEYS.index(key)
+                if idx < len(self._color_slots):
+                    self.select_color_slot(idx)
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
 
     def _reposition_toolbar(self) -> None:
         self._toolbar.adjustSize()
@@ -1185,11 +1244,12 @@ class DrawingView(QWidget):
         icon = _swatch_icon(resolved, self._swatch_border_hex())
         btn = self.color_slot_buttons[slot_index]
         btn.setIcon(icon)
+        key_num = slot_index + 1
         if slot_val in COLOR_LABELS:
-            btn.setToolTip(f"Cor: {COLOR_LABELS[slot_val]}  (duplo clique para personalizar)")
+            btn.setToolTip(f"Cor: {COLOR_LABELS[slot_val]}  ({key_num} · duplo clique para personalizar)")
             sel_tip = f"Aplicar cor à seleção: {COLOR_LABELS[slot_val]}"
         else:
-            btn.setToolTip(f"Cor personalizada: {slot_val.upper()}  (duplo clique para editar)")
+            btn.setToolTip(f"Cor personalizada: {slot_val.upper()}  ({key_num} · duplo clique para editar)")
             sel_tip = f"Aplicar cor à seleção: {slot_val.upper()}"
         if hasattr(self, "selection_color_btns") and 0 <= slot_index < len(self.selection_color_btns):
             sel_btn = self.selection_color_btns[slot_index]
