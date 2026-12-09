@@ -30,6 +30,8 @@ PDF_SUFFIX = ".pdf"
 # Formatos paginados abertos via PyMuPDF (`fitz.open`) e anotáveis num `.taedraw` vinculado.
 EBOOK_SUFFIXES = (".epub", ".fb2", ".cbz")
 PAGED_DOC_SUFFIXES = (PDF_SUFFIX, *EBOOK_SUFFIXES)
+# Formatos cujo nº de páginas depende do layout do PyMuPDF (guardamos o `source_page_count` original)
+REFLOWABLE_SUFFIXES = (".epub", ".fb2")
 ITEM_SUFFIXES = (NOTE_SUFFIX, DRAW_SUFFIX)
 BROWSE_SUFFIXES = (NOTE_SUFFIX, DRAW_SUFFIX, *PAGED_DOC_SUFFIXES)
 DEFAULT_DRAWING_NAME = "Desenho sem título"
@@ -103,7 +105,11 @@ def ensure_pdf_notebook(pdf_path: Path) -> Path:
     if notebook.is_file():
         return notebook
     pages = create_pdf_notebook_pages(pdf_path, base_dir=pdf_path.parent)
-    write_note(notebook, dumps_document(pages=pages, base_dir=notebook.parent))
+    source_count = len(pages) if pdf_path.suffix.lower() in REFLOWABLE_SUFFIXES else None
+    write_note(
+        notebook,
+        dumps_document(pages=pages, base_dir=notebook.parent, source_page_count=source_count),
+    )
     return notebook
 
 
@@ -377,6 +383,7 @@ def _rewrite_pdf_reference(notebook_path: Path, old_pdf: Path, new_pdf: Path) ->
                     background_color=doc.background_color,
                     mode=doc.mode,
                     base_dir=base_dir,
+                    source_page_count=doc.source_page_count,
                 ),
             )
         except OSError:

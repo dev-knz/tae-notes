@@ -541,6 +541,15 @@ class Drawing:
     background_color: str | None = None
     mode: str = MODE_PAGED
     grid_spacing: int = DEFAULT_GRID_SPACING
+    # Nº de páginas do e-book reflowable (.epub/.fb2) quando o caderno foi criado; None nos demais
+    source_page_count: int | None = None
+
+
+def normalize_source_page_count(value: object) -> int | None:
+    """Valida `source_page_count` (inteiro positivo); qualquer outro valor vira None."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
 
 
 def dumps_document(
@@ -553,6 +562,7 @@ def dumps_document(
     base_dir: PurePath | None = None,
     page_stroke_dicts: list[tuple[dict, ...]] | tuple[tuple[dict, ...], ...] | None = None,
     grid_spacing: int = DEFAULT_GRID_SPACING,
+    source_page_count: int | None = None,
 ) -> str:
     bg = background if background in BACKGROUNDS else DEFAULT_BACKGROUND
     bg_color = normalize_background_color(background_color)
@@ -594,6 +604,9 @@ def dumps_document(
         doc["background_color"] = bg_color
     if doc_mode == MODE_INFINITE:
         doc["mode"] = MODE_INFINITE
+    source_count = normalize_source_page_count(source_page_count)
+    if source_count is not None:
+        doc["source_page_count"] = source_count
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -636,6 +649,7 @@ def loads_document(text: str) -> Drawing:
             background_color=background_color,
             mode=doc_mode,
             grid_spacing=grid_spacing,
+            source_page_count=normalize_source_page_count(doc.get("source_page_count")),
         )
 
     # Migração automática do formato legado v1 (página única com "tracos" e "imagens")
