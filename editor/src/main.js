@@ -868,6 +868,57 @@ function buildCodeDecorations(doc) {
   return DecorationSet.create(doc, decos);
 }
 
+function rangeTouchesCodeBlock(doc, from, to) {
+  let touched = false;
+  const maxPos = doc.content.size;
+  const safeFrom = Math.max(0, Math.min(from, maxPos));
+  const safeTo = Math.max(safeFrom, Math.min(to, maxPos));
+  const $from = doc.resolve(safeFrom);
+  for (let d = $from.depth; d > 0; d--) {
+    if ($from.node(d).type.name === 'code_block') {
+      return true;
+    }
+  }
+  doc.nodesBetween(safeFrom, safeTo, (node) => {
+    if (touched) return false;
+    if (node.type.name === 'code_block') {
+      touched = true;
+      return false;
+    }
+    return true;
+  });
+  return touched;
+}
+
+function transactionAffectsCodeBlock(tr, oldDoc, newDoc) {
+  for (let i = 0; i < tr.steps.length; i++) {
+    const step = tr.steps[i];
+    const stepMap = tr.mapping.maps[i];
+    const docBefore = tr.docs[i] || oldDoc;
+    const docAfter = i + 1 < tr.docs.length ? tr.docs[i + 1] : newDoc;
+    let affected = false;
+    stepMap.forEach((oldStart, oldEnd, newStart, newEnd) => {
+      if (affected) return;
+      if (
+        rangeTouchesCodeBlock(docBefore, oldStart, oldEnd) ||
+        rangeTouchesCodeBlock(docAfter, newStart, newEnd)
+      ) {
+        affected = true;
+      }
+    });
+    if (!affected && typeof step.pos === 'number') {
+      if (
+        rangeTouchesCodeBlock(docBefore, step.pos, step.pos + 1) ||
+        rangeTouchesCodeBlock(docAfter, step.pos, step.pos + 1)
+      ) {
+        affected = true;
+      }
+    }
+    if (affected) return true;
+  }
+  return false;
+}
+
 const codeHighlightKey = new PluginKey('notas-code-highlight');
 const codeHighlightPlugin = $prose(
   () =>
@@ -875,8 +926,13 @@ const codeHighlightPlugin = $prose(
       key: codeHighlightKey,
       state: {
         init: (_, { doc }) => buildCodeDecorations(doc),
-        apply: (tr, old, _oldState, newState) =>
-          tr.docChanged ? buildCodeDecorations(newState.doc) : old,
+        apply: (tr, old, oldState, newState) => {
+          if (!tr.docChanged) return old;
+          if (!transactionAffectsCodeBlock(tr, oldState.doc, newState.doc)) {
+            return old.map(tr.mapping, newState.doc);
+          }
+          return buildCodeDecorations(newState.doc);
+        },
       },
       props: {
         decorations(state) {
