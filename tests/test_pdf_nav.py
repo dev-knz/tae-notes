@@ -100,6 +100,7 @@ class PdfNavEngineTests(unittest.TestCase):
 
     def test_get_toc_and_mapping_with_inserted_blank_page(self) -> None:
         cache = PdfDocumentCache()
+        self.addCleanup(cache.close_all)
         raw_toc = cache.get_toc(self.pdf_path)
         self.assertEqual(len(raw_toc), 3)
         self.assertEqual(raw_toc[0], (1, "Capítulo 1 - Princípios", 0))
@@ -119,6 +120,7 @@ class PdfNavEngineTests(unittest.TestCase):
 
     def test_search_page_and_search_notebook_pdf(self) -> None:
         cache = PdfDocumentCache()
+        self.addCleanup(cache.close_all)
         rects = cache.search_page(self.pdf_path, 1, "administrativo")
         self.assertGreaterEqual(len(rects), 1)
         for nx0, ny0, nx1, ny1 in rects:
@@ -139,6 +141,7 @@ class PdfNavEngineTests(unittest.TestCase):
 
     def test_thumbnail_render_and_cache(self) -> None:
         cache = PdfDocumentCache()
+        self.addCleanup(cache.close_all)
         pix1 = cache.render_thumbnail(self.pdf_path, 0, target_width=120, invert_colors=False)
         self.assertFalse(pix1.isNull())
         self.assertEqual(pix1.width(), 120)

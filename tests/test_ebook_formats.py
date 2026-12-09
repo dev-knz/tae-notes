@@ -288,8 +288,10 @@ class EbookSourcePageCountTests(unittest.TestCase):
         self.view.canvas.end_stroke()
         self.assertTrue(self.view.flush())
         self.assertEqual(loads_document(storage.read_note(notebook)).source_page_count, n_epub)
+        self.view.cleanup()  # libera o handle do fitz.Document (WinError 32 no Windows)
         renamed = storage.rename_note(epub, "renomeado")
         companion = storage.pdf_annotation_path(renamed)
+        self.addCleanup(self.view.cleanup)
         self.assertEqual(loads_document(storage.read_note(companion)).source_page_count, n_epub)
 
     def test_invalid_value_ignored_and_legacy_files_load(self) -> None:
