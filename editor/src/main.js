@@ -61,6 +61,7 @@ import {
   deleteColumn,
   deleteTable,
 } from '@milkdown/kit/prose/tables';
+import { highlightPlugin, toggleHighlightCommand } from './highlight.js';
 
 import hljs from 'highlight.js/lib/core';
 import python from 'highlight.js/lib/languages/python';
@@ -636,6 +637,7 @@ function updateSelectionToolbar(view) {
     strong: hasMarkInSelection(state, 'strong'),
     emphasis: hasMarkInSelection(state, 'emphasis'),
     strikethrough: hasMarkInSelection(state, 'strike_through'),
+    highlight: hasMarkInSelection(state, 'highlight'),
     code: hasMarkInSelection(state, 'inlineCode'),
     link: hasMarkInSelection(state, 'link'),
   };
@@ -697,6 +699,7 @@ toolbarButtonsEl.addEventListener('mousedown', (event) => {
   if (cmd === 'strong') callCommand(toggleStrongCommand.key);
   else if (cmd === 'emphasis') callCommand(toggleEmphasisCommand.key);
   else if (cmd === 'strikethrough') callCommand(toggleStrikethroughCommand.key);
+  else if (cmd === 'highlight') callCommand(toggleHighlightCommand.key);
   else if (cmd === 'code') callCommand(toggleInlineCodeCommand.key);
   else if (cmd === 'link') {
     openLinkEditor(activeToolbarView);
@@ -735,10 +738,19 @@ const selectionToolbarPlugin = $prose(
       key: new PluginKey('notas-selection-toolbar'),
       props: {
         handleKeyDown(view, event) {
-          if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
+          if (!(event.ctrlKey || event.metaKey) || event.altKey) {
             return false;
           }
           const key = event.key.toLowerCase();
+          if (event.shiftKey) {
+            if (key === 'h') {
+              event.preventDefault();
+              callCommand(toggleHighlightCommand.key);
+              updateSelectionToolbar(view);
+              return true;
+            }
+            return false;
+          }
           if (key === 'e') {
             event.preventDefault();
             callCommand(toggleInlineCodeCommand.key);
@@ -1365,6 +1377,7 @@ async function createEditor(markdown, editable) {
     })
     .use(commonmarkPure)
     .use(gfm)
+    .use(highlightPlugin)
     .use(history)
     .use(clipboard)
     .use(indent)
