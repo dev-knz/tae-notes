@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
 from mdnotes.drawing.view import DrawingView
-from mdnotes.drawing_model import PAGE_TYPE_PDF, loads_document
+from mdnotes.drawing_model import PAGE_TYPE_PDF, dumps_document, loads_document
 from mdnotes.pdf_engine import PdfDocumentCache, export_annotated_pdf
 from mdnotes.pdf_nav import search_notebook_pdf
 
@@ -247,6 +247,71 @@ class EbookDrawingViewTests(unittest.TestCase):
         self.assertTrue(out.is_file())
         with fitz.open(str(out)) as exported:
             self.assertEqual(len(exported), c.page_count)
+
+
+class EbookSourcePageCountTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.settings = QSettings(str(self.root / "settings.ini"), QSettings.Format.IniFormat)
+        self.view = DrawingView(use_opengl=False, autosave_ms=20, settings=self.settings)
+        self.mismatches: list[tuple[int, int]] = []
+        self.view.pageCountMismatch.connect(lambda a, b: self.mismatches.append((a, b)))
+
+    def tearDown(self) -> None:
+        self.view.close()
+        self.view.deleteLater()
+        self._app.processEvents()
+        self._tmp.cleanup()
+
+    def test_saved_only_for_reflowable_and_roundtrips(self) -> None:
+        epub = make_epub(self.root / "livro.epub")
+        fb2 = make_fb2(self.root / "livro.fb2")
+        cbz = make_cbz(self.root / "livro.cbz")
+        n_epub = len(loads_document(storage.read_note(storage.ensure_pdf_notebook(epub))).pages)
+        doc_epub = loads_document(storage.read_note(storage.pdf_annotation_path(epub)))
+        doc_fb2 = loads_document(storage.read_note(storage.ensure_pdf_notebook(fb2)))
+        doc_cbz = loads_document(storage.read_note(storage.ensure_pdf_notebook(cbz)))
+        self.assertEqual(doc_epub.source_page_count, n_epub)
+        self.assertEqual(doc_fb2.source_page_count, len(doc_fb2.pages))
+        self.assertIsNone(doc_cbz.source_page_count)
+
+        # Sobrevive a salvar pelo view e a renomear o e-book
+        notebook = storage.pdf_annotation_path(epub)
+        self.view.load_file(notebook)
+        self.view.canvas.begin_stroke(QPointF(50.0, 60.0), 0.7)
+        self.view.canvas.extend_stroke(QPointF(150.0, 90.0), 0.7)
+        self.view.canvas.end_stroke()
+        self.assertTrue(self.view.flush())
+        self.assertEqual(loads_document(storage.read_note(notebook)).source_page_count, n_epub)
+        renamed = storage.rename_note(epub, "renomeado")
+        companion = storage.pdf_annotation_path(renamed)
+        self.assertEqual(loads_document(storage.read_note(companion)).source_page_count, n_epub)
+
+    def test_invalid_value_ignored_and_legacy_files_load(self) -> None:
+        raw = dumps_document(source_page_count=0)
+        self.assertNotIn("source_page_count", raw)
+        self.assertIsNone(loads_document(raw).source_page_count)
+        self.assertEqual(loads_document(dumps_document(source_page_count=7)).source_page_count, 7)
+
+    def test_warns_only_when_page_count_differs(self) -> None:
+        epub = make_epub(self.root / "livro.epub")
+        notebook = storage.ensure_pdf_notebook(epub)
+        self.view.load_file(notebook)
+        self.assertEqual(self.mismatches, [])
+
+        data = loads_document(storage.read_note(notebook))
+        real = len(data.pages)
+        notebook.write_text(
+            dumps_document(pages=data.pages, base_dir=notebook.parent, source_page_count=real + 5),
+            encoding="utf-8",
+        )
+        self.view.load_file(notebook)
+        self.assertEqual(self.mismatches, [(real + 5, real)])
 
 
 if __name__ == "__main__":
