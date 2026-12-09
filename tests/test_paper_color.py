@@ -14,7 +14,8 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
-from mdnotes.drawing_canvas import DrawingCanvas
+from mdnotes.drawing import DrawingCanvas
+from mdnotes.drawing.view import DEFAULT_PAPER_COLOR_KEY, DrawingView
 from mdnotes.drawing_model import (
     PAGE_TYPE_BLANK,
     PAGE_TYPE_PDF,
@@ -28,7 +29,6 @@ from mdnotes.drawing_model import (
     loads_document,
     relative_luminance,
 )
-from mdnotes.drawing_view import DEFAULT_PAPER_COLOR_KEY, DrawingView
 
 
 class PaperColorModelAndCanvasTests(unittest.TestCase):

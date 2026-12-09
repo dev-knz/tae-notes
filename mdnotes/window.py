@@ -37,8 +37,8 @@ from PySide6.QtWidgets import (
 
 from . import __app_name__, icons, storage, theme
 from .calendar_view import CalendarView
+from .drawing.view import DrawingView
 from .drawing_model import DrawingFormatError, resolve_portable_path
-from .drawing_view import DrawingView
 from .editor import EditorView
 from .flashcards import FlashcardsWidget
 from .flashcards.overlay import FlashcardModalOverlay

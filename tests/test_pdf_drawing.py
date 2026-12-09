@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
+from mdnotes.drawing.view import DrawingView
 from mdnotes.drawing_model import (
     DEFAULT_BLANK_PAGE_HEIGHT,
     PAGE_TYPE_BLANK,
@@ -29,7 +30,6 @@ from mdnotes.drawing_model import (
     loads_document,
     resolve_color,
 )
-from mdnotes.drawing_view import DrawingView
 from mdnotes.pdf_engine import PdfDocumentCache
 from mdnotes.sidebar import PATH_ROLE, Sidebar
 

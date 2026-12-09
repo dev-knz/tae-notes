@@ -16,7 +16,8 @@ from PySide6.QtGui import QMouseEvent, QPointingDevice, QTabletEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mdnotes import storage, theme
-from mdnotes.drawing_canvas import PATTERN_SPACING, TOOL_HAND, TOOL_PEN
+from mdnotes.drawing import PATTERN_SPACING, TOOL_HAND, TOOL_PEN
+from mdnotes.drawing.view import DrawingView
 from mdnotes.drawing_model import (
     DEFAULT_BLANK_PAGE_HEIGHT,
     MODE_INFINITE,
@@ -28,7 +29,6 @@ from mdnotes.drawing_model import (
     dumps_document,
     loads_document,
 )
-from mdnotes.drawing_view import DrawingView
 from mdnotes.pdf_engine import EXPORT_PATTERN_SPACING
 from mdnotes.sidebar import Sidebar
 
@@ -577,7 +577,7 @@ class PanAndHandToolTests(unittest.TestCase):
         self.assertTrue(mm.isVisible())
 
     def test_infinite_lasso_resize_duplicate_and_paste_no_page_clamp(self) -> None:
-        from mdnotes.drawing_canvas import TOOL_LASSO
+        from mdnotes.drawing import TOOL_LASSO
 
         p_inf = storage.create_drawing(self.root, "InfinitoSemClamp", mode=MODE_INFINITE)
         self.view.load_file(p_inf)
@@ -622,7 +622,7 @@ class PanAndHandToolTests(unittest.TestCase):
                 cb.clear()
 
     def test_set_tool_ends_active_stroke_and_tablet_hover_does_not_block_mouse(self) -> None:
-        from mdnotes.drawing_canvas import TOOL_ERASER
+        from mdnotes.drawing import TOOL_ERASER
 
         p_inf = storage.create_drawing(self.root, "ToolSwitchHover", mode=MODE_INFINITE)
         self.view.load_file(p_inf)

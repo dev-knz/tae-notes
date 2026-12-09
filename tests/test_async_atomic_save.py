@@ -16,8 +16,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
+from mdnotes.drawing.view import DrawingView
 from mdnotes.drawing_model import dumps_document, loads_document
-from mdnotes.drawing_view import DrawingView
 
 
 class AtomicAndAsyncSaveTests(unittest.TestCase):
@@ -84,7 +84,7 @@ class AtomicAndAsyncSaveTests(unittest.TestCase):
             return real_write(p, text)
 
         main_tid = threading.get_ident()
-        with patch("mdnotes.drawing_view.storage.write_note", side_effect=spy_write):
+        with patch("mdnotes.drawing.view.storage.write_note", side_effect=spy_write):
             self._draw_stroke(150.0)
             self.assertTrue(self.view.is_dirty)
             deadline = 0
@@ -118,7 +118,7 @@ class AtomicAndAsyncSaveTests(unittest.TestCase):
                 release.wait(timeout=3.0)
             return real_write(p, text)
 
-        with patch("mdnotes.drawing_view.storage.write_note", side_effect=controlled_write):
+        with patch("mdnotes.drawing.view.storage.write_note", side_effect=controlled_write):
             # Revisão 1: inicia gravação em background e pausa no worker
             self._draw_stroke(100.0)
             self.assertTrue(self.view.save_async())

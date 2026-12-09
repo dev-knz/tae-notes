@@ -24,7 +24,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
-from mdnotes.drawing_canvas import (
+from mdnotes.drawing import (
     _PATTERN_TILE_CACHE,
     PATTERN_SPACING,
     TOOL_INSERT_SPACE,
@@ -32,6 +32,7 @@ from mdnotes.drawing_canvas import (
     clear_pattern_tile_cache,
     pattern_tile_pixmap,
 )
+from mdnotes.drawing.view import DrawingView
 from mdnotes.drawing_model import (
     MODE_INFINITE,
     PAGE_TYPE_BLANK,
@@ -41,7 +42,6 @@ from mdnotes.drawing_model import (
     loads_document,
     new_stroke_id,
 )
-from mdnotes.drawing_view import DrawingView
 
 
 class CanvasPerformanceTests(unittest.TestCase):
@@ -105,7 +105,7 @@ class CanvasPerformanceTests(unittest.TestCase):
             write_calls += 1
             return real_write(p, text)
 
-        with patch("mdnotes.drawing_view.storage.write_note", side_effect=spy_write):
+        with patch("mdnotes.drawing.view.storage.write_note", side_effect=spy_write):
             # 1º traço deixa o documento sujo e arma _save_timer (30ms)
             self._draw_on_page(0, 80.0, 100.0, 220.0, 120.0)
             self.assertTrue(self.view.is_dirty)

@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
-from mdnotes.drawing_canvas import (
+from mdnotes.drawing import (
     DRAW_HOLD_DELAY_MS,
     LASER_FADEOUT_DURATION_S,
     LASER_FALLBACK_DARK,
@@ -37,6 +37,7 @@ from mdnotes.drawing_canvas import (
     LaserSegmentItem,
     StrokeItem,
 )
+from mdnotes.drawing.view import COLOR_PALETTE_KEY, PEN_SETTINGS_KEY, DrawingView
 from mdnotes.drawing_model import (
     PAGE_WIDTH,
     DrawingFormatError,
@@ -52,7 +53,6 @@ from mdnotes.drawing_model import (
     segment_width_for_pressure,
     smooth_stroke_points,
 )
-from mdnotes.drawing_view import COLOR_PALETTE_KEY, PEN_SETTINGS_KEY, DrawingView
 from mdnotes.shape_recognition import EllipseShape, LineShape, PolygonShape, is_scribble_erase, recognize_shape
 from mdnotes.sidebar import PATH_ROLE, Sidebar
 

@@ -14,7 +14,7 @@ from PySide6.QtCore import QPointF, QSettings, Qt
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
-from mdnotes.drawing_canvas import (
+from mdnotes.drawing import (
     TOOL_INSERT_SPACE,
     TOOL_LASSO,
     TOOL_PEN,
@@ -22,8 +22,8 @@ from mdnotes.drawing_canvas import (
     SpaceGuideItem,
     StrokeSelectionBoxItem,
 )
+from mdnotes.drawing.view import DrawingView
 from mdnotes.drawing_model import Stroke, loads_document
-from mdnotes.drawing_view import DrawingView
 
 
 class LassoSelectTests(unittest.TestCase):

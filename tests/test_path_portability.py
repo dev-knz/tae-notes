@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage
-from mdnotes.drawing_canvas import DrawingCanvas
+from mdnotes.drawing import DrawingCanvas
 from mdnotes.drawing_model import (
     PAGE_TYPE_PDF,
     DrawingImage,

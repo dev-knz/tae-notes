@@ -39,6 +39,4 @@ select = ["E", "F", "I", "W"]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
-"mdnotes/drawing_canvas.py" = ["F401", "F403"]
-"mdnotes/drawing_view.py" = ["F401", "F403"]
 "tests/*" = ["E402"]

@@ -1,7 +1,7 @@
 """Canvas vetorial de desenho à mão livre: QGraphicsView com suporte a mesa digitalizadora.
 
 O canvas cuida apenas da entrada (caneta/mouse), renderização, pan/zoom e fundo. Desfazer/refazer,
-barra de ferramentas e persistência ficam em `drawing_view.DrawingView`.
+barra de ferramentas e persistência ficam em `drawing.view.DrawingView`.
 """
 
 from __future__ import annotations

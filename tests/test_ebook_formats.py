@@ -15,8 +15,8 @@ from PySide6.QtCore import QPointF, QSettings
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
+from mdnotes.drawing.view import DrawingView
 from mdnotes.drawing_model import PAGE_TYPE_PDF, loads_document
-from mdnotes.drawing_view import DrawingView
 from mdnotes.pdf_engine import PdfDocumentCache, export_annotated_pdf
 from mdnotes.pdf_nav import search_notebook_pdf
 

@@ -15,6 +15,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import theme
+from mdnotes.drawing.view import DrawingView
 from mdnotes.drawing_model import (
     PAGE_TYPE_BLANK,
     PAGE_TYPE_PDF,
@@ -22,7 +23,6 @@ from mdnotes.drawing_model import (
     Stroke,
     dumps_document,
 )
-from mdnotes.drawing_view import DrawingView
 from mdnotes.pdf_engine import PdfDocumentCache, create_pdf_notebook_pages
 from mdnotes.pdf_nav import (
     PageNavInfo,

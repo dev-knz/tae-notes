@@ -12,7 +12,7 @@ from PySide6.QtCore import QCoreApplication, QPointF, Qt
 from PySide6.QtGui import QPainterPath
 from PySide6.QtWidgets import QApplication, QGraphicsItem
 
-from mdnotes.drawing_canvas import DrawingCanvas, StrokeItem
+from mdnotes.drawing import DrawingCanvas, StrokeItem
 from mdnotes.drawing_model import (
     DEFAULT_SMOOTHING,
     OneEuroStrokeFilter,
