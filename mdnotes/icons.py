@@ -139,6 +139,10 @@ _PATHS: dict[str, str] = {
         '<path d="M14 2v4a2 2 0 0 0 2 2h4"/>'
         '<rect x="7.5" y="12.5" width="9" height="5" rx="1"/>'
     ),
+    "file_book": (
+        '<path d="M12 7v14"/>'
+        '<path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>'
+    ),
     "file_plus": (
         '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>'
         '<path d="M14 2v4a2 2 0 0 0 2 2h4"/>'

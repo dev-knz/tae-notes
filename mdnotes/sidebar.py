@@ -365,8 +365,8 @@ class Sidebar(QFrame):
 
     def _create_note_item(self, path: Path, is_pinned: bool, show_rel_folder: bool = False) -> QTreeWidgetItem:
         pin_icon = self._icon("pin")
-        if storage.is_pdf(path):
-            file_icon = self._icon("file_pdf")
+        if storage.is_paged_document(path):
+            file_icon = self._icon("file_pdf" if storage.is_pdf(path) else "file_book")
         elif storage.is_infinite_drawing(path):
             file_icon = self._icon("infinity")
         elif storage.is_drawing(path):
@@ -639,8 +639,8 @@ class Sidebar(QFrame):
         if path in self._pinned:
             item.setIcon(0, self._icon("pin"))
             return
-        if storage.is_pdf(path):
-            item.setIcon(0, self._icon("file_pdf"))
+        if storage.is_paged_document(path):
+            item.setIcon(0, self._icon("file_pdf" if storage.is_pdf(path) else "file_book"))
         elif is_infinite if is_infinite is not None else storage.is_infinite_drawing(path):
             item.setIcon(0, self._icon("infinity"))
         elif storage.is_drawing(path):
@@ -674,6 +674,7 @@ class Sidebar(QFrame):
         draw_icon = self._icon("pen")
         inf_icon = self._icon("infinity")
         pdf_icon = self._icon("file_pdf")
+        book_icon = self._icon("file_book")
         for i in range(parent.childCount()):
             child = parent.child(i)
             path = Path(child.data(0, PATH_ROLE))
@@ -684,8 +685,8 @@ class Sidebar(QFrame):
             else:
                 if path in self._pinned:
                     child.setIcon(0, pin_icon)
-                elif storage.is_pdf(path):
-                    child.setIcon(0, pdf_icon)
+                elif storage.is_paged_document(path):
+                    child.setIcon(0, pdf_icon if storage.is_pdf(path) else book_icon)
                 elif storage.is_infinite_drawing(path):
                     child.setIcon(0, inf_icon)
                 elif storage.is_drawing(path):
