@@ -632,6 +632,7 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
 
         # Busca em tempo real (frente/verso/tags)
         widget.browser_page.search_input.setText("tóquio")
+        widget.browser_page.flush_search()
         self.assertEqual(widget.browser_page.cards_table.rowCount(), 1)
         self.assertEqual(widget.browser_page.cards_table.item(0, 0).text(), "Capital do Japão?")
 

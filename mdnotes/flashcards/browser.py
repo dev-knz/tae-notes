@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -83,6 +83,8 @@ class CardBrowserWidget(QWidget):
         self._selected_deck_id: int | None = None
         self._cards: list[Card] = []
         self._now: datetime | None = None
+        self._search_timer = QTimer(self, singleShot=True, interval=180)
+        self._search_timer.timeout.connect(self._reload_cards)
 
         self._build_ui()
 
@@ -110,7 +112,8 @@ class CardBrowserWidget(QWidget):
         self.search_input.setObjectName("SidebarSearch")
         self.search_input.setPlaceholderText("Buscar em frente, verso ou tags…")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.textChanged.connect(self._reload_cards)
+        self.search_input.textChanged.connect(self._on_search_text_changed)
+        self.search_input.returnPressed.connect(self.flush_search)
 
         self.count_label = QLabel("0 cards", self)
         self.count_label.setObjectName("PanelBadge")
@@ -190,6 +193,7 @@ class CardBrowserWidget(QWidget):
 
     def open_for_deck(self, deck_id: int | None = None, *, clear_search: bool = True) -> None:
         """Abre o navegador filtrado por um baralho específico (ou todos se `None`)."""
+        self._search_timer.stop()
         self._selected_deck_id = deck_id
         if clear_search:
             self.search_input.blockSignals(True)
@@ -199,6 +203,7 @@ class CardBrowserWidget(QWidget):
 
     def refresh(self) -> None:
         """Recarrega o dropdown de baralhos e a tabela de cards."""
+        self._search_timer.stop()
         decks = self.store.list_decks(now=self._now)
         self.new_card_btn.setEnabled(self.store.workspace is not None and bool(decks))
 
@@ -218,11 +223,25 @@ class CardBrowserWidget(QWidget):
         self._reload_cards()
 
     def _on_deck_filter_changed(self, _index: int) -> None:
+        self._search_timer.stop()
         data = self.deck_filter_combo.currentData()
         self._selected_deck_id = int(data) if data is not None else None
         self._reload_cards()
 
+    def _on_search_text_changed(self, text: str) -> None:
+        if not text.strip():
+            self._search_timer.stop()
+            self._reload_cards()
+            return
+        self._search_timer.start()
+
+    def flush_search(self) -> None:
+        """Executa imediatamente uma busca pendente, cancelando o debounce."""
+        self._search_timer.stop()
+        self._reload_cards()
+
     def _reload_cards(self) -> None:
+        self._search_timer.stop()
         query = self.search_input.text()
         self._cards = self.store.list_cards(
             deck_id=self._selected_deck_id,

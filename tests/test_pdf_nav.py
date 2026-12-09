@@ -295,6 +295,7 @@ class DrawingViewPdfNavTests(unittest.TestCase):
 
         # Digita termo presente nas páginas 0, 1 e 3
         self.view.pdf_search_bar.query_input.setText("Constituicao")
+        self.view._execute_pending_pdf_search()
         self.app.processEvents()
         self.assertEqual(len(self.view._pdf_search_matches), 3)
         self.assertEqual(self.view.pdf_search_bar.count_label.text(), "1/3")
@@ -326,6 +327,7 @@ class DrawingViewPdfNavTests(unittest.TestCase):
 
         # Termo inexistente
         self.view.pdf_search_bar.query_input.setText("termo_que_nao_existe_xyz")
+        self.view._execute_pending_pdf_search()
         self.app.processEvents()
         self.assertEqual(self.view.pdf_search_bar.count_label.text(), "0/0")
         self.assertEqual(len(self.view.canvas._search_highlight_items), 0)
@@ -386,6 +388,7 @@ class DrawingViewPdfNavTests(unittest.TestCase):
 
         self.assertTrue(self.view.open_pdf_search())
         self.view.pdf_search_bar.query_input.setText("Constituicao")
+        self.view._execute_pending_pdf_search()
         self.app.processEvents()
         self.assertGreaterEqual(len(self.view.canvas._search_highlight_items), 2)
 

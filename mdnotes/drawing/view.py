@@ -326,6 +326,9 @@ class DrawingView(QWidget):
 
         self._pdf_search_matches: list[PdfSearchMatch] = []
         self._pdf_search_index: int = -1
+        self._pending_pdf_search_query: str = ""
+        self._pdf_search_timer = QTimer(self, singleShot=True, interval=180)
+        self._pdf_search_timer.timeout.connect(self._execute_pending_pdf_search)
 
         self.pdf_nav_drawer = PdfNavDrawer(self)
         self.pdf_nav_drawer.hide()
@@ -1136,6 +1139,7 @@ class DrawingView(QWidget):
     def cleanup(self) -> None:
         """Encerra timers, workers de salvamento, popovers, undo stack e cena do canvas."""
         self._save_timer.stop()
+        self._pdf_search_timer.stop()
         self.flush()
         self._save_pool.waitForDone()
         self.hide_pen_popover()
@@ -1852,10 +1856,12 @@ class DrawingView(QWidget):
         self.pdf_search_bar.open_and_focus()
         self._reposition_pdf_search_bar()
         if self.pdf_search_bar.query().strip():
-            self._on_pdf_search_query_changed(self.pdf_search_bar.query())
+            self._run_pdf_search(self.pdf_search_bar.query())
         return True
 
     def close_pdf_search(self) -> None:
+        self._pdf_search_timer.stop()
+        self._pending_pdf_search_query = ""
         self._pdf_search_matches.clear()
         self._pdf_search_index = -1
         self.canvas.clear_search_highlights()
@@ -1865,6 +1871,21 @@ class DrawingView(QWidget):
                 self.pdf_search_bar.hide()
 
     def _on_pdf_search_query_changed(self, query: str) -> None:
+        self._pending_pdf_search_query = query
+        if not query.strip() or not self.canvas.has_pdf_pages:
+            self._pdf_search_timer.stop()
+            self._pdf_search_matches = []
+            self._pdf_search_index = -1
+            self.canvas.clear_search_highlights()
+            self.pdf_search_bar.set_match_status(0, 0)
+            return
+        self._pdf_search_timer.start()
+
+    def _execute_pending_pdf_search(self) -> None:
+        self._pdf_search_timer.stop()
+        self._run_pdf_search(self._pending_pdf_search_query)
+
+    def _run_pdf_search(self, query: str) -> None:
         if not query.strip() or not self.canvas.has_pdf_pages:
             self._pdf_search_matches = []
             self._pdf_search_index = -1
@@ -1898,12 +1919,18 @@ class DrawingView(QWidget):
         self.canvas.scroll_to_search_match(self._pdf_search_matches[self._pdf_search_index])
 
     def next_pdf_search_match(self) -> None:
+        if self._pdf_search_timer.isActive():
+            self._execute_pending_pdf_search()
+            return
         if not self._pdf_search_matches:
             return
         self._pdf_search_index = (self._pdf_search_index + 1) % len(self._pdf_search_matches)
         self._focus_pdf_search_match()
 
     def prev_pdf_search_match(self) -> None:
+        if self._pdf_search_timer.isActive():
+            self._execute_pending_pdf_search()
+            return
         if not self._pdf_search_matches:
             return
         self._pdf_search_index = (self._pdf_search_index - 1) % len(self._pdf_search_matches)
