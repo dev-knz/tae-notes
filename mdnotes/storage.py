@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import re
 import shutil
 import tempfile
 import threading
 import time
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import unquote
 
 from PySide6.QtCore import QFile
 
@@ -405,6 +407,37 @@ def _iter_asset_holders(directory: Path) -> list[Path]:
     return holders
 
 
+def _normalize_asset_ref_name(raw_ref: str) -> str:
+    """Decodifica URL-encoding, remove ?query/#fragment e normaliza separadores para obter o nome do asset."""
+    cleaned = raw_ref.split("#", 1)[0].split("?", 1)[0]
+    cleaned = unquote(cleaned).replace("\\", "/")
+    return PurePosixPath(cleaned).name
+
+
+def _rewrite_asset_refs(content: str, renamed: dict[str, str]) -> str:
+    """Atualiza referências `assets/<nome>` no conteúdo quando um asset é renomeado na migração."""
+    if not renamed:
+        return content
+
+    def _replace(match: re.Match[str]) -> str:
+        full = match.group(0)
+        raw_ref = match.group(1)
+        old_name = _normalize_asset_ref_name(raw_ref)
+        new_name = renamed.get(old_name)
+        if not new_name:
+            return full
+        # Preserva ?query ou #fragment se existirem na referência original
+        suffix = ""
+        for sep in ("?", "#"):
+            idx = raw_ref.find(sep)
+            if idx != -1:
+                suffix = raw_ref[idx:]
+                break
+        return f"assets/{new_name}{suffix}"
+
+    return _ASSET_REF_RE.sub(_replace, content)
+
+
 def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
     """Migra imagens locais de `old_dir/assets/` para `new_dir/assets/` ao mover uma nota."""
     if old_dir == new_dir:
@@ -416,7 +449,11 @@ def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
         content = read_note(note_path)
     except OSError:
         return
-    referenced = {PureWindowsPath(m).name for m in _ASSET_REF_RE.findall(content)}
+    referenced = {
+        name
+        for m in _ASSET_REF_RE.findall(content)
+        if (name := _normalize_asset_ref_name(m))
+    }
     if not referenced:
         return
 
@@ -426,25 +463,62 @@ def _migrate_note_assets(note_path: Path, old_dir: Path, new_dir: Path) -> None:
         if sibling == note_path:
             continue
         try:
-            still_used.update(PureWindowsPath(m).name for m in _ASSET_REF_RE.findall(read_note(sibling)))
+            still_used.update(
+                name
+                for m in _ASSET_REF_RE.findall(read_note(sibling))
+                if (name := _normalize_asset_ref_name(m))
+            )
         except OSError:
             pass
 
     new_assets = new_dir / "assets"
-    for asset_name in referenced:
+    renamed_assets: dict[str, str] = {}
+    for asset_name in sorted(referenced):
         src = old_assets / asset_name
         if not src.is_file():
             continue
         new_assets.mkdir(parents=True, exist_ok=True)
         dst = new_assets / asset_name
         if not dst.exists():
-            if asset_name in still_used:
-                shutil.copy2(src, dst)
-            else:
-                shutil.move(str(src), str(dst))
-        elif asset_name not in still_used:
             try:
-                src.unlink()
+                shutil.copy2(src, dst)
+            except OSError:
+                continue
+            if dst.is_file() and asset_name not in still_used:
+                try:
+                    src.unlink()
+                except OSError:
+                    pass
+        else:
+            try:
+                same_content = dst.is_file() and src.read_bytes() == dst.read_bytes()
+            except OSError:
+                same_content = False
+            if same_content:
+                if asset_name not in still_used:
+                    try:
+                        src.unlink()
+                    except OSError:
+                        pass
+            else:
+                new_dst = unique_path(new_assets, dst.stem, suffix=dst.suffix)
+                try:
+                    shutil.copy2(src, new_dst)
+                except OSError:
+                    continue
+                if new_dst.is_file():
+                    renamed_assets[asset_name] = new_dst.name
+                    if asset_name not in still_used:
+                        try:
+                            src.unlink()
+                        except OSError:
+                            pass
+
+    if renamed_assets:
+        updated_content = _rewrite_asset_refs(content, renamed_assets)
+        if updated_content != content:
+            try:
+                write_note(note_path, updated_content)
             except OSError:
                 pass
 
@@ -509,7 +583,7 @@ def delete_note(path: Path) -> None:
         _trash_single(companion)
 
 
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 
 
 def save_image_bytes(base_dir: Path, raw: bytes, ext: str = "png") -> str:
@@ -517,11 +591,14 @@ def save_image_bytes(base_dir: Path, raw: bytes, ext: str = "png") -> str:
     clean_ext = ext.lstrip(".").lower() or "png"
     if clean_ext == "jpeg":
         clean_ext = "jpg"
+    if clean_ext in {"svg", "svg+xml"}:
+        raise NoteError("Arquivos SVG não são permitidos por segurança.")
     assets_dir = base_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    stem = f"img-{stamp}"
+    digest = hashlib.sha256(raw).hexdigest()[:6]
+    stem = f"img-{stamp}-{digest}"
     target = unique_path(assets_dir, stem, suffix=f".{clean_ext}")
     target.write_bytes(raw)
     return (Path("assets") / target.name).as_posix()
@@ -532,6 +609,8 @@ def copy_image_file(base_dir: Path, src_path: Path) -> str:
     if not src_path.is_file():
         raise NoteError("Arquivo de imagem não encontrado.")
     suffix = src_path.suffix.lower()
+    if suffix == ".svg":
+        raise NoteError("Arquivos SVG não são permitidos por segurança.")
     if suffix not in IMAGE_SUFFIXES:
         raise NoteError("Formato de imagem não suportado.")
     return save_image_bytes(base_dir, src_path.read_bytes(), ext=suffix.lstrip("."))
@@ -543,14 +622,17 @@ def save_image(base_dir: Path, data_url: str, hint_name: str = "") -> str:
     if not match:
         raise NoteError("Formato de imagem inválido.")
     fmt, b64_data = match.groups()
-    ext_map = {"jpeg": "jpg", "svg+xml": "svg", "webp": "webp", "gif": "gif", "png": "png"}
-    ext = ext_map.get(fmt.lower(), "png")
+    fmt_lower = fmt.lower()
+    if fmt_lower in {"svg", "svg+xml"}:
+        raise NoteError("Arquivos SVG não são permitidos por segurança.")
+    ext_map = {"jpeg": "jpg", "webp": "webp", "gif": "gif", "png": "png", "bmp": "bmp"}
+    ext = ext_map.get(fmt_lower, "png")
     raw = base64.b64decode(b64_data)
     return save_image_bytes(base_dir, raw, ext=ext)
 
 
-def clean_orphan_assets(root_folder: Path) -> list[Path]:
-    """Move para a lixeira imagens em `assets/` que não são referenciadas por nenhuma nota, desenho ou PDF anotado."""
+def find_orphan_assets(root_folder: Path) -> list[Path]:
+    """Lista imagens em `assets/` que não são referenciadas por nenhuma nota, desenho ou PDF anotado."""
     if not root_folder.is_dir():
         return []
 
@@ -562,9 +644,11 @@ def clean_orphan_assets(root_folder: Path) -> list[Path]:
             except OSError:
                 continue
             for match in _ASSET_REF_RE.findall(content):
-                referenced_names.add(PureWindowsPath(match).name)
+                name = _normalize_asset_ref_name(match)
+                if name:
+                    referenced_names.add(name)
 
-    removed: list[Path] = []
+    orphans: list[Path] = []
     for directory in iter_all_dirs(root_folder):
         assets_dir = directory / "assets"
         if not assets_dir.is_dir():
@@ -577,8 +661,25 @@ def clean_orphan_assets(root_folder: Path) -> list[Path]:
             if asset.name.startswith(".") or not asset.is_file():
                 continue
             if asset.name not in referenced_names:
-                delete_note(asset)
-                removed.append(asset)
+                orphans.append(asset)
+
+    return orphans
+
+
+def clean_orphan_assets(root_folder: Path) -> list[Path]:
+    """Move para a lixeira imagens em `assets/` que não são referenciadas por nenhuma nota, desenho ou PDF anotado."""
+    orphans = find_orphan_assets(root_folder)
+    if not orphans:
+        return []
+
+    removed: list[Path] = []
+    touched_dirs: set[Path] = set()
+    for asset in orphans:
+        delete_note(asset)
+        removed.append(asset)
+        touched_dirs.add(asset.parent)
+
+    for assets_dir in touched_dirs:
         try:
             if assets_dir.is_dir() and not any(assets_dir.iterdir()):
                 assets_dir.rmdir()

@@ -653,6 +653,8 @@ function updateSelectionToolbar(view) {
 
 function normalizeLinkHref(raw) {
   if (!raw) return '';
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F\s]+/g, '').toLowerCase();
+  if (/^(javascript|data|vbscript):/.test(cleaned)) return '';
   if (/^(https?:\/\/|mailto:|\/|#|\.\.?\/)/i.test(raw)) return raw;
   if (/\.md(#.*)?$/i.test(raw) || !raw.includes('.')) return raw;
   return `https://${raw}`;
@@ -669,7 +671,9 @@ function applyToolbarLink() {
     let tr = state.tr.removeMark(from, to, linkType);
     if (raw) {
       const href = normalizeLinkHref(raw);
-      tr = tr.addMark(from, to, linkType.create({ href }));
+      if (href) {
+        tr = tr.addMark(from, to, linkType.create({ href }));
+      }
     }
     view.dispatch(tr);
   }

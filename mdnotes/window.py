@@ -41,6 +41,7 @@ from .drawing_model import DrawingFormatError, resolve_portable_path
 from .drawing_view import DrawingView
 from .editor import EditorView
 from .flashcards import FlashcardsWidget
+from .flashcards.overlay import FlashcardModalOverlay
 from .pdf_engine import PdfEngineError
 from .right_sidebar import RightSidebar
 from .sidebar import Sidebar
@@ -315,6 +316,7 @@ class MainWindow(QMainWindow):
         self.splitter.splitterMoved.connect(self._on_splitter_moved)
 
         self.setCentralWidget(self.splitter)
+        self._modal_overlay = FlashcardModalOverlay(self)
 
     def _build_shortcuts(self) -> None:
         def sc(keys, slot):
@@ -679,23 +681,46 @@ class MainWindow(QMainWindow):
     def clean_orphan_assets(self) -> None:
         if not self.folder:
             return
+        folder = self.folder
 
         def _do_clean() -> None:
-            removed = storage.clean_orphan_assets(self.folder)
-            if not removed:
-                QMessageBox.information(
-                    self,
+            orphans = storage.find_orphan_assets(folder)
+            if not orphans:
+                self._modal_overlay.open_notice(
                     "Limpar imagens órfãs",
                     "Nenhuma imagem órfã encontrada nas pastas assets/.",
                 )
-            else:
-                count = len(removed)
-                plural = "imagens órfãs foram movidas" if count > 1 else "imagem órfã foi movida"
-                QMessageBox.information(
-                    self,
-                    "Limpar imagens órfãs",
-                    f"{count} {plural} para a lixeira.",
+                return
+
+            count = len(orphans)
+            preview_limit = 8
+            lines = [f"• {p.relative_to(folder).as_posix()}" for p in orphans[:preview_limit]]
+            if count > preview_limit:
+                lines.append(f"… e mais {count - preview_limit} arquivo(s).")
+            item_label = "imagens órfãs serão movidas" if count > 1 else "imagem órfã será movida"
+            message = (
+                f"{count} {item_label} para a lixeira:\n\n"
+                + "\n".join(lines)
+                + "\n\nDeseja continuar?"
+            )
+
+            def _confirm_clean() -> None:
+                removed = storage.clean_orphan_assets(folder)
+                removed_count = len(removed)
+                plural = (
+                    "imagens órfãs foram movidas"
+                    if removed_count > 1
+                    else "imagem órfã foi movida"
                 )
+                self.statusBar().showMessage(f"{removed_count} {plural} para a lixeira.", 6000)
+
+            self._modal_overlay.open_confirm(
+                "Limpar imagens órfãs",
+                message,
+                confirm_label="Mover para lixeira",
+                danger=True,
+                on_confirm=_confirm_clean,
+            )
 
         self._flush_then(_do_clean)
 
@@ -1020,15 +1045,24 @@ class MainWindow(QMainWindow):
         self._write(Path(doc_id), markdown)
 
     def _write(self, path: Path, markdown: str) -> None:
-        if not path.exists():
+        if self.folder is None:
+            return
+        try:
+            resolved_root = self.folder.resolve()
+            resolved_path = path.resolve()
+        except OSError:
+            return
+        if resolved_path == resolved_root or not resolved_path.is_relative_to(resolved_root):
+            return
+        if not resolved_path.is_file():
             return
         try:
             self._ignore_file_events_until = time.monotonic() + 0.65
-            changed = storage.write_note(path, markdown)
-            if path == self.current:
+            changed = storage.write_note(resolved_path, markdown)
+            if self.current is not None and resolved_path == self.current.resolve():
                 self._last_disk_text = markdown
-                if str(path) not in self._watcher.files():
-                    self._watcher.addPath(str(path))
+                if str(self.current) not in self._watcher.files():
+                    self._watcher.addPath(str(self.current))
             if changed and self.sort_by == "recent":
                 self.sidebar.set_notes(
                     storage.list_notes(self.folder, sort_by=self.sort_by, pinned=self.pinned),
@@ -1474,6 +1508,7 @@ class MainWindow(QMainWindow):
         self.calendar_view.apply_theme(p)
         self.drawing_view.apply_theme(p)
         self.flashcards_view.apply_theme(p)
+        self._modal_overlay.apply_theme(p)
         self.editor.set_theme(self.theme_name, p.editor_bg)
         self._update_toggle_icon()
 
