@@ -1548,6 +1548,55 @@ window.editorAPI = {
     const token = ++loadToken;
     const wasDirty = dirty;
     const md = currentMarkdown();
+
+    const docEl = document.documentElement;
+    const maxScrollBefore = Math.max(0, docEl.scrollHeight - window.innerHeight);
+    const scrollRatio =
+      maxScrollBefore > 0 ? Math.max(0, Math.min(1, window.scrollY / maxScrollBefore)) : 0;
+
+    let cursorRatio = 0;
+    let anchorText = '';
+    if (next) {
+      // Visual -> Fonte: captura posição aproximada do cursor e texto do bloco atual
+      if (editor) {
+        try {
+          editor.action((ctx) => {
+            const view = ctx.get(editorViewCtx);
+            const { doc, selection } = view.state;
+            const docSize = Math.max(1, doc.content.size);
+            cursorRatio = Math.max(0, Math.min(1, selection.from / docSize));
+            const parent = selection.$from.parent;
+            if (parent && parent.isTextblock) {
+              anchorText = parent.textContent.trim().slice(0, 60);
+            }
+          });
+        } catch (_err) {
+          cursorRatio = 0;
+        }
+      }
+    } else {
+      // Fonte -> Visual: captura offset proporcional e texto da linha atual
+      const srcOffset = Math.max(0, Math.min(md.length, sourceEditor.selectionStart || 0));
+      cursorRatio = md.length > 0 ? srcOffset / md.length : 0;
+      const lineStart = md.lastIndexOf('\n', Math.max(0, srcOffset - 1)) + 1;
+      const rawLineEnd = md.indexOf('\n', srcOffset);
+      const lineEnd = rawLineEnd === -1 ? md.length : rawLineEnd;
+      anchorText = md
+        .slice(lineStart, lineEnd)
+        .replace(/^\s*(?:[#>*+-]|\d+\.)+\s*/, '')
+        .trim()
+        .slice(0, 60);
+    }
+
+    const restoreScroll = () => {
+      const apply = () => {
+        const maxAfter = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        window.scrollTo(0, Math.round(maxAfter * scrollRatio));
+      };
+      apply();
+      requestAnimationFrame(apply);
+    };
+
     sourceMode = next;
 
     hideSlashMenu();
@@ -1568,7 +1617,30 @@ window.editorAPI = {
       sourceEditor.value = md;
       dirty = wasDirty;
       resizeSourceEditor();
+
+      let targetOffset = Math.round(cursorRatio * md.length);
+      if (anchorText) {
+        let bestIdx = -1;
+        let bestDist = Infinity;
+        let searchFrom = 0;
+        while (searchFrom <= md.length) {
+          const found = md.indexOf(anchorText, searchFrom);
+          if (found === -1) break;
+          const dist = Math.abs(found - targetOffset);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = found;
+          }
+          searchFrom = found + 1;
+        }
+        if (bestIdx !== -1) {
+          targetOffset = bestIdx;
+        }
+      }
+      targetOffset = Math.max(0, Math.min(md.length, targetOffset));
       sourceEditor.focus();
+      sourceEditor.setSelectionRange(targetOffset, targetOffset);
+      restoreScroll();
       emitMeta();
     } else {
       sourceEditor.hidden = true;
@@ -1580,7 +1652,40 @@ window.editorAPI = {
       }
       editor = instance;
       dirty = wasDirty;
-      this.focus();
+      try {
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx);
+          const { doc } = view.state;
+          const docSize = doc.content.size;
+          let targetPos = Math.max(0, Math.min(docSize, Math.round(cursorRatio * docSize)));
+          if (anchorText) {
+            let bestPos = -1;
+            let bestDist = Infinity;
+            doc.descendants((node, pos) => {
+              if (!node.isTextblock) return true;
+              const idx = node.textContent.indexOf(anchorText);
+              if (idx !== -1) {
+                const candidate = Math.min(docSize, pos + 1 + idx);
+                const dist = Math.abs(candidate - targetPos);
+                if (dist < bestDist) {
+                  bestDist = dist;
+                  bestPos = candidate;
+                }
+              }
+              return false;
+            });
+            if (bestPos !== -1) {
+              targetPos = bestPos;
+            }
+          }
+          const sel = TextSelection.near(doc.resolve(targetPos));
+          view.dispatch(view.state.tr.setSelection(sel));
+          view.focus();
+        });
+      } catch (_err) {
+        this.focus();
+      }
+      restoreScroll();
       emitMeta();
     }
   },
