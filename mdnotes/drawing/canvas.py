@@ -125,7 +125,9 @@ DRAW_HOLD_DELAY_MS = 450         # tempo segurando parado para disparar Shape Sn
 DRAW_HOLD_TOLERANCE_PX = 3.0     # limiar de tremor em pixels de tela durante a espera
 SNAP_PULSE_DURATION_MS = 260     # duração do pulso visual sutil ao converter a forma
 LASER_TICK_MS = 16               # ~60 FPS para animação e fade-out suave do laser
-LASER_DOT_FADE_DURATION_S = 0.28 # duração do fade-out do ponto principal após soltar
+LASER_HOLD_MS = 900              # espera após soltar a caneta/mouse antes de iniciar o fade-out (estilo GoodNotes)
+LASER_FADEOUT_DURATION_S = 0.25  # duração do fade-out rápido (~250 ms a 60 FPS) após a espera
+LASER_DOT_FADE_DURATION_S = 0.25 # retrocompatibilidade: duração do fade-out do ponto principal
 LASER_MIN_DIST_PX = 3.0          # distância mínima em pixels de tela entre segmentos do rastro
 PAGE_GAP = 36.0                  # espaçamento vertical entre páginas consecutivas
 SCENE_MARGIN_X = 80.0
@@ -266,8 +268,12 @@ class DrawingCanvas(QGraphicsView):
         self._laser_last_pos: QPointF | None = None
         self._laser_prev_mid: QPointF | None = None
         self._laser_dot: LaserDotItem | None = None
-        self._laser_dot_release_ts: float | None = None
+        self._laser_fade_start_ts: float | None = None
         self._laser_segments: list[LaserSegmentItem] = []
+        self._laser_hold_timer = QTimer(self)
+        self._laser_hold_timer.setSingleShot(True)
+        self._laser_hold_timer.setInterval(LASER_HOLD_MS)
+        self._laser_hold_timer.timeout.connect(self._start_laser_fadeout)
         self._laser_timer = QTimer(self)
         self._laser_timer.setInterval(LASER_TICK_MS)
         self._laser_timer.timeout.connect(self._tick_laser)
@@ -1140,6 +1146,7 @@ class DrawingCanvas(QGraphicsView):
         """Libera timers, overlays, itens da cena e cache de PDF de forma determinística."""
         self._hold_timer.stop()
         self._pulse_timer.stop()
+        self._laser_hold_timer.stop()
         self._laser_timer.stop()
         self.clear_strokes(reset_pages=False)
 
@@ -1542,12 +1549,13 @@ class DrawingCanvas(QGraphicsView):
         return _laser_color_for(self._color, dark_surface)
 
     def clear_laser(self) -> None:
-        """Remove imediatamente todos os itens efêmeros do laser e para o timer."""
+        """Remove imediatamente todos os itens efêmeros do laser e para os timers."""
+        self._laser_hold_timer.stop()
         self._laser_timer.stop()
         self._laser_active = False
         self._laser_last_pos = None
         self._laser_prev_mid = None
-        self._laser_dot_release_ts = None
+        self._laser_fade_start_ts = None
         for seg in self._laser_segments:
             if seg.scene() is self._scene:
                 self._scene.removeItem(seg)
@@ -1558,13 +1566,20 @@ class DrawingCanvas(QGraphicsView):
             self._laser_dot = None
 
     def begin_laser(self, scene_pos: QPointF) -> None:
-        """Inicia a ponteira laser exibindo o ponto brilhante na posição atual."""
+        """Inicia ou continua o traço da ponteira laser, cancelando qualquer fade-out pendente."""
+        # Pausa/cancela a contagem de desaparecimento e restaura opacidade total dos traços ativos
+        self._laser_hold_timer.stop()
+        self._laser_timer.stop()
+        self._laser_fade_start_ts = None
+        for seg in self._laser_segments:
+            if seg.opacity() < 1.0:
+                seg.setOpacity(1.0)
+
         if self._laser_dot is not None:
             if self._laser_dot.scene() is self._scene:
                 self._scene.removeItem(self._laser_dot)
             self._laser_dot = None
         self._laser_active = True
-        self._laser_dot_release_ts = None
         self._laser_last_pos = QPointF(scene_pos)
         self._laser_prev_mid = QPointF(scene_pos)
         color = self._laser_color(scene_pos)
@@ -1573,8 +1588,6 @@ class DrawingCanvas(QGraphicsView):
         dot.setPos(scene_pos)
         self._scene.addItem(dot)
         self._laser_dot = dot
-        if not self._laser_timer.isActive():
-            self._laser_timer.start()
 
     def extend_laser(self, scene_pos: QPointF) -> None:
         """Move o ponto brilhante e adiciona um segmento suave ao rastro luminoso."""
@@ -1603,11 +1616,9 @@ class DrawingCanvas(QGraphicsView):
         self._laser_segments.append(seg)
         self._laser_prev_mid = mid
         self._laser_last_pos = QPointF(scene_pos)
-        if not self._laser_timer.isActive():
-            self._laser_timer.start()
 
     def end_laser(self) -> None:
-        """Encerra o movimento do laser e inicia o fade-out do ponto principal."""
+        """Encerra o movimento do laser e inicia a espera de ~900 ms antes do fade-out."""
         if not self._laser_active:
             return
         if self._laser_prev_mid is not None and self._laser_last_pos is not None:
@@ -1623,36 +1634,36 @@ class DrawingCanvas(QGraphicsView):
         self._laser_active = False
         self._laser_last_pos = None
         self._laser_prev_mid = None
-        self._laser_dot_release_ts = time.monotonic()
+        self._laser_fade_start_ts = None
+        self._laser_timer.stop()
+        if self._laser_segments or self._laser_dot is not None:
+            self._laser_hold_timer.start(LASER_HOLD_MS)
+
+    def _start_laser_fadeout(self) -> None:
+        """Inicia o fade-out rápido (~250 ms a 60 FPS) após o período de espera sem interação."""
+        if self._laser_active:
+            return
+        if not self._laser_segments and self._laser_dot is None:
+            return
+        self._laser_fade_start_ts = time.monotonic()
         if not self._laser_timer.isActive():
             self._laser_timer.start()
 
     def _tick_laser(self) -> None:
-        """Atualiza gradualmente a opacidade (~60 FPS) e remove itens invisíveis da QGraphicsScene."""
-        now = time.monotonic()
-        alive: list[LaserSegmentItem] = []
-        for seg in self._laser_segments:
-            remaining = 1.0 - (now - seg.created_ts) / seg.duration_s
-            if remaining <= 0.005:
-                if seg.scene() is self._scene:
-                    self._scene.removeItem(seg)
-            else:
-                seg.setOpacity(remaining ** 1.35)
-                alive.append(seg)
-        self._laser_segments = alive
-
-        if self._laser_dot is not None and not self._laser_active and self._laser_dot_release_ts is not None:
-            rem_dot = 1.0 - (now - self._laser_dot_release_ts) / LASER_DOT_FADE_DURATION_S
-            if rem_dot <= 0.005:
-                if self._laser_dot.scene() is self._scene:
-                    self._scene.removeItem(self._laser_dot)
-                self._laser_dot = None
-                self._laser_dot_release_ts = None
-            else:
-                self._laser_dot.setOpacity(rem_dot ** 1.2)
-
-        if not self._laser_active and not self._laser_segments and self._laser_dot is None:
+        """Anima a opacidade dos traços efêmeros (~60 FPS) até limpá-los completamente da cena."""
+        if self._laser_active or self._laser_fade_start_ts is None:
             self._laser_timer.stop()
+            return
+        elapsed = time.monotonic() - self._laser_fade_start_ts
+        remaining = 1.0 - elapsed / LASER_FADEOUT_DURATION_S
+        if remaining <= 0.005:
+            self.clear_laser()
+            return
+        opacity = remaining ** 1.25
+        for seg in self._laser_segments:
+            seg.setOpacity(opacity)
+        if self._laser_dot is not None:
+            self._laser_dot.setOpacity(opacity)
 
     # ------------------------------------------------------------------ #
     # Gestos (compartilhados entre caneta e mouse)                       #
