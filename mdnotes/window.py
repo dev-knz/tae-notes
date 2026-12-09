@@ -438,11 +438,11 @@ class MainWindow(QMainWindow):
 
     def _current_is_drawing(self) -> bool:
         return self.current is not None and (
-            storage.is_drawing(self.current) or storage.is_pdf(self.current)
+            storage.is_drawing(self.current) or storage.is_paged_document(self.current)
         )
 
     def _notes_surface(self) -> QWidget:
-        """Widget da aba Notas: canvas de desenho para .taedraw/.pdf, editor Markdown para o resto."""
+        """Widget da aba Notas: canvas de desenho para .taedraw/.pdf/.epub/.fb2/.cbz, editor Markdown para o resto."""
         return self.drawing_view if self._current_is_drawing() else self.editor
 
     def _update_surface_controls(self) -> None:
@@ -622,7 +622,7 @@ class MainWindow(QMainWindow):
         if not self.current:
             return
         if self._current_is_drawing():
-            suggested = f"{self.current.stem}-anotado" if storage.is_pdf(self.current) else self.current.stem
+            suggested = f"{self.current.stem}-anotado" if storage.is_paged_document(self.current) else self.current.stem
             self.drawing_view.choose_and_export_pdf(suggested_stem=suggested)
             return
         default_target = str(self.current.with_suffix(".pdf"))
@@ -1012,12 +1012,12 @@ class MainWindow(QMainWindow):
         self._on_drawing_meta(self.drawing_view.canvas.stroke_count, False)
 
     def _load(self, path: Path, focus: bool = False) -> None:
-        if storage.is_pdf(path):
+        if storage.is_paged_document(path):
             try:
                 self._ignore_file_events_until = time.monotonic() + 0.65
                 notebook = storage.ensure_pdf_notebook(path)
             except (OSError, PdfEngineError) as exc:
-                QMessageBox.warning(self, __app_name__, f"Não foi possível abrir o PDF:\n{exc}")
+                QMessageBox.warning(self, __app_name__, f"Não foi possível abrir o documento:\n{exc}")
                 self._refresh_list()
                 return
             self._load_drawing(notebook, display_path=path)
@@ -1249,7 +1249,7 @@ class MainWindow(QMainWindow):
     def _retarget_current(self, new_path: Path) -> None:
         """Atualiza o item aberto (nota, desenho ou PDF) após renomear/mover para `new_path`."""
         self.current = new_path
-        if storage.is_pdf(new_path):
+        if storage.is_paged_document(new_path):
             companion = storage.pdf_annotation_path(new_path)
             if companion.is_file():
                 try:
@@ -1318,10 +1318,10 @@ class MainWindow(QMainWindow):
     def delete_note(self, path: Path) -> None:
         is_dir = path.is_dir()
         label = path.name if is_dir else path.stem
-        is_pdf_file = not is_dir and storage.is_pdf(path)
+        is_pdf_file = not is_dir and storage.is_paged_document(path)
         is_draw = not is_dir and storage.is_drawing(path)
         is_masc = is_draw or is_pdf_file
-        kind = "pasta" if is_dir else ("PDF" if is_pdf_file else ("desenho" if is_draw else "nota"))
+        kind = "pasta" if is_dir else (("PDF" if storage.is_pdf(path) else "e-book") if is_pdf_file else ("desenho" if is_draw else "nota"))
         article = "O" if is_masc else "A"
         moved = "movido" if is_masc else "movida"
         box = QMessageBox(self)

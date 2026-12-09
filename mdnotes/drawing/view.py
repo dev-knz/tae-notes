@@ -2015,7 +2015,7 @@ class DrawingView(QWidget):
         stem = suggested_stem
         if not stem:
             name = self._path.name
-            if name.startswith(".") and name.lower().endswith(".pdf.taedraw"):
+            if storage.is_companion_notebook(self._path):
                 stem = f"{Path(name[1: -len('.taedraw')]).stem}-anotado"
             else:
                 stem = self._path.stem

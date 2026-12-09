@@ -96,7 +96,7 @@ def uninstall_desktop_entry() -> int:
     return 0
 
 
-SUPPORTED_CLI_SUFFIXES: tuple[str, ...] = (".md", ".taedraw", ".pdf")
+SUPPORTED_CLI_SUFFIXES: tuple[str, ...] = (".md", ".taedraw", ".pdf", ".epub", ".fb2", ".cbz")
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -105,14 +105,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         prog="tae-notes",
         description=(
             "Tae Notes — aplicativo minimalista para anotações em Markdown (.md), "
-            "cadernos de desenho (.taedraw) e PDFs (.pdf)"
+            "cadernos de desenho (.taedraw), PDFs (.pdf) e e-books (.epub, .fb2, .cbz)"
         ),
         add_help=True,
     )
     parser.add_argument(
         "path",
         nargs="?",
-        help="Pasta de notas ou arquivo .md, .taedraw ou .pdf para abrir diretamente",
+        help="Pasta de notas ou arquivo .md, .taedraw, .pdf, .epub, .fb2 ou .cbz para abrir diretamente",
     )
     parser.add_argument(
         "-V",
@@ -135,7 +135,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def open_startup_target(window, raw_path: str | None) -> None:
-    """Abre o alvo informado na CLI (.md, .taedraw, .pdf ou pasta) ou inicia normalmente."""
+    """Abre o alvo informado na CLI (.md, .taedraw, .pdf, .epub, .fb2, .cbz ou pasta) ou inicia normalmente."""
     if raw_path:
         target = Path(raw_path).expanduser().resolve()
         if target.is_file() and target.suffix.lower() in SUPPORTED_CLI_SUFFIXES:
