@@ -218,6 +218,8 @@ class DrawingCanvas(QGraphicsView):
         self._content_bottom = 0.0
         self._current_page_index = 0
         self._search_highlight_items: list[QGraphicsRectItem] = []
+        self._search_matches: list = []
+        self._search_active_index: int = -1
 
         # Estado de interação
         self.is_tablet_active = False
@@ -451,6 +453,8 @@ class DrawingCanvas(QGraphicsView):
             y += pi.page.height + PAGE_GAP
         self._content_bottom = max(0.0, y - PAGE_GAP) if self._pages else 0.0
         self._update_scene_rect()
+        if self._search_matches:
+            self._rebuild_search_highlight_items()
         self._emit_current_page(force=True)
 
     def _page_item_for(self, page_id: str | None) -> PageItem:
@@ -646,18 +650,22 @@ class DrawingCanvas(QGraphicsView):
             )
         return infos
 
-    def clear_search_highlights(self) -> None:
+    def _remove_search_highlight_items(self) -> None:
         for item in self._search_highlight_items:
             if item.scene() is self._scene:
                 self._scene.removeItem(item)
         self._search_highlight_items.clear()
 
-    def set_search_highlights(self, matches: list, active_index: int = -1) -> None:
-        """Destaca ocorrências de busca no PDF diretamente sobre a cena."""
-        self.clear_search_highlights()
-        if not matches or not self._pages:
+    def clear_search_highlights(self) -> None:
+        self._search_matches = []
+        self._search_active_index = -1
+        self._remove_search_highlight_items()
+
+    def _rebuild_search_highlight_items(self) -> None:
+        self._remove_search_highlight_items()
+        if not self._search_matches or not self._pages:
             return
-        for idx, match in enumerate(matches):
+        for idx, match in enumerate(self._search_matches):
             if not (0 <= match.page_index < len(self._pages)):
                 continue
             pi = self._pages[match.page_index]
@@ -667,7 +675,7 @@ class DrawingCanvas(QGraphicsView):
             w = max(2.0, (nx1 - nx0) * pi.page.width)
             h = max(2.0, (ny1 - ny0) * pi.page.height)
             rect_item = QGraphicsRectItem(QRectF(x - 2.0, y - 1.5, w + 4.0, h + 3.0))
-            is_active = idx == active_index
+            is_active = idx == self._search_active_index
             if is_active:
                 rect_item.setBrush(QColor(255, 196, 0, 120))
                 rect_item.setPen(QPen(QColor(214, 122, 0, 220), 1.8))
@@ -678,6 +686,12 @@ class DrawingCanvas(QGraphicsView):
                 rect_item.setZValue(900.0)
             self._scene.addItem(rect_item)
             self._search_highlight_items.append(rect_item)
+
+    def set_search_highlights(self, matches: list, active_index: int = -1) -> None:
+        """Destaca ocorrências de busca no PDF diretamente sobre a cena."""
+        self._search_matches = list(matches) if matches else []
+        self._search_active_index = int(active_index)
+        self._rebuild_search_highlight_items()
 
     def scroll_to_search_match(self, match) -> None:
         if not (0 <= match.page_index < len(self._pages)):
@@ -814,6 +828,16 @@ class DrawingCanvas(QGraphicsView):
 
     def set_tool(self, tool: str) -> None:
         if tool in (TOOL_PEN, TOOL_ERASER, TOOL_SELECT, TOOL_HAND, TOOL_LASSO, TOOL_INSERT_SPACE, TOOL_LASER):
+            if tool != self._tool:
+                if (
+                    self._current is not None
+                    or self._erasing
+                    or self._panning
+                    or self._img_drag_mode is not None
+                    or self._lasso_drag_mode is not None
+                ):
+                    self._end_interaction()
+                self._mouse_drawing = False
             if tool != TOOL_LASER and self._laser_active:
                 self.end_laser()
             if tool != TOOL_LASSO:
@@ -2090,16 +2114,19 @@ class DrawingCanvas(QGraphicsView):
             raw_w = sx * (local_pos.x() - ax)
             raw_h = sy * (local_pos.y() - ay)
             min_scale = max(MIN_SELECTION_SIZE / max(ow, 1.0), MIN_SELECTION_SIZE / max(oh, 1.0), 0.15)
-            max_w_avail = (page_w - ax) if sx > 0 else ax
-            max_scale_x = (max_w_avail / max(ow, 1.0)) if max_w_avail > 1.0 else 1.0
-            if clamp_h is not None:
-                max_h_avail = (clamp_h - ay) if sy > 0 else ay
-                max_scale_y = (max_h_avail / max(oh, 1.0)) if max_h_avail > 1.0 else 1.0
-            elif sy < 0:
-                max_scale_y = (ay / max(oh, 1.0)) if ay > 1.0 else 1.0
+            if self.is_infinite:
+                max_scale = max(min_scale, 8.0)
             else:
-                max_scale_y = 8.0
-            max_scale = max(min_scale, min(max_scale_x, max_scale_y, 8.0))
+                max_w_avail = (page_w - ax) if sx > 0 else ax
+                max_scale_x = (max_w_avail / max(ow, 1.0)) if max_w_avail > 1.0 else 1.0
+                if clamp_h is not None:
+                    max_h_avail = (clamp_h - ay) if sy > 0 else ay
+                    max_scale_y = (max_h_avail / max(oh, 1.0)) if max_h_avail > 1.0 else 1.0
+                elif sy < 0:
+                    max_scale_y = (ay / max(oh, 1.0)) if ay > 1.0 else 1.0
+                else:
+                    max_scale_y = 8.0
+                max_scale = max(min_scale, min(max_scale_x, max_scale_y, 8.0))
             scale = min(max(max(raw_w / max(ow, 1.0), raw_h / max(oh, 1.0)), min_scale), max_scale)
             self._lasso_drag_scale = (ax, ay, scale)
 
@@ -2428,10 +2455,13 @@ class DrawingCanvas(QGraphicsView):
     def tabletEvent(self, event: QTabletEvent) -> None:
         # Aceitar impede que o Qt sintetize eventos de mouse (duplicação em Wayland/Linux).
         event.accept()
-        self._last_tablet_ts = time.monotonic()
         etype = event.type()
         pos = event.position()
         pressure = float(event.pressure())
+        if etype == QTabletEvent.Type.TabletMove and not self.is_tablet_active and not (pressure > 0.0):
+            # Garantia explícita contra hover no ar: pressure == 0.0 nunca inicia traço nem bloqueia o mouse.
+            return
+        self._last_tablet_ts = time.monotonic()
         if etype == QTabletEvent.Type.TabletPress:
             self.setFocus()
             if self.is_tablet_active and self._tablet_pressure_started:
@@ -2447,9 +2477,6 @@ class DrawingCanvas(QGraphicsView):
             self._begin_interaction(pos, pressure)
         elif etype == QTabletEvent.Type.TabletMove:
             if not self.is_tablet_active:
-                # Garantia explícita contra hover no ar: pressure == 0.0 nunca inicia traço.
-                if not (pressure > 0.0):
-                    return
                 # Qualquer contato físico real (pressure > 0.0, ex.: 0.005) inicia o traço imediatamente.
                 self.is_tablet_active = True
                 self._tablet_pressure_started = True

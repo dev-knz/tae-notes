@@ -1546,11 +1546,15 @@ class DrawingView(QWidget):
         min_y = min(p[1] for p in all_pts)
         max_y = max(p[1] for p in all_pts)
 
-        dx = offset_x if (max_x + offset_x <= page_w) else max(-min_x, page_w - max_x)
-        if can_grow or (max_y + offset_y <= page_h):
+        if self.canvas.is_infinite:
+            dx = offset_x
             dy = offset_y
         else:
-            dy = max(-min_y, page_h - max_y)
+            dx = offset_x if (max_x + offset_x <= page_w) else max(-min_x, page_w - max_x)
+            if can_grow or (max_y + offset_y <= page_h):
+                dy = offset_y
+            else:
+                dy = max(-min_y, page_h - max_y)
 
         added: list[tuple[str, Stroke]] = []
         new_strokes: list[Stroke] = []
@@ -1651,14 +1655,15 @@ class DrawingView(QWidget):
             dx = local_center.x() - cx
             dy = local_center.y() - cy
 
-        # Clamp gentil dentro dos limites da página alvo
-        if span_w <= page_w:
-            dx = min(max(dx, -min_x), page_w - max_x)
-        else:
-            dx = max(dx, -min_x)
-        dy = max(dy, -min_y)
-        if not can_grow and span_h <= page_h:
-            dy = min(dy, page_h - max_y)
+        # Clamp gentil dentro dos limites da página alvo (desativado no modo tela infinita)
+        if not self.canvas.is_infinite:
+            if span_w <= page_w:
+                dx = min(max(dx, -min_x), page_w - max_x)
+            else:
+                dx = max(dx, -min_x)
+            dy = max(dy, -min_y)
+            if not can_grow and span_h <= page_h:
+                dy = min(dy, page_h - max_y)
 
         added: list[tuple[str, Stroke]] = []
         new_ids: list[str] = []

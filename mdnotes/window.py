@@ -343,7 +343,10 @@ class MainWindow(QMainWindow):
         sc("Ctrl+/", self.toggle_source_mode)
         sc("Ctrl+Shift+O", self.show_toc_menu)
         sc("Ctrl+Shift+E", self.export_pdf)
-        sc("F2", self._rename_current)
+        for target_widget in (self.editor, self.drawing_view):
+            f2_sc = QShortcut(QKeySequence("F2"), target_widget)
+            f2_sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            f2_sc.activated.connect(self._rename_current)
         sc(["Ctrl+=", "Ctrl++"], lambda: self._zoom(+0.1))
         sc("Ctrl+-", lambda: self._zoom(-0.1))
         sc("Ctrl+0", lambda: self._zoom(None))
