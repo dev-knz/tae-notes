@@ -171,6 +171,38 @@ class CalculatorEngineTests(unittest.TestCase):
         self.assertEqual(normalize_expression("0xFF + 0x0A"), "0xFF + 0x0A")
         self.assertEqual(normalize_expression("2^8 XOR 0x0F"), "2**8 ^ 0x0F")
 
+    def test_widget_chained_calculation_preserves_float_precision(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QApplication
+
+        from mdnotes.calculator_widget import StudyCalculatorWidget
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = QSettings(str(Path(tmp) / "calc.ini"), QSettings.Format.IniFormat)
+            calc = StudyCalculatorWidget(settings=settings)
+            try:
+                calc.display.setText("1 / 3")
+                first = calc.evaluate()
+                self.assertIsNotNone(first)
+                self.assertEqual(calc.display.text(), "0.333333333333")
+
+                # Encadeia * 3: deve usar o float bruto interno e resultar em 1 exato
+                calc._on_token_clicked("*")
+                calc._on_token_clicked("3")
+                second = calc.evaluate()
+                self.assertIsNotNone(second)
+                assert second is not None
+                self.assertEqual(second.value, 1)
+                self.assertEqual(calc.display.text(), "1")
+            finally:
+                calc.close()
+                calc.deleteLater()
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

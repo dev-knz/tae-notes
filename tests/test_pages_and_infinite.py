@@ -576,6 +576,74 @@ class PanAndHandToolTests(unittest.TestCase):
         self.view.minimap_toggle_btn.click()
         self.assertTrue(mm.isVisible())
 
+    def test_infinite_lasso_resize_duplicate_and_paste_no_page_clamp(self) -> None:
+        from mdnotes.drawing_canvas import TOOL_LASSO
+
+        p_inf = storage.create_drawing(self.root, "InfinitoSemClamp", mode=MODE_INFINITE)
+        self.view.load_file(p_inf)
+        c = self.view.canvas
+
+        # Desenha traço em coordenadas negativas fora de [0, 1240]
+        c.begin_stroke(QPointF(-500.0, -400.0), 0.5)
+        c.extend_stroke(QPointF(-400.0, -300.0), 0.5)
+        stroke = c.end_stroke()
+        assert stroke is not None
+
+        # Seleciona com laço e redimensiona para cima/esquerda (coordenadas ainda mais negativas)
+        c.set_tool(TOOL_LASSO)
+        c.select_strokes([stroke.id])
+        box = c._selection_box
+        assert box is not None
+        orig = box.rect()
+        c._begin_lasso_drag("tl", QPointF(orig.left(), orig.top()))
+        c._do_lasso_drag(QPointF(orig.left() - 200.0, orig.top() - 200.0))
+        c._end_lasso_drag()
+
+        resized = c.selected_strokes()[0]
+        self.assertLess(min(x for x, _y, _p in resized.points), -600.0)
+        self.assertLess(min(y for _x, y, _p in resized.points), -500.0)
+
+        # Duplicar mantém coordenadas negativas sem puxar para >= 0
+        dups = self.view.duplicate_selected_strokes(offset_x=20.0, offset_y=20.0)
+        self.assertEqual(len(dups), 1)
+        self.assertLess(min(x for x, _y, _p in dups[0].points), -550.0)
+        self.assertLess(min(y for _x, y, _p in dups[0].points), -450.0)
+
+        # Copiar e colar também preserva coordenadas negativas sem clamp
+        try:
+            self.assertTrue(self.view.copy_selected_strokes())
+            self.assertTrue(self.view.paste_from_clipboard())
+            pasted = c.selected_strokes()[0]
+            self.assertLess(min(x for x, _y, _p in pasted.points), -500.0)
+            self.assertLess(min(y for _x, y, _p in pasted.points), -400.0)
+        finally:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.clear()
+
+    def test_set_tool_ends_active_stroke_and_tablet_hover_does_not_block_mouse(self) -> None:
+        from mdnotes.drawing_canvas import TOOL_ERASER
+
+        p_inf = storage.create_drawing(self.root, "ToolSwitchHover", mode=MODE_INFINITE)
+        self.view.load_file(p_inf)
+        c = self.view.canvas
+
+        # Inicia traço e troca ferramenta no meio do traço
+        c.set_tool(TOOL_PEN)
+        c.begin_stroke(QPointF(10.0, 10.0), 0.5)
+        c.extend_stroke(QPointF(40.0, 40.0), 0.5)
+        self.assertIsNotNone(c._current)
+        c.set_tool(TOOL_ERASER)
+        self.assertIsNone(c._current)
+        self.assertFalse(c._mouse_drawing)
+        self.assertEqual(c.tool, TOOL_ERASER)
+
+        # Hover da caneta (pressure == 0.0) não deve atualizar _last_tablet_ts nem bloquear o mouse
+        c._last_tablet_ts = 0.0
+        c.tabletEvent(_tablet_ev(QEvent.Type.TabletMove, 200.0, 200.0, 0.0))
+        self.assertEqual(c._last_tablet_ts, 0.0)
+        self.assertFalse(c._mouse_blocked())
+
 
 if __name__ == "__main__":
     unittest.main()

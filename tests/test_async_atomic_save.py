@@ -87,7 +87,11 @@ class AtomicAndAsyncSaveTests(unittest.TestCase):
         with patch("mdnotes.drawing_view.storage.write_note", side_effect=spy_write):
             self._draw_stroke(150.0)
             self.assertTrue(self.view.is_dirty)
-            QTest.qWait(120)
+            deadline = 0
+            while self.view._save_timer.isActive() and deadline < 50:
+                QTest.qWait(20)
+                deadline += 1
+            self._app.processEvents()
             self.view.wait_for_async_saves(2000)
             self._app.processEvents()
 

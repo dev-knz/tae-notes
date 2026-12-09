@@ -369,7 +369,39 @@ class DrawingViewPdfNavTests(unittest.TestCase):
             self.assertTrue(win.drawing_view.pdf_search_bar.isVisible())
             self.assertFalse(win.find_bar.isVisible())
         finally:
+            from PySide6.QtCore import QCoreApplication, QEvent
+
+            win.drawing_view.cleanup()
+            win.flashcards_view.cleanup()
+            win.editor.cleanup()
+            win._closing = True
             win.close()
+            win.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.app.processEvents()
+
+    def test_search_highlights_reposition_after_relayout_pages(self) -> None:
+        self.view.load_file(self.taedraw_path)
+        self.app.processEvents()
+
+        self.assertTrue(self.view.open_pdf_search())
+        self.view.pdf_search_bar.query_input.setText("Constituicao")
+        self.app.processEvents()
+        self.assertGreaterEqual(len(self.view.canvas._search_highlight_items), 2)
+
+        # Captura posição do destaque da página 2 (índice 1)
+        page1_before_y = self.view.canvas._pages[1].pos().y()
+        hl_before_y = self.view.canvas._search_highlight_items[1].rect().y()
+
+        # Altera a altura da página 1 (índice 0) e executa _relayout_pages()
+        delta_h = 250.0
+        self.view.canvas._pages[0].page.height += delta_h
+        self.view.canvas._relayout_pages()
+
+        page1_after_y = self.view.canvas._pages[1].pos().y()
+        hl_after_y = self.view.canvas._search_highlight_items[1].rect().y()
+        self.assertAlmostEqual(page1_after_y - page1_before_y, delta_h, delta=0.5)
+        self.assertAlmostEqual(hl_after_y - hl_before_y, delta_h, delta=0.5)
 
 
 if __name__ == "__main__":

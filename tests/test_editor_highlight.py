@@ -30,10 +30,14 @@ class EditorHighlightTests(unittest.TestCase):
         self._editor: EditorView | None = None
 
     def tearDown(self) -> None:
+        from PySide6.QtCore import QCoreApplication, QEvent
+
         if self._editor is not None:
+            self._editor.cleanup()
             self._editor.close()
             self._editor.deleteLater()
             self._editor = None
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self._app.processEvents()
         gc.collect()
         self._tmp.cleanup()

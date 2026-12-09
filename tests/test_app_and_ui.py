@@ -980,6 +980,254 @@ class AppAndUiTests(unittest.TestCase):
         note_actions["Nova pasta na raiz"].trigger()
         self.assertEqual(folders, [self.root])
 
+    def test_main_window_write_blocks_path_traversal_and_export_html_escapes(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtCore import Signal
+
+        from mdnotes import window as window_mod
+        from mdnotes.editor import EditorView
+
+        class _StubEditor(QWidget):
+            saveRequested = Signal(str, str)
+            imagePasteRequested = Signal(str, str)
+            noteLinkClicked = Signal(str)
+            metaUpdated = Signal(int, list)
+            exportPdfRequested = Signal()
+            exportHtmlRequested = Signal()
+            ready = Signal()
+
+            def set_theme(self, _name: str, _bg: str) -> None:
+                pass
+
+            def setZoomFactor(self, _zoom: float) -> None:
+                pass
+
+            def focus_editor(self) -> None:
+                pass
+
+            def flush(self, callback) -> None:
+                callback(None)
+
+            def load_document(self, _path: Path, _md: str, focus: bool = False) -> None:
+                pass
+
+            def show_empty(self, _msg: str = "") -> None:
+                pass
+
+            def set_base_dir(self, _folder: Path | None) -> None:
+                pass
+
+        workspace = self.root / "ws"
+        workspace.mkdir()
+        inside = storage.create_note(workspace, "Interna")
+        storage.write_note(inside, "original-interna")
+
+        outside = self.root / "fora.md"
+        outside.write_text("nao-alterar", encoding="utf-8")
+
+        settings = QSettings(str(self.root / "sec_win.ini"), QSettings.Format.IniFormat)
+        with mock.patch.object(window_mod, "EditorView", _StubEditor):
+            win = self._track(window_mod.MainWindow(settings=settings))
+            win.set_folder(workspace)
+
+            # Tentativa de path traversal / arquivo fora da pasta aberta é ignorada
+            win._write(outside, "hackeado")
+            win._write(workspace / ".." / "fora.md", "hackeado2")
+            self.assertEqual(outside.read_text(encoding="utf-8"), "nao-alterar")
+
+            # Arquivo dentro da pasta aberta grava normalmente
+            win._write(inside, "atualizada")
+            self.assertEqual(inside.read_text(encoding="utf-8"), "atualizada")
+            win.drawing_view.cleanup()
+
+        # export_html escapa <title> e data-theme
+        from types import SimpleNamespace
+
+        html_out = self.root / "exported.html"
+        fake_page = mock.Mock()
+        fake_page.runJavaScript.side_effect = lambda _script, _world, cb: cb("<p>ok</p>")
+        fake_editor = SimpleNamespace(
+            _ready=True,
+            _theme='light" onclick="alert(1)',
+            page=lambda: fake_page,
+        )
+
+        results: list[bool] = []
+        EditorView.export_html(fake_editor, html_out, 'Nota </title><script>alert(1)</script>', results.append)
+        self.assertEqual(results, [True])
+        exported = html_out.read_text(encoding="utf-8")
+        self.assertNotIn("<script>alert(1)</script>", exported)
+        self.assertIn("&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;", exported)
+        self.assertIn('data-theme="light&quot; onclick=&quot;alert(1)"', exported)
+
+    def test_clean_orphan_assets_requires_overlay_confirmation(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtCore import Signal
+
+        from mdnotes import window as window_mod
+
+        class _StubEditor(QWidget):
+            saveRequested = Signal(str, str)
+            imagePasteRequested = Signal(str, str)
+            noteLinkClicked = Signal(str)
+            metaUpdated = Signal(int, list)
+            exportPdfRequested = Signal()
+            exportHtmlRequested = Signal()
+            ready = Signal()
+
+            def set_theme(self, _name: str, _bg: str) -> None:
+                pass
+
+            def setZoomFactor(self, _zoom: float) -> None:
+                pass
+
+            def focus_editor(self) -> None:
+                pass
+
+            def flush(self, callback) -> None:
+                callback(None)
+
+            def load(self, _doc_id: str, _md: str, _base_dir: Path, focus: bool = False) -> None:
+                pass
+
+            def show_empty(self, _msg: str = "") -> None:
+                pass
+
+            def set_base_dir(self, _folder: Path | None) -> None:
+                pass
+
+        workspace = self.root / "ws_orphans"
+        workspace.mkdir()
+        assets = workspace / "assets"
+        assets.mkdir()
+        orphan = assets / "sobra.png"
+        orphan.write_bytes(b"PNGDATA")
+
+        settings = QSettings(str(self.root / "orphan_win.ini"), QSettings.Format.IniFormat)
+        with mock.patch.object(window_mod, "EditorView", _StubEditor):
+            win = self._track(window_mod.MainWindow(settings=settings))
+            win.set_folder(workspace)
+
+            win.clean_orphan_assets()
+            # Deve abrir overlay de confirmação e ainda NÃO apagar o arquivo
+            self.assertTrue(win._modal_overlay.is_open)
+            self.assertTrue(orphan.is_file())
+
+            # Após confirmar no overlay, remove o arquivo órfão
+            win._modal_overlay.confirm_ok_btn.click()
+            self.assertFalse(win._modal_overlay.is_open)
+            self.assertFalse(orphan.exists())
+            win.drawing_view.cleanup()
+
+    def test_close_event_cleans_up_drawing_view_and_task_store_syncs(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtCore import Signal
+
+        from mdnotes import window as window_mod
+        from mdnotes.tasks import TaskStore
+
+        class _StubEditor(QWidget):
+            saveRequested = Signal(str, str)
+            imagePasteRequested = Signal(str, str)
+            noteLinkClicked = Signal(str)
+            metaUpdated = Signal(int, list)
+            exportPdfRequested = Signal()
+            exportHtmlRequested = Signal()
+            ready = Signal()
+
+            def set_theme(self, _name: str, _bg: str) -> None:
+                pass
+
+            def setZoomFactor(self, _zoom: float) -> None:
+                pass
+
+            def focus_editor(self) -> None:
+                pass
+
+            def flush(self, callback) -> None:
+                callback(None)
+
+        settings = QSettings(str(self.root / "close_win.ini"), QSettings.Format.IniFormat)
+        with mock.patch.object(settings, "sync", wraps=settings.sync) as spy_sync:
+            store = TaskStore(settings=settings)
+            store.add_task("Persistir imediatamente")
+            self.assertGreaterEqual(spy_sync.call_count, 1)
+
+        with mock.patch.object(window_mod, "EditorView", _StubEditor):
+            win = self._track(window_mod.MainWindow(settings=settings))
+            with mock.patch.object(
+                win.drawing_view, "cleanup", wraps=win.drawing_view.cleanup
+            ) as spy_cleanup:
+                win.close()
+                self._app.processEvents()
+                self.assertGreaterEqual(spy_cleanup.call_count, 1)
+
+    def test_f2_shortcut_is_widget_scoped_not_window_scoped(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtCore import Signal
+        from PySide6.QtGui import QShortcut
+
+        from mdnotes import window as window_mod
+
+        class _StubEditor(QWidget):
+            saveRequested = Signal(str, str)
+            imagePasteRequested = Signal(str, str)
+            noteLinkClicked = Signal(str)
+            metaUpdated = Signal(int, list)
+            exportPdfRequested = Signal()
+            exportHtmlRequested = Signal()
+            ready = Signal()
+
+            def set_theme(self, _name: str, _bg: str) -> None:
+                pass
+
+            def setZoomFactor(self, _zoom: float) -> None:
+                pass
+
+            def focus_editor(self) -> None:
+                pass
+
+            def flush(self, callback) -> None:
+                callback(None)
+
+        settings = QSettings(str(self.root / "f2_win.ini"), QSettings.Format.IniFormat)
+        with mock.patch.object(window_mod, "EditorView", _StubEditor):
+            win = self._track(window_mod.MainWindow(settings=settings))
+            f2_shortcuts = [
+                sc
+                for sc in win.findChildren(QShortcut)
+                if sc.key().toString() == "F2"
+            ]
+            self.assertEqual(len(f2_shortcuts), 2)
+            for sc in f2_shortcuts:
+                self.assertEqual(sc.context(), Qt.ShortcutContext.WidgetWithChildrenShortcut)
+                self.assertIn(sc.parent(), (win.editor, win.drawing_view))
+            win.drawing_view.cleanup()
+
+    def test_pomodoro_monotonic_clock_prevents_drift(self) -> None:
+        clock = [1000.0]
+        settings = QSettings(str(self.root / "pomo_mono.ini"), QSettings.Format.IniFormat)
+        panel = self._track(RightSidebar(settings=settings, monotonic=lambda: clock[0]))
+        panel.set_pomodoro_mode(MODE_FOCUS)
+        initial = panel.remaining_seconds
+
+        panel.start_pomodoro()
+        # Simula atraso/suspensão de 12.2 segundos no relógio monotônico
+        clock[0] += 12.2
+        panel._on_tick()
+        self.assertEqual(panel.remaining_seconds, initial - 12)
+
+        # Avança além do fim da etapa: deve concluir a etapa imediatamente
+        clock[0] += initial + 5.0
+        panel._on_tick()
+        self.assertFalse(panel.is_pomodoro_running)
+        self.assertEqual(panel.completed_cycles, 1)
+        self.assertEqual(panel.pomodoro_mode, MODE_SHORT_BREAK)
+
 
 if __name__ == "__main__":
     unittest.main()

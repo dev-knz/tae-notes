@@ -156,6 +156,79 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(orphan_path.exists())
         self.assertTrue((self.root / used_rel).is_file())
 
+    def test_save_image_rejects_svg_and_generates_unique_names(self) -> None:
+        svg_b64 = base64.b64encode(b"<svg onload=alert(1)></svg>").decode("ascii")
+        svg_data_url = f"data:image/svg+xml;base64,{svg_b64}"
+        with self.assertRaises(storage.NoteError):
+            storage.save_image(self.root, svg_data_url, "evil.svg")
+        with self.assertRaises(storage.NoteError):
+            storage.save_image_bytes(self.root, b"<svg/>", ext="svg")
+
+        svg_file = self.root / "evil.svg"
+        svg_file.write_text("<svg/>", encoding="utf-8")
+        with self.assertRaises(storage.NoteError):
+            storage.copy_image_file(self.root, svg_file)
+
+        rel_a = storage.save_image_bytes(self.root, b"PNG_BYTES_A", ext="png")
+        rel_b = storage.save_image_bytes(self.root, b"PNG_BYTES_B", ext="png")
+        self.assertNotEqual(rel_a, rel_b)
+        self.assertTrue((self.root / rel_a).is_file())
+        self.assertTrue((self.root / rel_b).is_file())
+
+    def test_migrate_note_assets_collision_preserves_both_files(self) -> None:
+        sub = storage.create_subfolder(self.root, "Destino")
+        root_assets = self.root / "assets"
+        sub_assets = sub / "assets"
+        root_assets.mkdir(parents=True, exist_ok=True)
+        sub_assets.mkdir(parents=True, exist_ok=True)
+
+        bytes_src = b"ORIGINAL_IMAGE_BYTES"
+        bytes_existing = b"EXISTING_DIFFERENT_IMAGE_BYTES"
+        (root_assets / "foto.png").write_bytes(bytes_src)
+        (sub_assets / "foto.png").write_bytes(bytes_existing)
+
+        note = storage.create_note(self.root, "NotaComColisao")
+        storage.write_note(note, "Veja ![foto](assets/foto.png)\n")
+
+        moved = storage.move_item(note, sub)
+        # O arquivo existente no destino não pode ser sobrescrito
+        self.assertEqual((sub_assets / "foto.png").read_bytes(), bytes_existing)
+        # O arquivo da nota movida deve ter sido preservado sob nome único e referenciado na nota
+        moved_text = storage.read_note(moved)
+        self.assertNotIn("assets/foto.png)", moved_text)
+        migrated_files = [p for p in sub_assets.iterdir() if p.name != "foto.png"]
+        self.assertEqual(len(migrated_files), 1)
+        self.assertEqual(migrated_files[0].read_bytes(), bytes_src)
+        self.assertIn(f"assets/{migrated_files[0].name}", moved_text)
+        self.assertFalse((root_assets / "foto.png").exists())
+
+    def test_clean_orphan_assets_handles_url_encoding_query_fragment_and_backslashes(self) -> None:
+        assets = self.root / "assets"
+        assets.mkdir(parents=True, exist_ok=True)
+        png = base64.b64decode(_TINY_PNG_B64)
+        for name in ("minha foto.png", "com_query.png", "com_frag.png", "win_sep.png", "real_orfa.png"):
+            (assets / name).write_bytes(png)
+
+        note = storage.create_note(self.root, "Referencias")
+        storage.write_note(
+            note,
+            "\n".join(
+                [
+                    "![a](assets/minha%20foto.png)",
+                    "![b](assets/com_query.png?v=123)",
+                    "![c](assets/com_frag.png#topo)",
+                    r"![d](assets\win_sep.png)",
+                ]
+            ),
+        )
+
+        orphans = storage.find_orphan_assets(self.root)
+        self.assertEqual(orphans, [assets / "real_orfa.png"])
+        removed = storage.clean_orphan_assets(self.root)
+        self.assertEqual(removed, [assets / "real_orfa.png"])
+        for kept in ("minha foto.png", "com_query.png", "com_frag.png", "win_sep.png"):
+            self.assertTrue((assets / kept).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

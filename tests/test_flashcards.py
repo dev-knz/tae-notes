@@ -1356,6 +1356,133 @@ class CardFormattingTests(unittest.TestCase):
             "Frente com código, destaque e cloze",
         )
 
+    def test_cloze_supports_colons_and_escaped_double_colons(self) -> None:
+        from mdnotes import theme
+        from mdnotes.flashcards.formatting import render_card_html, strip_card_formatting
+
+        pal = theme.palette(theme.LIGHT)
+
+        # Dois-pontos simples livres na resposta (horário, URL, slice com dica)
+        self.assertEqual(strip_card_formatting("Horário: {{c1::10:30}}"), "Horário: 10:30")
+        self.assertEqual(
+            strip_card_formatting("Site: {{c1::https://example.com}}"),
+            "Site: https://example.com",
+        )
+        self.assertEqual(
+            strip_card_formatting("Slice: {{c1::a[1:3]::fatiamento}}"),
+            "Slice: a[1:3]",
+        )
+        hidden_slice = render_card_html("{{c1::a[1:3]::fatiamento}}", palette=pal, reveal_cloze=False)
+        shown_slice = render_card_html("{{c1::a[1:3]::fatiamento}}", palette=pal, reveal_cloze=True)
+        self.assertIn("[fatiamento]", hidden_slice)
+        self.assertIn("a[1:3]", shown_slice)
+
+        # Múltiplos :: -> rsplit("::", 1) separa resposta com :: e dica final
+        hidden_cpp = render_card_html(
+            "{{c1::std::vector::container C++}}", palette=pal, reveal_cloze=False
+        )
+        shown_cpp = render_card_html(
+            "{{c1::std::vector::container C++}}", palette=pal, reveal_cloze=True
+        )
+        self.assertIn("[container C++]", hidden_cpp)
+        self.assertIn("std::vector", shown_cpp)
+        self.assertEqual(strip_card_formatting("{{c1::std::vector::container C++}}"), "std::vector")
+
+        # :: literal sem dica via escape \:: ou dentro de crases
+        shown_esc = render_card_html(r"{{c1::std\::vector}}", palette=pal, reveal_cloze=True)
+        hidden_esc = render_card_html(r"{{c1::std\::vector}}", palette=pal, reveal_cloze=False)
+        self.assertIn("std::vector", shown_esc)
+        self.assertIn("[…]", hidden_esc)
+        self.assertEqual(strip_card_formatting(r"{{c1::std\::vector}}"), "std::vector")
+
+        shown_code = render_card_html("{{c1::`std::vector`}}", palette=pal, reveal_cloze=True)
+        self.assertIn("std::vector</code>", shown_code)
+
+    def test_list_decks_respects_learning_due_at_cutoff(self) -> None:
+        import shutil
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+
+        from mdnotes.flashcards.scheduler import Rating
+        from mdnotes.flashcards.store import FlashcardStore
+
+        ws = Path(tempfile.mkdtemp(prefix="fc_due_"))
+        store = FlashcardStore()
+        try:
+            store.set_workspace(ws)
+            now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+            deck = store.create_deck("Cutoff", now=now)
+            card = store.create_card(deck.id, "P", "R", now=now)
+            # Coloca o card em learning vencendo em +45 min (fora da janela learn-ahead de 20 min)
+            store.review_card(card.id, Rating.GOOD, now=now)
+            far_due = (now + timedelta(minutes=45)).isoformat()
+            assert store._conn is not None
+            store._conn.execute("UPDATE cards SET due_at = ? WHERE id = ?", (far_due, card.id))
+            store._conn.commit()
+
+            decks = store.list_decks(now=now)
+            self.assertEqual(len(decks), 1)
+            self.assertEqual(decks[0].learning_count, 0)
+            self.assertEqual(decks[0].due_total, 0)
+            self.assertEqual(store.get_due_cards(deck.id, now=now, learn_ahead_minutes=20), [])
+
+            # Com janela de 60 min, ambos list_decks e get_due_cards enxergam o card
+            decks_60 = store.list_decks(now=now, learn_ahead_minutes=60)
+            self.assertEqual(decks_60[0].learning_count, 1)
+            self.assertEqual(len(store.get_due_cards(deck.id, now=now, learn_ahead_minutes=60)), 1)
+        finally:
+            store.close()
+            shutil.rmtree(ws, ignore_errors=True)
+
+    def test_scheduler_hard_progresses_from_one_day_and_relearning_again_aligned(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from mdnotes.flashcards.scheduler import (
+            DEFAULT_EASE_FACTOR,
+            STATE_RELEARNING,
+            STATE_REVIEW,
+            Rating,
+            ScheduleState,
+            schedule_card,
+        )
+
+        now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+
+        # REVIEW + HARD com intervalo 1.0 dia deve progredir para 2.0 dias (não estagnar em 1.0)
+        res_hard = schedule_card(
+            ScheduleState(
+                state=STATE_REVIEW,
+                step=0,
+                ease_factor=DEFAULT_EASE_FACTOR,
+                interval=1.0,
+                repetitions=1,
+                lapses=0,
+                due_at=now,
+            ),
+            Rating.HARD,
+            now=now,
+        )
+        self.assertEqual(res_hard.state, STATE_REVIEW)
+        self.assertEqual(res_hard.interval, 2.0)
+
+        # RELEARNING + AGAIN deve usar RELEARNING_STEPS_MINUTES[0] (10 min), alinhado com REVIEW + AGAIN
+        res_again = schedule_card(
+            ScheduleState(
+                state=STATE_RELEARNING,
+                step=0,
+                ease_factor=2.3,
+                interval=10 / 1440.0,
+                repetitions=0,
+                lapses=1,
+                due_at=now,
+            ),
+            Rating.AGAIN,
+            now=now,
+        )
+        self.assertEqual(res_again.state, STATE_RELEARNING)
+        self.assertEqual(res_again.due_at, now + timedelta(minutes=10))
+
 
 if __name__ == "__main__":
     unittest.main()
