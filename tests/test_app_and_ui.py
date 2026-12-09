@@ -1228,6 +1228,81 @@ class AppAndUiTests(unittest.TestCase):
         self.assertEqual(panel.completed_cycles, 1)
         self.assertEqual(panel.pomodoro_mode, MODE_SHORT_BREAK)
 
+    def test_sidebar_reuses_preloaded_notes_and_skips_identical_rebuild(self) -> None:
+        from unittest import mock
+
+        sub = storage.create_subfolder(self.root, "Subpasta")
+        n1 = storage.create_note(self.root, "NotaRaiz")
+        n2 = storage.create_note(sub, "NotaFilha")
+
+        sidebar = self._track(Sidebar())
+        sidebar.set_folder(self.root)
+        notes = storage.list_notes(self.root, sort_by="name", pinned=set())
+
+        with mock.patch.object(storage, "list_notes", wraps=storage.list_notes) as list_spy:
+            sidebar.set_notes(notes, n1)
+            # Não deve reescanear subpastas com storage.list_notes quando preloaded_notes é fornecido
+            self.assertEqual(list_spy.call_count, 0)
+
+        with mock.patch.object(sidebar.tree, "clear", wraps=sidebar.tree.clear) as clear_spy:
+            # Mesma estrutura, apenas mudando seleção: não deve limpar/reconstruir a árvore
+            sidebar.set_notes(notes, n2)
+            self.assertEqual(clear_spy.call_count, 0)
+            self.assertIsNotNone(sidebar.tree.currentItem())
+            self.assertEqual(Path(sidebar.tree.currentItem().data(0, Qt.ItemDataRole.UserRole)), n2)
+
+    def test_watcher_ignores_directory_changed_during_internal_save(self) -> None:
+        import time
+        from unittest import mock
+
+        from PySide6.QtCore import Signal
+        from PySide6.QtWidgets import QWidget
+
+        import mdnotes.window as window_mod
+
+        class _StubEditor(QWidget):
+            saveRequested = Signal(str, str)
+            imagePasteRequested = Signal(str, str)
+            noteLinkClicked = Signal(str)
+            metaUpdated = Signal(int, list)
+            exportPdfRequested = Signal()
+            exportHtmlRequested = Signal()
+            ready = Signal()
+
+            def __init__(self, parent=None) -> None:
+                super().__init__(parent)
+
+            def set_base_dir(self, _folder) -> None:
+                pass
+
+            def set_theme(self, _name: str, _bg: str) -> None:
+                pass
+
+            def setZoomFactor(self, _zoom: float) -> None:
+                pass
+
+            def focus_editor(self) -> None:
+                pass
+
+            def flush(self, callback) -> None:
+                callback(None)
+
+            def cleanup(self) -> None:
+                pass
+
+        settings = QSettings(str(self.root / "watcher_win.ini"), QSettings.Format.IniFormat)
+        with mock.patch.object(window_mod, "EditorView", _StubEditor):
+            win = self._track(window_mod.MainWindow(settings=settings))
+            win._ignore_file_events_until = time.monotonic() + 5.0
+            win._on_watched_directory_changed(str(self.root))
+            self.assertFalse(win._refresh_timer.isActive())
+
+            win._ignore_file_events_until = 0.0
+            win._on_watched_directory_changed(str(self.root))
+            self.assertTrue(win._refresh_timer.isActive())
+            win._refresh_timer.stop()
+            win.drawing_view.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()

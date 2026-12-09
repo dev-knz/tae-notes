@@ -1295,6 +1295,132 @@ class FlashcardsWidgetAndWindowTests(unittest.TestCase):
 
         widget.cleanup()
 
+    def test_browser_search_debounce_and_arrow_navigation(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication
+
+        from mdnotes.flashcards import FlashcardsWidget
+
+        widget = FlashcardsWidget(workspace=self.ws1)
+        try:
+            widget.show()
+            self._app.processEvents()
+
+            d1 = widget.store.create_deck("Biologia")
+            d2 = widget.store.create_deck("Química")
+            widget.store.create_card(d1.id, "Mitocôndria", "Respiração celular")
+            widget.store.create_card(d1.id, "Ribossomo", "Síntese proteica")
+            widget.store.create_card(d2.id, "Água", "H2O")
+            widget.refresh()
+
+            # Navegação por setas Up/Down na tabela de baralhos
+            down_ev = QKeyEvent(
+                QEvent.Type.KeyPress, Qt.Key.Key_Down, Qt.KeyboardModifier.NoModifier
+            )
+            up_ev = QKeyEvent(
+                QEvent.Type.KeyPress, Qt.Key.Key_Up, Qt.KeyboardModifier.NoModifier
+            )
+            QApplication.sendEvent(widget, down_ev)
+            self.assertEqual(widget.deck_table.currentRow(), 0)
+            QApplication.sendEvent(widget, down_ev)
+            self.assertEqual(widget.deck_table.currentRow(), 1)
+            QApplication.sendEvent(widget, up_ev)
+            self.assertEqual(widget.deck_table.currentRow(), 0)
+
+            # Abre o navegador de cards e testa debounce na busca
+            widget.show_browser()
+            self.assertEqual(widget.browser_page.cards_table.rowCount(), 3)
+
+            with mock.patch.object(
+                widget.store, "list_cards", wraps=widget.store.list_cards
+            ) as list_spy:
+                widget.browser_page.search_input.setText("m")
+                widget.browser_page.search_input.setText("mito")
+                self.assertTrue(widget.browser_page._search_timer.isActive())
+                self.assertEqual(list_spy.call_count, 0)
+
+                widget.browser_page.flush_search()
+                self.assertEqual(list_spy.call_count, 1)
+                self.assertEqual(widget.browser_page.cards_table.rowCount(), 1)
+
+            # Limpar busca recarrega imediatamente todos os cards
+            widget.browser_page.search_input.setText("")
+            self.assertFalse(widget.browser_page._search_timer.isActive())
+            self.assertEqual(widget.browser_page.cards_table.rowCount(), 3)
+
+            # Navegação por setas Up/Down na tabela de cards
+            QApplication.sendEvent(widget.browser_page, down_ev)
+            self.assertEqual(widget.browser_page.cards_table.currentRow(), 0)
+            QApplication.sendEvent(widget.browser_page, down_ev)
+            self.assertEqual(widget.browser_page.cards_table.currentRow(), 1)
+            QApplication.sendEvent(widget.browser_page, up_ev)
+            self.assertEqual(widget.browser_page.cards_table.currentRow(), 0)
+        finally:
+            widget.cleanup()
+            widget.close()
+            widget.deleteLater()
+            self._app.processEvents()
+
+    def test_modal_overlay_focus_trap_cycles_internally(self) -> None:
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication
+
+        from mdnotes.flashcards import FlashcardsWidget
+
+        widget = FlashcardsWidget(workspace=self.ws1)
+        try:
+            widget.resize(900, 640)
+            widget.show()
+            self._app.processEvents()
+
+            widget.overlay.open_text_prompt(
+                "Novo baralho",
+                "Nome:",
+                on_submit=lambda _v: None,
+            )
+            self._app.processEvents()
+            self.assertTrue(widget.overlay.is_open)
+
+            focusables = widget.overlay._focusable_modal_widgets()
+            self.assertGreaterEqual(len(focusables), 3)
+
+            # Tab repetido deve circular apenas dentro do modal (nunca escapar para fora)
+            visited = []
+            for _ in range(len(focusables) + 2):
+                tab_ev = QKeyEvent(
+                    QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier
+                )
+                current = QApplication.focusWidget() or widget.overlay.text_input
+                QApplication.sendEvent(current, tab_ev)
+                self._app.processEvents()
+                focused = QApplication.focusWidget()
+                self.assertIn(focused, focusables)
+                visited.append(focused)
+
+            # Deve ter dado a volta completa (wrap-around)
+            self.assertGreaterEqual(len(set(visited)), len(focusables))
+
+            # Shift+Tab (Backtab) também permanece preso no modal
+            back_ev = QKeyEvent(
+                QEvent.Type.KeyPress,
+                Qt.Key.Key_Backtab,
+                Qt.KeyboardModifier.ShiftModifier,
+            )
+            QApplication.sendEvent(QApplication.focusWidget() or focusables[0], back_ev)
+            self._app.processEvents()
+            self.assertIn(QApplication.focusWidget(), focusables)
+
+            widget.overlay.dismiss()
+        finally:
+            widget.cleanup()
+            widget.close()
+            widget.deleteLater()
+            self._app.processEvents()
+
 
 class CardFormattingTests(unittest.TestCase):
     def test_detection_escaping_markdown_lists_code_and_cloze(self) -> None:

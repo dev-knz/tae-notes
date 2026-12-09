@@ -406,6 +406,28 @@ class DrawingViewPdfNavTests(unittest.TestCase):
         self.assertAlmostEqual(page1_after_y - page1_before_y, delta_h, delta=0.5)
         self.assertAlmostEqual(hl_after_y - hl_before_y, delta_h, delta=0.5)
 
+    def test_pdf_search_debounces_rapid_input(self) -> None:
+        from unittest import mock
+
+        from mdnotes.drawing import view as view_mod
+
+        self.assertTrue(self.view.open_pdf_search())
+        with mock.patch.object(
+            view_mod, "search_notebook_pdf", wraps=view_mod.search_notebook_pdf
+        ) as search_spy:
+            self.view.pdf_search_bar.query_input.setText("C")
+            self.view.pdf_search_bar.query_input.setText("Con")
+            self.view.pdf_search_bar.query_input.setText("Constituicao")
+            self.app.processEvents()
+            # Timer de debounce deve estar ativo e a busca ainda não executada sincronamente
+            self.assertTrue(self.view._pdf_search_timer.isActive())
+            self.assertEqual(search_spy.call_count, 0)
+
+            # Ao disparar o timer (ou pressionar Enter), executa apenas uma busca para o termo final
+            self.view._execute_pending_pdf_search()
+            self.assertEqual(search_spy.call_count, 1)
+            self.assertEqual(len(self.view._pdf_search_matches), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

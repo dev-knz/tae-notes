@@ -1788,6 +1788,43 @@ class ShapeRecognitionTests(unittest.TestCase):
         self.assertFalse(is_scribble_erase(letter_z, duration_s=0.4))
         self.assertFalse(is_scribble_erase(square, duration_s=0.4))
 
+    def test_highlighter_live_path_incremental_and_consistent(self) -> None:
+        from PySide6.QtGui import QImage, QPainter
+
+        from mdnotes.drawing.items import StrokeItem
+
+        stroke = Stroke(id="hl-live", color="#facc15", width=16.0, highlighter=True, points=[])
+        item = StrokeItem(stroke, dark=False)
+        pts = [
+            (20.0, 40.0, 0.7),
+            (60.0, 42.0, 0.7),
+            (110.0, 60.0, 0.7),
+            (165.0, 55.0, 0.7),
+            (220.0, 80.0, 0.7),
+        ]
+        for x, y, p in pts:
+            item.add_point(x, y, p)
+
+        # Durante o desenho ao vivo, o caminho já alcança a ponta final sem clonar no paint()
+        end_live = item._poly.currentPosition()
+        self.assertAlmostEqual(end_live.x(), pts[-1][0], delta=1e-3)
+        self.assertAlmostEqual(end_live.y(), pts[-1][1], delta=1e-3)
+        live_el_count = item._poly.elementCount()
+
+        # Renderizar ao vivo funciona sem erros
+        img = QImage(300, 140, QImage.Format.Format_ARGB32)
+        img.fill(0)
+        painter = QPainter(img)
+        item.paint(painter, None)
+        painter.end()
+
+        # Finalizar não duplica elementos na ponta e mantém o mesmo ponto final
+        item.finalize()
+        self.assertEqual(item._poly.elementCount(), live_el_count)
+        end_final = item._poly.currentPosition()
+        self.assertAlmostEqual(end_final.x(), pts[-1][0], delta=1e-3)
+        self.assertAlmostEqual(end_final.y(), pts[-1][1], delta=1e-3)
+
 
 if __name__ == "__main__":
     unittest.main()
