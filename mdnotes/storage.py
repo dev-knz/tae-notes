@@ -27,8 +27,11 @@ from .pdf_engine import create_pdf_notebook_pages
 NOTE_SUFFIX = ".md"
 DRAW_SUFFIX = ".taedraw"
 PDF_SUFFIX = ".pdf"
+# Formatos paginados abertos via PyMuPDF (`fitz.open`) e anotáveis num `.taedraw` vinculado.
+EBOOK_SUFFIXES = (".epub", ".fb2", ".cbz")
+PAGED_DOC_SUFFIXES = (PDF_SUFFIX, *EBOOK_SUFFIXES)
 ITEM_SUFFIXES = (NOTE_SUFFIX, DRAW_SUFFIX)
-BROWSE_SUFFIXES = (NOTE_SUFFIX, DRAW_SUFFIX, PDF_SUFFIX)
+BROWSE_SUFFIXES = (NOTE_SUFFIX, DRAW_SUFFIX, *PAGED_DOC_SUFFIXES)
 DEFAULT_DRAWING_NAME = "Desenho sem título"
 DEFAULT_NOTE_NAME = "Sem título"
 DEFAULT_FOLDER_NAME = "Nova pasta"
@@ -78,8 +81,19 @@ def is_pdf(path: Path) -> bool:
     return path.suffix.lower() == PDF_SUFFIX
 
 
+def is_paged_document(path: Path) -> bool:
+    """True para documentos paginados anotáveis: `.pdf`, `.epub`, `.fb2` e `.cbz`."""
+    return path.suffix.lower() in PAGED_DOC_SUFFIXES
+
+
+def is_companion_notebook(path: Path) -> bool:
+    """True para o `.taedraw` oculto vinculado a um documento paginado (ex.: `.livro.epub.taedraw`)."""
+    name = path.name.lower()
+    return name.startswith(".") and any(name.endswith(f"{suf}{DRAW_SUFFIX}") for suf in PAGED_DOC_SUFFIXES)
+
+
 def pdf_annotation_path(pdf_path: Path) -> Path:
-    """Retorna o caminho do caderno `.taedraw` oculto vinculado a um arquivo PDF."""
+    """Retorna o caminho do caderno `.taedraw` oculto vinculado a um documento paginado (PDF/e-book)."""
     return pdf_path.with_name(f".{pdf_path.name}{DRAW_SUFFIX}")
 
 
@@ -96,8 +110,8 @@ def ensure_pdf_notebook(pdf_path: Path) -> Path:
 def _kind_label(path: Path) -> str:
     if path.is_dir():
         return "uma pasta"
-    if is_pdf(path):
-        return "um PDF"
+    if is_paged_document(path):
+        return "um PDF" if is_pdf(path) else "um e-book"
     return "um desenho" if is_drawing(path) else "uma nota"
 
 
@@ -152,7 +166,7 @@ def list_notes(
     sort_by: str = "name",
     pinned: set[Path] | None = None,
 ) -> list[Path]:
-    """Lista os arquivos .md, .taedraw e .pdf da pasta (recursivamente ou apenas nível atual)."""
+    """Lista os arquivos .md, .taedraw, .pdf, .epub, .fb2 e .cbz da pasta (recursivamente ou apenas nível atual)."""
     notes: list[Path] = []
     try:
         for p in folder.iterdir():
@@ -182,7 +196,7 @@ def search_notes(folder: Path, query: str) -> set[Path]:
         if q in rel:
             matches.add(note)
             continue
-        if is_drawing(note) or is_pdf(note):
+        if is_drawing(note) or is_paged_document(note):
             continue  # desenhos e PDFs são buscados apenas pelo nome
         try:
             if q in _read_note_casefold_cached(note):
@@ -381,7 +395,7 @@ def rename_note(path: Path, new_name: str) -> Path:
         kind = _kind_label(path)
         raise NoteError(f'Já existe {kind} chamada "{name}".')
     _SEARCH_CACHE.pop(path, None)
-    old_companion = pdf_annotation_path(path) if (not is_dir and is_pdf(path)) else None
+    old_companion = pdf_annotation_path(path) if (not is_dir and is_paged_document(path)) else None
     os.replace(path, target)
     if old_companion is not None and old_companion.is_file():
         new_companion = pdf_annotation_path(target)
@@ -397,10 +411,7 @@ def _iter_asset_holders(directory: Path) -> list[Path]:
         for p in directory.iterdir():
             if not p.is_file():
                 continue
-            low = p.name.lower()
-            if p.suffix.lower() in ITEM_SUFFIXES and (
-                not p.name.startswith(".") or low.endswith(f"{PDF_SUFFIX}{DRAW_SUFFIX}")
-            ):
+            if p.suffix.lower() in ITEM_SUFFIXES and (not p.name.startswith(".") or is_companion_notebook(p)):
                 holders.append(p)
     except OSError:
         return []
@@ -544,7 +555,7 @@ def move_item(path: Path, target_dir: Path) -> Path:
         label = path.name if is_dir else path.stem
         raise NoteError(f'Já existe {kind} chamada "{label}" na pasta de destino.')
 
-    companion = pdf_annotation_path(path) if (not is_dir and is_pdf(path)) else None
+    companion = pdf_annotation_path(path) if (not is_dir and is_paged_document(path)) else None
     if not is_dir and path.suffix.lower() in ITEM_SUFFIXES:
         _migrate_note_assets(path, old_dir, target_dir)
     elif companion is not None and companion.is_file():
@@ -577,7 +588,7 @@ def delete_note(path: Path) -> None:
     """Move nota, desenho, PDF (com caderno vinculado) ou subpasta para a lixeira do sistema."""
     if not path.exists():
         return
-    companion = pdf_annotation_path(path) if (not path.is_dir() and is_pdf(path)) else None
+    companion = pdf_annotation_path(path) if (not path.is_dir() and is_paged_document(path)) else None
     _trash_single(path)
     if companion is not None and companion.exists():
         _trash_single(companion)
