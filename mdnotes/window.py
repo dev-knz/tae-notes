@@ -282,6 +282,7 @@ class MainWindow(QMainWindow):
         self.drawing_view.metaChanged.connect(self._on_drawing_meta)
         self.drawing_view.aboutToSave.connect(self._on_drawing_about_to_save)
         self.drawing_view.saveFailed.connect(self._on_drawing_save_failed)
+        self.drawing_view.pageCountMismatch.connect(self._on_page_count_mismatch)
 
         self.flashcards_view = FlashcardsWidget()
 
@@ -481,6 +482,14 @@ class MainWindow(QMainWindow):
 
     def _on_drawing_about_to_save(self) -> None:
         self._ignore_file_events_until = time.monotonic() + 0.65
+
+    def _on_page_count_mismatch(self, saved: int, current: int) -> None:
+        """Aviso discreto na barra de status: a paginação do e-book mudou desde a criação das anotações."""
+        self.statusBar().showMessage(
+            f"Este e-book agora tem {current} páginas (eram {saved} quando foi anotado); "
+            "as anotações podem estar desalinhadas.",
+            12000,
+        )
 
     def _on_drawing_save_failed(self, message: str) -> None:
         name = self.current.name if self.current else "desenho"

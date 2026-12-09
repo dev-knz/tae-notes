@@ -57,6 +57,7 @@ from ..drawing_model import (
     DEFAULT_GRID_SPACING,
     DEFAULT_PALETTE_SLOTS,
     PAGE_TYPE_BLANK,
+    PAGE_TYPE_PDF,
     PAGE_WIDTH,
     PAPER_CREAM_GOODNOTES,
     PAPER_DARK_DEFAULT,
@@ -81,7 +82,7 @@ from ..drawing_model import (
     normalize_palette_slot,
     resolve_color,
 )
-from ..pdf_engine import PdfEngineError, export_annotated_pdf
+from ..pdf_engine import PdfEngineError, export_annotated_pdf, resolve_pdf_path
 from ..pdf_nav import PdfNavDrawer, PdfSearchBar, PdfSearchMatch, search_notebook_pdf
 from ..pen_popover import PenSettingsPopover
 from ..theme import DARK, Palette
@@ -146,6 +147,7 @@ class _DrawingSaveSnapshot:
     pages: tuple[DrawingPage, ...]
     page_stroke_dicts: tuple[tuple[dict, ...], ...] = ()
     grid_spacing: int = DEFAULT_GRID_SPACING
+    source_page_count: int | None = None
 
 
 class _SaveRevisionTracker:
@@ -215,6 +217,7 @@ class _AsyncSaveWorker(QRunnable):
                     base_dir=snap.path.parent,
                     page_stroke_dicts=snap.page_stroke_dicts or None,
                     grid_spacing=snap.grid_spacing,
+                    source_page_count=snap.source_page_count,
                 )
                 # Checa novamente antes do I/O: revisão mais nova prevalece e evita sobrescrever dados recentes
                 if not self._tracker.is_current(snap.doc_token, snap.revision):
@@ -235,6 +238,8 @@ class DrawingView(QWidget):
     metaChanged = Signal(int, bool)   # (nº de traços, tem alterações não salvas)
     aboutToSave = Signal()            # emitido imediatamente antes de gravar no disco
     saveFailed = Signal(str)
+    # (páginas salvas originalmente, páginas atuais) quando um e-book reflowable muda de paginação
+    pageCountMismatch = Signal(int, int)
 
     def __init__(
         self,
@@ -247,6 +252,7 @@ class DrawingView(QWidget):
         self.setObjectName("DrawingView")
         self._settings = settings if settings is not None else QSettings()
         self._path: Path | None = None
+        self._source_page_count: int | None = None
         self._palette: Palette | None = None
         self._extra_dirty = False
         self._last_text = ""
@@ -2141,6 +2147,7 @@ class DrawingView(QWidget):
             pages=pages,
             page_stroke_dicts=page_stroke_dicts,
             grid_spacing=self.canvas.grid_spacing,
+            source_page_count=self._source_page_count,
         )
 
     def save_async(self) -> bool:
@@ -2213,6 +2220,7 @@ class DrawingView(QWidget):
         self._saved_revision = 0
         self._async_save_in_flight = False
         self._path = path
+        self._source_page_count = doc.source_page_count
         self.canvas.set_base_dir(path.parent)
         self.canvas.load_document(doc)
         self._undo.clear()
@@ -2231,6 +2239,23 @@ class DrawingView(QWidget):
         else:
             self._needs_fit = True
         self.metaChanged.emit(self.canvas.stroke_count, False)
+        self._check_source_page_count(doc)
+
+    def _check_source_page_count(self, doc) -> None:
+        """Avisa (sem bloquear) se o e-book reflowable foi reaberto com outra contagem de páginas."""
+        expected = doc.source_page_count
+        if expected is None:
+            return
+        for page in doc.pages:
+            if page.type != PAGE_TYPE_PDF or not page.pdf_path:
+                continue
+            resolved = resolve_pdf_path(page.pdf_path, self.canvas.base_dir)
+            if resolved is None:
+                return
+            current = self.canvas.pdf_cache.page_count(resolved)
+            if current > 0 and current != expected:
+                self.pageCountMismatch.emit(expected, current)
+            return
 
     def clear_document(self) -> None:
         self._save_timer.stop()
@@ -2241,6 +2266,7 @@ class DrawingView(QWidget):
         self._saved_revision = 0
         self._async_save_in_flight = False
         self._path = None
+        self._source_page_count = None
         self.canvas.set_base_dir(None)
         self.canvas.clear_strokes()
         self._undo.clear()
@@ -2282,6 +2308,7 @@ class DrawingView(QWidget):
             base_dir=path.parent,
             page_stroke_dicts=[stroke_dicts for _meta, stroke_dicts in exported],
             grid_spacing=self.canvas.grid_spacing,
+            source_page_count=self._source_page_count,
         )
         self.aboutToSave.emit()
         try:
