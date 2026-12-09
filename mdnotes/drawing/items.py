@@ -254,8 +254,8 @@ class StrokeItem(QGraphicsPathItem):
             return
         tx0, ty0, tx1, ty1, w_tail = tail
         self._live_tail = None
-        self._poly.lineTo(tx1, ty1)
         if not self.stroke.highlighter:
+            self._poly.lineTo(tx1, ty1)
             key, bucket_path = self._bucket_for_width(w_tail)
             if key != self._last_bucket_key:
                 bucket_path.moveTo(tx0, ty0)
@@ -364,6 +364,9 @@ class StrokeItem(QGraphicsPathItem):
         if n_before == 1:
             p0 = pts[0]
             w = self.segment_width(0.5 * (p0[2] + pressure))
+            if self.stroke.highlighter:
+                # Mantém a cauda viva diretamente no _poly em O(1), sem clonar o caminho no paint().
+                self._poly.quadTo(p0[0], p0[1], x, y)
             self._live_tail = (p0[0], p0[1], x, y, w)
             dirty = QRectF(QPointF(p0[0], p0[1]), QPointF(x, y)).normalized()
             dirty.adjust(-pad, -pad, pad, pad)
@@ -378,8 +381,22 @@ class StrokeItem(QGraphicsPathItem):
         my = 0.5 * (cy + y)
         old_cx, old_cy = self._committed_x, self._committed_y
 
-        self._poly.quadTo(cx, cy, mx, my)
-        if not self.stroke.highlighter:
+        if self.stroke.highlighter:
+            if self._live_tail is not None and self._poly.elementCount() >= 4:
+                # Atualiza in-place os 3 elementos cúbicos equivalentes ao quadTo anterior e anexa a nova cauda.
+                n_el = self._poly.elementCount()
+                c1x = old_cx + (2.0 / 3.0) * (cx - old_cx)
+                c1y = old_cy + (2.0 / 3.0) * (cy - old_cy)
+                c2x = mx + (2.0 / 3.0) * (cx - mx)
+                c2y = my + (2.0 / 3.0) * (cy - my)
+                self._poly.setElementPositionAt(n_el - 3, c1x, c1y)
+                self._poly.setElementPositionAt(n_el - 2, c2x, c2y)
+                self._poly.setElementPositionAt(n_el - 1, mx, my)
+            else:
+                self._poly.quadTo(cx, cy, mx, my)
+            self._poly.quadTo(mx, my, x, y)
+        else:
+            self._poly.quadTo(cx, cy, mx, my)
             w_seg = self.segment_width(0.5 * (prev_pt[2] + cp))
             key, bucket_path = self._bucket_for_width(w_seg)
             if key != self._last_bucket_key:
@@ -435,7 +452,7 @@ class StrokeItem(QGraphicsPathItem):
                 path.addEllipse(QPointF(pts[0][0], pts[0][1]), radius, radius)
             elif pts:
                 base = self._poly
-                if self._live_tail is not None:
+                if self._live_tail is not None and not self.stroke.highlighter:
                     base = QPainterPath(self._poly)
                     base.lineTo(self._live_tail[2], self._live_tail[3])
                 stroker = QPainterPathStroker()
@@ -481,12 +498,7 @@ class StrokeItem(QGraphicsPathItem):
             else:
                 painter.setPen(self._hl_pen)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                if self._live_tail is not None:
-                    live_path = QPainterPath(self._poly)
-                    live_path.lineTo(self._live_tail[2], self._live_tail[3])
-                    painter.drawPath(live_path)
-                else:
-                    painter.drawPath(self._poly)
+                painter.drawPath(self._poly)
             return
 
         if len(pts) == 1:
