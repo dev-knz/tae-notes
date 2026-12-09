@@ -9,13 +9,13 @@ Aplicativo desktop minimalista e 100% offline em **Python + PySide6** focado em 
 ### 1. Anotações em Markdown (`.md`) — `Ctrl+1`
 - **Editor Markdown WYSIWYG / Live Preview local (`QWebEngineView` + Milkdown)**:
   - Empacotado localmente em `mdnotes/web/editor.js` (100% offline, sem CDN em tempo de execução).
-  - Formatação instantânea ao digitar `# Título`, `## Subtítulo`, listas `- `, listas de tarefas `- [ ] `, `**negrito**`, `*itálico*`, `` `código` ``, blocos ```` ``` ````, citações `>` e tabelas GFM.
+  - Formatação instantânea ao digitar `# Título`, `## Subtítulo`, listas `- `, listas de tarefas `- [ ] `, `**negrito**`, `*itálico*`, `==destaque==`, `` `código` ``, blocos ```` ``` ````, citações `>` e tabelas GFM.
 - **Modo Código-Fonte Markdown Puro (`Ctrl+/`)**:
-  - Alterne instantaneamente entre o editor visual WYSIWYG e a edição do Markdown bruto, com sincronização automática.
+  - Alterne instantaneamente entre o editor visual WYSIWYG e a edição do Markdown bruto, com sincronização automática e preservação da posição aproximada do cursor e do scroll.
 - **Menu `/` (Slash Commands) estilo Notion**:
   - Digite `/` no início de uma linha para abrir o menu flutuante com filtro em tempo real (`Título 1/2/3`, `Lista com marcadores`, `Lista numerada`, `Lista de tarefas`, `Citação`, `Bloco de código`, `Tabela`, `Divisor`).
 - **Toolbar flutuante ao selecionar texto (Bubble Tooltip)**:
-  - Aplique **Negrito** (`Ctrl+B`), *Itálico* (`Ctrl+I`), ~~Tachado~~, `Código inline` (`Ctrl+E`) ou insira/edite/remova **Links** (`Ctrl+K`).
+  - Aplique **Negrito** (`Ctrl+B`), *Itálico* (`Ctrl+I`), ~~Tachado~~, **Grifo `==destaque==`** (`Ctrl+Shift+H`, com paleta dedicada nos temas Claro e Escuro), `Código inline` (`Ctrl+E`) ou insira/edite/remova **Links** (`Ctrl+K`).
 - **Links internos entre notas (`.md`)**:
   - Links locais para outras notas (ex.: `[Ideias](ideias.md)` ou `[Projeto](subpasta/projeto.md)`) abrem diretamente no **Tae Notes** com `Ctrl+Clique` (e oferecem criar a nota caso ainda não exista).
 - **Syntax Highlighting interativo e Tabelas GFM**:
@@ -32,12 +32,14 @@ Aplicativo desktop minimalista e 100% offline em **Python + PySide6** focado em 
   - Painel lateral retrátil com **Miniaturas** (renderização *lazy* com indicador visual em páginas anotadas) e **Sumário (TOC)** embutido do PDF.
   - **Salto direto de página** (`Ctrl+G` ou clique em `Página X de Y`, além dos botões `‹` / `›`).
   - **Busca rápida de texto no PDF** (`Ctrl+F`) com destaques na página, contador `atual/total` e navegação `Enter` / `Shift+Enter`.
+- **Apontador Laser temporário (`K`)**:
+  - Rastro luminoso temporário estilo GoodNotes (ideal para apresentações e estudos) com retenção automática ao soltar, pausa ao pressionar novamente e *fade-out* suave em 60 fps sem poluir o caderno.
 - **Barra flutuante minimalista com atalhos rápidos**:
   - Caneta (`P` ou `B`), Borracha de traço (`E`), Laço (`L`), Ponteira laser (`K`), Mão (`H` ou segurar `Espaço`), Selecionar imagem (`V`), Abrir/fechar espaço (`I`) e 6 slots de cor personalizáveis (`1`–`6`), além de exportação de PDF anotado.
 
 ### 3. Flashcards com Repetição Espaçada (SM-2) — `Ctrl+3`
 - **Baralhos organizados por workspace** (persistência local em SQLite em `.tae-notes/`):
-  - Crie, renomeie, revise, resete progresso ou exclua baralhos e cards com navegador/pesquisa de cards integrado.
+  - Crie, renomeie, revise, resete progresso ou exclua baralhos e cards com navegador/pesquisa de cards integrado e navegação por setas (`↑`/`↓`).
 - **Formatação rica, Cloze e Preview (`Ctrl+P`)**:
   - Suporte a `**negrito**`, `*itálico*`, `` `código` ``, `==destaque==` e lacunas **Cloze** (`{{c1::termo}}`) na frente e no verso.
   - Alternância **Editar | Preview (`Ctrl+P`)** no modal de criação/edição para conferir exatamente como o card será exibido antes de salvar.
@@ -94,9 +96,10 @@ Dentro da pasta `tae-notes`:
 python main.py
 ```
 
-Você também pode abrir diretamente uma pasta de notas ou um arquivo `.md` específico:
+Você também pode abrir o **caderno de demonstração incluso em `demo/`** (`Bem-vindo.md` e `Rascunho.taedraw`) ou qualquer pasta/nota específica:
 
 ```bash
+python main.py demo
 python main.py ~/Notas
 python main.py ~/Notas/ideias.md
 ```
@@ -139,6 +142,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 | `Ctrl+/` | Alternar entre editor WYSIWYG e modo Markdown puro |
 | `Ctrl+Shift+E` | Exportar nota ou caderno atual como PDF |
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+E` | Negrito / Itálico / Código inline |
+| `Ctrl+Shift+H` | Aplicar ou remover grifo de destaque (`==texto==`) |
 | `Ctrl+K` | Inserir ou editar link no texto selecionado |
 | `Ctrl+O` | Escolher pasta raiz de notas |
 | `Ctrl+S` | Forçar salvamento imediato |
