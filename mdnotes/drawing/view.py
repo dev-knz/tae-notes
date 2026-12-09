@@ -16,7 +16,6 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QPointF,
-    QRectF,
     QRunnable,
     QSettings,
     QSize,
@@ -26,20 +25,12 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
-    QBrush,
-    QColor,
-    QConicalGradient,
-    QIcon,
     QImage,
     QIntValidator,
     QKeyEvent,
     QKeySequence,
-    QPainter,
-    QPen,
     QPixmap,
     QShortcut,
-    QTabletEvent,
-    QUndoCommand,
     QUndoStack,
 )
 from PySide6.QtWidgets import (
@@ -49,63 +40,24 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QTextEdit,
     QToolButton,
-    QVBoxLayout,
     QWidget,
 )
 
 from .. import icons, storage
 from ..color_popover import ColorPickerPopover
-from ..pdf_nav import PdfNavDrawer, PdfSearchBar, PdfSearchMatch, search_notebook_pdf
-from .commands import (
-    _ImageChangeCommand,
-    _ImageTransformCommand,
-    _PageInsertCommand,
-    _PageRemoveCommand,
-    _StrokeChangeCommand,
-    _StrokeColorCommand,
-    _StrokeGeometryCommand,
-)
-from .minimap import InfiniteMinimap
-from .popovers import (
-    BACKGROUND_LABELS,
-    PageStylePopover,
-    _ColorSlotButton,
-    _color_wheel_icon,
-    _pen_dropdown_icon,
-    _swatch_icon,
-    _theme_paper_swatch_icon,
-    _widget_contains_global,
-    _width_icon,
-)
-from .canvas import (
-    MIN_IMAGE_SIZE,
-    TOOL_ERASER,
-    TOOL_HAND,
-    TOOL_INSERT_SPACE,
-    TOOL_LASER,
-    TOOL_LASSO,
-    TOOL_PEN,
-    TOOL_SELECT,
-    DrawingCanvas,
-)
 from ..drawing_model import (
     BACKGROUNDS,
-    COLOR_TOKENS,
     DEFAULT_BLANK_PAGE_HEIGHT,
     DEFAULT_GRID_SPACING,
     DEFAULT_PALETTE_SLOTS,
-    HIGHLIGHTER_ALPHA,
     PAGE_TYPE_BLANK,
     PAGE_WIDTH,
-    PAPER_COLOR_PRESETS,
     PAPER_CREAM_GOODNOTES,
     PAPER_DARK_DEFAULT,
     PAPER_LIGHT_DEFAULT,
@@ -130,8 +82,40 @@ from ..drawing_model import (
     resolve_color,
 )
 from ..pdf_engine import PdfEngineError, export_annotated_pdf
+from ..pdf_nav import PdfNavDrawer, PdfSearchBar, PdfSearchMatch, search_notebook_pdf
 from ..pen_popover import PenSettingsPopover
 from ..theme import DARK, Palette
+from .canvas import (
+    MIN_IMAGE_SIZE,
+    TOOL_ERASER,
+    TOOL_HAND,
+    TOOL_INSERT_SPACE,
+    TOOL_LASER,
+    TOOL_LASSO,
+    TOOL_PEN,
+    TOOL_SELECT,
+    DrawingCanvas,
+)
+from .commands import (
+    _ImageChangeCommand,
+    _ImageTransformCommand,
+    _PageInsertCommand,
+    _PageRemoveCommand,
+    _StrokeChangeCommand,
+    _StrokeColorCommand,
+    _StrokeGeometryCommand,
+)
+from .minimap import InfiniteMinimap
+from .popovers import (
+    BACKGROUND_LABELS,
+    PageStylePopover,
+    _color_wheel_icon,
+    _ColorSlotButton,
+    _pen_dropdown_icon,
+    _swatch_icon,
+    _widget_contains_global,
+    _width_icon,
+)
 
 AUTOSAVE_DEBOUNCE_MS = 700
 PEN_SETTINGS_KEY = "drawingPenSettings"

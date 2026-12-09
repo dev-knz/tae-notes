@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QTabletEvent
-from PySide6.QtWidgets import QFrame, QToolButton, QWidget
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QTabletEvent
+from PySide6.QtWidgets import QFrame, QToolButton
 
-from ..drawing_model import is_dark_color, resolve_color
-from ..theme import DARK, Palette
+from ..theme import Palette
 
 if TYPE_CHECKING:
     from .canvas import DrawingCanvas

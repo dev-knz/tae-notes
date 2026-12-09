@@ -11,12 +11,11 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pymupdf as fitz
-from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
+from PySide6.QtCore import QPointF, QSettings
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
 from mdnotes import storage, theme
-from mdnotes.drawing_canvas import DrawingCanvas
 from mdnotes.drawing_model import (
     DEFAULT_BLANK_PAGE_HEIGHT,
     PAGE_TYPE_BLANK,
@@ -31,9 +30,8 @@ from mdnotes.drawing_model import (
     resolve_color,
 )
 from mdnotes.drawing_view import DrawingView
-from mdnotes.pdf_engine import PdfDocumentCache, create_pdf_notebook_pages
+from mdnotes.pdf_engine import PdfDocumentCache
 from mdnotes.sidebar import PATH_ROLE, Sidebar
-from tests.test_drawing import _tablet_event
 
 
 def _make_sample_pdf(path: Path, page_texts: list[str]) -> Path:
@@ -255,7 +253,7 @@ class PdfCanvasViewAndExportTests(unittest.TestCase):
         c.set_pen_settings(PenSettings(espessura=3.4, suavizacao=0))
         c.begin_stroke(QPointF(100.0, 200.0), 0.7)
         c.extend_stroke(QPointF(260.0, 220.0), 0.8)
-        st_p1 = c.end_stroke()
+        c.end_stroke()
 
         # Também marca-texto na página 1 e imagem colada na página 1
         c.set_pen(16.0, True)

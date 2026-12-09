@@ -8,14 +8,11 @@ from PySide6.QtGui import (
     QColor,
     QConicalGradient,
     QIcon,
-    QMouseEvent,
     QPainter,
     QPen,
     QPixmap,
-    QPolygonF,
 )
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -27,7 +24,6 @@ from PySide6.QtWidgets import (
 
 from .. import icons
 from ..drawing_model import (
-    BACKGROUNDS,
     DEFAULT_GRID_SPACING,
     GRID_SPACING_PRESETS,
     HIGHLIGHTER_ALPHA,
@@ -37,7 +33,7 @@ from ..drawing_model import (
     normalize_background_color,
     normalize_grid_spacing,
 )
-from ..theme import DARK, Palette
+from ..theme import Palette
 
 BACKGROUND_LABELS = {
     "plain": "Fundo liso",

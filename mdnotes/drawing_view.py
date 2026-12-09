@@ -19,8 +19,8 @@ from .drawing.minimap import InfiniteMinimap
 from .drawing.popovers import (
     BACKGROUND_LABELS,
     PageStylePopover,
-    _ColorSlotButton,
     _color_wheel_icon,
+    _ColorSlotButton,
     _pen_dropdown_icon,
     _swatch_icon,
     _theme_paper_swatch_icon,

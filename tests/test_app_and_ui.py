@@ -96,7 +96,7 @@ class AppAndUiTests(unittest.TestCase):
 
     def test_sidebar_hoists_pinned_notes_above_subfolders(self) -> None:
         sub = storage.create_subfolder(self.root, "AlphaPasta")
-        n_root = storage.create_note(self.root, "ZetaNota")
+        storage.create_note(self.root, "ZetaNota")
         n_sub_pinned = storage.create_note(sub, "Importante")
 
         sidebar = self._track(Sidebar())
@@ -244,7 +244,7 @@ class AppAndUiTests(unittest.TestCase):
         # Marcar várias tarefas no dia selecionado (incluindo overflow na célula)
         t1 = cal.add_task_for_selected_date("Planejar sprint")
         t2 = cal.add_task_for_selected_date("Escrever documentação")
-        t3 = cal.add_task_for_selected_date("Revisar testes")
+        cal.add_task_for_selected_date("Revisar testes")
         t4 = cal.add_task_for_selected_date("Publicar release")
         self.assertEqual(cal.day_badge.text(), "0/4")
         self.assertEqual(cal.day_task_list.count(), 4)

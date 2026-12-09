@@ -57,8 +57,8 @@ from .items import (
 from .minimap import InfiniteMinimap
 from .popovers import BACKGROUND_LABELS, PageStylePopover
 from .tiles import (
-    PATTERN_SPACING,
     _PATTERN_TILE_CACHE,
+    PATTERN_SPACING,
     clear_pattern_tile_cache,
     pattern_tile_pixmap,
 )

@@ -24,7 +24,6 @@ from mdnotes.drawing_canvas import (
     LASER_FALLBACK_LIGHT,
     LASER_HOLD_MS,
     LASER_TICK_MS,
-    LASER_TRAIL_DURATION_S,
     TOOL_ERASER,
     TOOL_LASER,
     TOOL_PEN,
@@ -32,16 +31,12 @@ from mdnotes.drawing_canvas import (
     Z_HIGHLIGHTER,
     Z_IMAGE,
     Z_LASER,
-    Z_LASER_DOT,
     Z_PEN,
     DrawingCanvas,
     LaserDotItem,
     LaserSegmentItem,
     StrokeItem,
 )
-from mdnotes.drawing_view import COLOR_PALETTE_KEY, PEN_SETTINGS_KEY, DrawingView
-from mdnotes.shape_recognition import EllipseShape, LineShape, PolygonShape, is_scribble_erase, recognize_shape
-from mdnotes.sidebar import PATH_ROLE, Sidebar
 from mdnotes.drawing_model import (
     PAGE_WIDTH,
     DrawingFormatError,
@@ -57,6 +52,9 @@ from mdnotes.drawing_model import (
     segment_width_for_pressure,
     smooth_stroke_points,
 )
+from mdnotes.drawing_view import COLOR_PALETTE_KEY, PEN_SETTINGS_KEY, DrawingView
+from mdnotes.shape_recognition import EllipseShape, LineShape, PolygonShape, is_scribble_erase, recognize_shape
+from mdnotes.sidebar import PATH_ROLE, Sidebar
 
 
 class DrawingModelAndStorageTests(unittest.TestCase):

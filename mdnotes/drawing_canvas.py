@@ -34,6 +34,10 @@ from .drawing.canvas import (
     DrawingCanvas,
 )
 from .drawing.items import (
+    _EPS,
+    _LIVE_BOUNDS_CHUNK,
+    _STROKE_CACHE_MAX_AREA,
+    _WIDTH_QUANT_STEPS,
     HANDLE_SIZE_PX,
     LASER_FALLBACK_DARK,
     LASER_FALLBACK_LIGHT,
@@ -48,10 +52,6 @@ from .drawing.items import (
     Z_LASSO,
     Z_PAGE,
     Z_PEN,
-    _EPS,
-    _LIVE_BOUNDS_CHUNK,
-    _STROKE_CACHE_MAX_AREA,
-    _WIDTH_QUANT_STEPS,
     CanvasImageItem,
     LaserDotItem,
     LaserSegmentItem,
@@ -64,10 +64,10 @@ from .drawing.items import (
     _laser_color_for,
 )
 from .drawing.tiles import (
-    PATTERN_SPACING,
     _PATTERN_TILE_CACHE,
     _PATTERN_TILE_CACHE_MAX,
     _PATTERN_TILE_DPR,
+    PATTERN_SPACING,
     clear_pattern_tile_cache,
     pattern_tile_pixmap,
 )

@@ -35,51 +35,12 @@ from PySide6.QtWidgets import (
 )
 
 from .. import storage
-from .items import (
-    HANDLE_SIZE_PX,
-    LASER_FALLBACK_DARK,
-    LASER_FALLBACK_LIGHT,
-    LASER_TRAIL_DURATION_S,
-    MIN_IMAGE_SIZE,
-    MIN_SELECTION_SIZE,
-    SELECTION_BOX_PAD,
-    Z_HIGHLIGHTER,
-    Z_IMAGE,
-    Z_LASER,
-    Z_LASER_DOT,
-    Z_LASSO,
-    Z_PAGE,
-    Z_PEN,
-    _EPS,
-    _LIVE_BOUNDS_CHUNK,
-    _STROKE_CACHE_MAX_AREA,
-    _WIDTH_QUANT_STEPS,
-    CanvasImageItem,
-    LaserDotItem,
-    LaserSegmentItem,
-    LassoPathItem,
-    PageItem,
-    SpaceGuideItem,
-    StrokeItem,
-    StrokeSelectionBoxItem,
-    _blend_with_white,
-    _laser_color_for,
-)
-from .tiles import (
-    PATTERN_SPACING,
-    _PATTERN_TILE_CACHE,
-    _PATTERN_TILE_CACHE_MAX,
-    _PATTERN_TILE_DPR,
-    clear_pattern_tile_cache,
-    pattern_tile_pixmap,
-)
 from ..drawing_model import (
     BACKGROUNDS,
     DEFAULT_BACKGROUND,
     DEFAULT_BLANK_PAGE_HEIGHT,
     DEFAULT_COLOR,
     DEFAULT_GRID_SPACING,
-    HIGHLIGHTER_ALPHA,
     MODE_INFINITE,
     MODE_PAGED,
     PAGE_TYPE_BLANK,
@@ -94,18 +55,31 @@ from ..drawing_model import (
     StrokeWidthModulator,
     adaptive_pattern_color,
     apply_pressure_curve,
-    is_dark_color,
-    new_page_id,
     new_stroke_id,
     normalize_background_color,
     normalize_grid_spacing,
-    resolve_color,
     resolve_portable_path,
-    segment_width_for_pressure,
 )
-from ..pdf_engine import PDF_RENDER_SCALE, PdfDocumentCache, resolve_pdf_path
+from ..pdf_engine import PdfDocumentCache
 from ..shape_recognition import RecognizedShape, is_scribble_erase, recognize_shape
 from ..theme import DARK, Palette
+from .items import (
+    MIN_IMAGE_SIZE,
+    MIN_SELECTION_SIZE,
+    SELECTION_BOX_PAD,
+    CanvasImageItem,
+    LaserDotItem,
+    LaserSegmentItem,
+    LassoPathItem,
+    PageItem,
+    SpaceGuideItem,
+    StrokeItem,
+    StrokeSelectionBoxItem,
+    _laser_color_for,
+)
+from .tiles import (
+    pattern_tile_pixmap,
+)
 
 TOOL_PEN = "pen"
 TOOL_ERASER = "eraser"

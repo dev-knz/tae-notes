@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -21,7 +20,6 @@ from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem
 
 from ..drawing_model import (
     BACKGROUNDS,
-    DEFAULT_BACKGROUND,
     DEFAULT_COLOR,
     DEFAULT_GRID_SPACING,
     HIGHLIGHTER_ALPHA,
@@ -37,7 +35,7 @@ from ..drawing_model import (
     segment_width_for_pressure,
 )
 from ..pdf_engine import PDF_RENDER_SCALE, PdfDocumentCache, resolve_pdf_path
-from .tiles import PATTERN_SPACING, pattern_tile_pixmap
+from .tiles import pattern_tile_pixmap
 
 LASER_TRAIL_DURATION_S = 1.2      # duração do fade-out de cada segmento do rastro (1,2 s)
 LASER_FALLBACK_LIGHT = "#0097b2"  # ciano de alto contraste no papel claro quando a cor ativa é "ink"

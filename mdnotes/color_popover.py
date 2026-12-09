@@ -25,7 +25,8 @@ from PySide6.QtWidgets import (
 
 from . import icons
 from .drawing_model import normalize_hex_color
-from .theme import LIGHT, Palette, palette as get_palette
+from .theme import LIGHT, Palette
+from .theme import palette as get_palette
 
 # Swatches sóbrios de alto contraste para leitura e anotações (sem tons vermelhos berrantes).
 PRESET_SWATCHES: tuple[tuple[str, str], ...] = (

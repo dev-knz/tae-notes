@@ -29,7 +29,8 @@ from .drawing_model import (
     segment_width_for_pressure,
     smooth_stroke_points,
 )
-from .theme import DARK, LIGHT, Palette, palette as get_palette
+from .theme import DARK, LIGHT, Palette
+from .theme import palette as get_palette
 
 _WIDTH_SCALE = 10  # slider inteiro [6..120] <-> [0.6..12.0] px
 _PREVIEW_SAMPLES = 44
