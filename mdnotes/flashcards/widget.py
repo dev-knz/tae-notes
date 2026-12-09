@@ -219,8 +219,9 @@ class FlashcardsWidget(QWidget):
         self.deck_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.deck_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.deck_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.deck_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.deck_table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.deck_table.cellDoubleClicked.connect(self._on_deck_row_double_clicked)
+        self.deck_table.installEventFilter(self)
 
         header = self.deck_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -947,6 +948,23 @@ class FlashcardsWidget(QWidget):
         self.done_label.show()
         self.action_stack.setCurrentIndex(2)
 
+    def _step_deck_selection(self, delta: int) -> bool:
+        """Move a seleção da tabela de baralhos para cima (-1) ou para baixo (+1)."""
+        count = self.deck_table.rowCount()
+        if count <= 0:
+            return False
+        cur = self.deck_table.currentRow()
+        if cur < 0:
+            target = 0 if delta > 0 else count - 1
+        else:
+            target = max(0, min(count - 1, cur + delta))
+        self.deck_table.setCurrentCell(target, 0)
+        self.deck_table.selectRow(target)
+        item = self.deck_table.item(target, 0)
+        if item is not None:
+            self.deck_table.scrollToItem(item)
+        return True
+
     def eventFilter(self, obj, event) -> bool:
         if obj is getattr(self, "study_card_frame", None) and event.type() == QEvent.Type.Resize:
             avail_w = max(220, self.study_card_frame.width() - 68)
@@ -954,6 +972,31 @@ class FlashcardsWidget(QWidget):
                 self.front_image_label.refresh_pixmap(avail_w)
             if self.back_image_label.has_image():
                 self.back_image_label.refresh_pixmap(avail_w)
+        elif (
+            obj is getattr(self, "deck_table", None)
+            and event.type() == QEvent.Type.KeyPress
+            and not self.overlay.is_open
+            and not self.is_studying
+            and not self.is_browsing
+        ):
+            key = event.key()
+            mods = event.modifiers()
+            if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                delta = 1 if key == Qt.Key.Key_Down else -1
+                if self._step_deck_selection(delta):
+                    return True
+            elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                row = self.deck_table.currentRow()
+                if row >= 0:
+                    self._on_deck_row_double_clicked(row, 0)
+                    return True
+            elif (
+                mods == Qt.KeyboardModifier.NoModifier
+                and key == Qt.Key.Key_B
+                and self.store.workspace is not None
+            ):
+                self.show_browser()
+                return True
         return super().eventFilter(obj, event)
 
     def reveal_answer(self) -> None:
@@ -993,6 +1036,15 @@ class FlashcardsWidget(QWidget):
         if not self.is_studying:
             if no_mods and key == Qt.Key.Key_B and self.store.workspace is not None:
                 self.show_browser()
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                delta = 1 if key == Qt.Key.Key_Down else -1
+                if self._step_deck_selection(delta):
+                    event.accept()
+                    return
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.deck_table.currentRow() >= 0:
+                self._on_deck_row_double_clicked(self.deck_table.currentRow(), 0)
                 event.accept()
                 return
             super().keyPressEvent(event)

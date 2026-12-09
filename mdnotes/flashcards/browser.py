@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -114,6 +114,7 @@ class CardBrowserWidget(QWidget):
         self.search_input.setClearButtonEnabled(True)
         self.search_input.textChanged.connect(self._on_search_text_changed)
         self.search_input.returnPressed.connect(self.flush_search)
+        self.search_input.installEventFilter(self)
 
         self.count_label = QLabel("0 cards", self)
         self.count_label.setObjectName("PanelBadge")
@@ -148,8 +149,9 @@ class CardBrowserWidget(QWidget):
         self.cards_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.cards_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.cards_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.cards_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.cards_table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.cards_table.cellDoubleClicked.connect(self._on_row_double_clicked)
+        self.cards_table.installEventFilter(self)
 
         header = self.cards_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -489,12 +491,66 @@ class CardBrowserWidget(QWidget):
             on_confirm=_do_delete,
         )
 
+    def _step_table_selection(self, delta: int) -> bool:
+        """Move a seleção da tabela de cards para cima (-1) ou para baixo (+1)."""
+        count = self.cards_table.rowCount()
+        if count <= 0:
+            return False
+        cur = self.cards_table.currentRow()
+        if cur < 0:
+            target = 0 if delta > 0 else count - 1
+        else:
+            target = max(0, min(count - 1, cur + delta))
+        self.cards_table.setCurrentCell(target, 0)
+        self.cards_table.selectRow(target)
+        item = self.cards_table.item(target, 0)
+        if item is not None:
+            self.cards_table.scrollToItem(item)
+        return True
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.KeyPress and not self.overlay.is_open:
+            key = event.key()
+            if obj is self.search_input and key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                delta = 1 if key == Qt.Key.Key_Down else -1
+                if self._step_table_selection(delta):
+                    self.cards_table.setFocus()
+                    return True
+            if obj is self.cards_table:
+                if key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                    delta = 1 if key == Qt.Key.Key_Down else -1
+                    if self._step_table_selection(delta):
+                        return True
+                elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    row = self.cards_table.currentRow()
+                    if row >= 0:
+                        self._on_row_double_clicked(row, 0)
+                        return True
+                elif key == Qt.Key.Key_Escape:
+                    self.backRequested.emit()
+                    return True
+        return super().eventFilter(obj, event)
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() == Qt.Key.Key_Escape:
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
             if self.overlay.is_open:
                 self.overlay.dismiss()
             else:
                 self.backRequested.emit()
+            event.accept()
+            return
+        if not self.overlay.is_open and key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            delta = 1 if key == Qt.Key.Key_Down else -1
+            if self._step_table_selection(delta):
+                event.accept()
+                return
+        if (
+            not self.overlay.is_open
+            and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and self.cards_table.currentRow() >= 0
+        ):
+            self._on_row_double_clicked(self.cards_table.currentRow(), 0)
             event.accept()
             return
         super().keyPressEvent(event)
