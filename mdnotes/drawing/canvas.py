@@ -268,6 +268,7 @@ class DrawingCanvas(QGraphicsView):
         self._laser_last_pos: QPointF | None = None
         self._laser_prev_mid: QPointF | None = None
         self._laser_dot: LaserDotItem | None = None
+        self._laser_current: LaserSegmentItem | None = None
         self._laser_fade_start_ts: float | None = None
         self._laser_segments: list[LaserSegmentItem] = []
         self._laser_hold_timer = QTimer(self)
@@ -1555,6 +1556,7 @@ class DrawingCanvas(QGraphicsView):
         self._laser_active = False
         self._laser_last_pos = None
         self._laser_prev_mid = None
+        self._laser_current = None
         self._laser_fade_start_ts = None
         for seg in self._laser_segments:
             if seg.scene() is self._scene:
@@ -1575,28 +1577,26 @@ class DrawingCanvas(QGraphicsView):
             if seg.opacity() < 1.0:
                 seg.setOpacity(1.0)
 
-        if self._laser_dot is not None:
-            if self._laser_dot.scene() is self._scene:
-                self._scene.removeItem(self._laser_dot)
-            self._laser_dot = None
         self._laser_active = True
         self._laser_last_pos = QPointF(scene_pos)
         self._laser_prev_mid = QPointF(scene_pos)
         color = self._laser_color(scene_pos)
-        core_radius = 4.6 / max(self.scale_factor, 0.4)
-        dot = LaserDotItem(color, core_radius)
-        dot.setPos(scene_pos)
-        self._scene.addItem(dot)
-        self._laser_dot = dot
+        base_width = 2.5 / max(self.scale_factor, 0.4)
+        path = QPainterPath(scene_pos)
+        seg = LaserSegmentItem(path, color, base_width, created_ts=time.monotonic())
+        self._scene.addItem(seg)
+        self._laser_segments.append(seg)
+        self._laser_current = seg
 
     def extend_laser(self, scene_pos: QPointF) -> None:
-        """Move o ponto brilhante e adiciona um segmento suave ao rastro luminoso."""
-        if not self._laser_active or self._laser_last_pos is None or self._laser_prev_mid is None:
+        """Estende o traço contínuo do laser com suavização quadrática."""
+        if (
+            not self._laser_active
+            or self._laser_last_pos is None
+            or self._laser_prev_mid is None
+            or self._laser_current is None
+        ):
             return
-        color = self._laser_color(scene_pos)
-        if self._laser_dot is not None:
-            self._laser_dot.set_color(color)
-            self._laser_dot.setPos(scene_pos)
 
         last = self._laser_last_pos
         min_dist = LASER_MIN_DIST_PX / max(self.scale_factor, 0.4)
@@ -1604,16 +1604,11 @@ class DrawingCanvas(QGraphicsView):
             return
 
         mid = QPointF(0.5 * (last.x() + scene_pos.x()), 0.5 * (last.y() + scene_pos.y()))
-        path = QPainterPath(self._laser_prev_mid)
         if self._laser_prev_mid == last:
-            path.lineTo(mid)
+            self._laser_current.line_to(mid)
         else:
-            path.quadTo(last, mid)
+            self._laser_current.quad_to(last, mid)
 
-        base_width = 4.2 / max(self.scale_factor, 0.4)
-        seg = LaserSegmentItem(path, color, base_width, created_ts=time.monotonic())
-        self._scene.addItem(seg)
-        self._laser_segments.append(seg)
         self._laser_prev_mid = mid
         self._laser_last_pos = QPointF(scene_pos)
 
@@ -1621,22 +1616,20 @@ class DrawingCanvas(QGraphicsView):
         """Encerra o movimento do laser e inicia a espera de ~900 ms antes do fade-out."""
         if not self._laser_active:
             return
-        if self._laser_prev_mid is not None and self._laser_last_pos is not None:
+        if self._laser_current is not None and self._laser_prev_mid is not None and self._laser_last_pos is not None:
             prev_mid = self._laser_prev_mid
             last = self._laser_last_pos
             if math.hypot(last.x() - prev_mid.x(), last.y() - prev_mid.y()) > 0.25:
-                path = QPainterPath(prev_mid)
-                path.lineTo(last)
-                base_width = 4.2 / max(self.scale_factor, 0.4)
-                seg = LaserSegmentItem(path, self._laser_color(last), base_width, created_ts=time.monotonic())
-                self._scene.addItem(seg)
-                self._laser_segments.append(seg)
+                self._laser_current.line_to(last)
+            elif self._laser_current._path.elementCount() <= 1:
+                self._laser_current.line_to(QPointF(last.x() + 0.01, last.y()))
         self._laser_active = False
         self._laser_last_pos = None
         self._laser_prev_mid = None
+        self._laser_current = None
         self._laser_fade_start_ts = None
         self._laser_timer.stop()
-        if self._laser_segments or self._laser_dot is not None:
+        if self._laser_segments:
             self._laser_hold_timer.start(LASER_HOLD_MS)
 
     def _start_laser_fadeout(self) -> None:

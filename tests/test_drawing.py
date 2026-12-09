@@ -786,15 +786,15 @@ class DrawingCanvasTests(unittest.TestCase):
         c.set_color("orange")
         self.assertNotEqual(c._laser_color().name().lower(), LASER_FALLBACK_LIGHT)
 
-        # Movimento com caneta (tabletEvent): cria ponto brilhante e segmentos acima da tinta
+        # Movimento com caneta (tabletEvent): cria traço contínuo sem ponto/círculo extra na ponta
         c._last_tablet_ts = 0.0
         c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 120, 140, 0.7))
-        self.assertTrue(c.has_laser_dot)
+        self.assertFalse(c.has_laser_dot)
         self.assertFalse(c._laser_hold_timer.isActive())
         self.assertFalse(c._laser_timer.isActive())
         for i in range(1, 10):
             c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 120 + i * 18, 140 + i * 8, 0.7))
-        self.assertGreater(c.laser_segment_count, 0)
+        self.assertEqual(c.laser_segment_count, 1)
         self.assertEqual(c.stroke_count, 0)
         self.assertEqual(self.added, [])
 
@@ -806,27 +806,37 @@ class DrawingCanvasTests(unittest.TestCase):
         scene_items = c.scene().items()
         dots = [it for it in scene_items if isinstance(it, LaserDotItem)]
         segs = [it for it in scene_items if isinstance(it, LaserSegmentItem)]
-        self.assertEqual(len(dots), 1)
-        self.assertEqual(len(segs), c.laser_segment_count)
+        self.assertEqual(len(dots), 0)
+        self.assertEqual(len(segs), 1)
         self.assertGreater(Z_LASER, Z_PEN)
-        self.assertGreater(Z_LASER_DOT, Z_LASER)
-        self.assertEqual(dots[0].zValue(), Z_LASER_DOT)
         self.assertEqual(segs[0].zValue(), Z_LASER)
+
+        # Verifica as 2 camadas limpas (halo ~10px ~20% + núcleo ~2.5px ~90%) com pontas/junções arredondadas
+        self.assertEqual(len(segs[0]._pens), 2)
+        halo_pen, core_pen = segs[0]._pens
+        self.assertEqual(halo_pen.capStyle(), Qt.PenCapStyle.RoundCap)
+        self.assertEqual(halo_pen.joinStyle(), Qt.PenJoinStyle.RoundJoin)
+        self.assertEqual(core_pen.capStyle(), Qt.PenCapStyle.RoundCap)
+        self.assertEqual(core_pen.joinStyle(), Qt.PenJoinStyle.RoundJoin)
+        self.assertAlmostEqual(halo_pen.color().alphaF(), 0.20, places=2)
+        self.assertAlmostEqual(core_pen.color().alphaF(), 0.90, places=2)
+        self.assertAlmostEqual(halo_pen.widthF() / core_pen.widthF(), 4.0, places=2)
 
         # Renderiza nos temas claro e escuro sem falhas
         self.assertFalse(c.grab().isNull())
         c.set_theme(theme.palette(theme.DARK))
         self.assertFalse(c.grab().isNull())
 
-        # Ao soltar a caneta, inicia o timer de espera (~900 ms) mantendo traços visíveis
+        # Ao soltar a caneta, inicia o timer de espera (~900 ms) mantendo traços visíveis sem ponto final
         c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 282, 212, 0.0))
+        self.assertFalse(c.has_laser_dot)
         self.assertTrue(c._laser_hold_timer.isActive())
         self.assertFalse(c._laser_timer.isActive())
 
         # Durante a espera (~300 ms), traços ainda permanecem 100% visíveis
         QTest.qWait(300)
-        self.assertGreater(c.laser_segment_count, 0)
-        self.assertTrue(c.has_laser_dot)
+        self.assertEqual(c.laser_segment_count, 1)
+        self.assertFalse(c.has_laser_dot)
         self.assertEqual(c._laser_segments[0].opacity(), 1.0)
 
         # Após 900 ms + meio fade-out (~700 ms adicionais -> ~1000 ms totais): fade-out em andamento
@@ -843,14 +853,14 @@ class DrawingCanvasTests(unittest.TestCase):
         self.assertFalse(c._laser_timer.isActive())
         self.assertFalse(any(isinstance(it, (LaserDotItem, LaserSegmentItem)) for it in c.scene().items()))
 
-        # Fallback por mouse pressionado também gera ponto e rastro efêmeros
+        # Fallback por mouse pressionado também gera rastro efêmero sem ponto extra
         c._last_tablet_ts = 0.0
         QTest.mousePress(c.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(160, 200))
-        self.assertTrue(c.has_laser_dot)
+        self.assertFalse(c.has_laser_dot)
         for dx in (20, 45, 75, 110):
             QTest.mouseMove(c.viewport(), QPoint(160 + dx, 200 + dx // 2))
         QTest.mouseRelease(c.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(270, 255))
-        self.assertGreater(c.laser_segment_count, 0)
+        self.assertEqual(c.laser_segment_count, 1)
         self.assertTrue(c._laser_hold_timer.isActive())
         self.assertEqual(c.stroke_count, 0)
         c.clear_laser()
@@ -870,7 +880,7 @@ class DrawingCanvasTests(unittest.TestCase):
             c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 100 + i * 20, 100 + i * 5, 0.7))
         c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 200, 125, 0.0))
         first_count = c.laser_segment_count
-        self.assertGreater(first_count, 0)
+        self.assertEqual(first_count, 1)
         self.assertTrue(c._laser_hold_timer.isActive())
 
         # Aguarda 500 ms (< 900 ms) e volta a encostar a caneta: cancela o timer e preserva traço anterior
@@ -881,15 +891,15 @@ class DrawingCanvasTests(unittest.TestCase):
         c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 100, 180, 0.7))
         self.assertFalse(c._laser_hold_timer.isActive())
         self.assertFalse(c._laser_timer.isActive())
-        self.assertEqual(c.laser_segment_count, first_count)
+        self.assertEqual(c.laser_segment_count, first_count + 1)
 
         for i in range(1, 6):
             c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 100 + i * 20, 180 + i * 5, 0.7))
-        self.assertGreater(c.laser_segment_count, first_count)
+        self.assertEqual(c.laser_segment_count, first_count + 1)
 
         # Mesmo passando mais 550 ms (> 900 ms desde a 1ª soltura), continua 100% visível porque está pressionado
         QTest.qWait(550)
-        self.assertGreater(c.laser_segment_count, first_count)
+        self.assertEqual(c.laser_segment_count, first_count + 1)
         self.assertTrue(all(seg.opacity() == 1.0 for seg in c._laser_segments))
 
         # Solta o 2º traço e dispara fade-out; pressionar no meio do fade-out cancela e restaura opacidade 1.0

@@ -818,7 +818,7 @@ def _laser_color_for(color_token: str, dark_surface: bool) -> QColor:
 
 
 class LaserSegmentItem(QGraphicsItem):
-    """Segmento efêmero do rastro da ponteira laser com brilho suave em camadas."""
+    """Traço contínuo efêmero da ponteira laser com halo suave e núcleo nítido."""
 
     def __init__(
         self,
@@ -829,38 +829,42 @@ class LaserSegmentItem(QGraphicsItem):
         duration_s: float = LASER_TRAIL_DURATION_S,
     ) -> None:
         super().__init__()
-        self._path = path
+        self._path = QPainterPath(path)
         self._color = QColor(color)
         self._base_width = max(1.0, float(base_width))
         self.created_ts = float(created_ts)
         self.duration_s = max(0.05, float(duration_s))
 
-        outer_w = self._base_width * 3.4
-        mid_w = self._base_width * 2.0
-        core_w = self._base_width
-        hot_w = self._base_width * 0.42
+        halo_w = self._base_width * 4.0  # ~10 px para núcleo de 2,5 px
+        core_w = self._base_width        # ~2,5 px
 
-        outer_c = QColor(self._color)
-        outer_c.setAlphaF(0.16)
-        mid_c = QColor(self._color)
-        mid_c.setAlphaF(0.34)
+        halo_c = QColor(self._color)
+        halo_c.setAlphaF(0.20)
         core_c = QColor(self._color)
-        core_c.setAlphaF(0.88)
-        hot_c = _blend_with_white(self._color, 0.78)
-        hot_c.setAlphaF(0.96)
+        core_c.setAlphaF(0.90)
 
-        cap = Qt.PenCapStyle.FlatCap
+        cap = Qt.PenCapStyle.RoundCap
         join = Qt.PenJoinStyle.RoundJoin
         self._pens = (
-            QPen(outer_c, outer_w, Qt.PenStyle.SolidLine, cap, join),
-            QPen(mid_c, mid_w, Qt.PenStyle.SolidLine, cap, join),
+            QPen(halo_c, halo_w, Qt.PenStyle.SolidLine, cap, join),
             QPen(core_c, core_w, Qt.PenStyle.SolidLine, cap, join),
-            QPen(hot_c, hot_w, Qt.PenStyle.SolidLine, cap, join),
         )
-        pad = outer_w / 2.0 + 2.0
-        self._bounds = path.boundingRect().adjusted(-pad, -pad, pad, pad)
+        self._pad = halo_w / 2.0 + 2.0
+        self._bounds = self._path.boundingRect().adjusted(-self._pad, -self._pad, self._pad, self._pad)
         self.setZValue(Z_LASER)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def line_to(self, pt: QPointF) -> None:
+        self.prepareGeometryChange()
+        self._path.lineTo(pt)
+        self._bounds = self._path.boundingRect().adjusted(-self._pad, -self._pad, self._pad, self._pad)
+        self.update()
+
+    def quad_to(self, ctrl: QPointF, end: QPointF) -> None:
+        self.prepareGeometryChange()
+        self._path.quadTo(ctrl, end)
+        self._bounds = self._path.boundingRect().adjusted(-self._pad, -self._pad, self._pad, self._pad)
+        self.update()
 
     def boundingRect(self) -> QRectF:
         return self._bounds
