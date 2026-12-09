@@ -1549,6 +1549,7 @@ class MainWindow(QMainWindow):
             if self._closing:
                 return
             self._closing = True
+            self.drawing_view.cleanup()
             self.flashcards_view.cleanup()
             self.close()
 

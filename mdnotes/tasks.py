@@ -176,6 +176,7 @@ class TaskStore:
 
     def _save(self) -> None:
         self._settings.setValue("tasksList", json.dumps(self._tasks, ensure_ascii=False))
+        self._settings.sync()
         self._notify()
 
     def reload(self) -> None:
