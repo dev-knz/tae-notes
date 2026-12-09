@@ -454,6 +454,11 @@ def export_annotated_pdf(
                     src_doc = opened_sources.get(resolved_src)
                     if src_doc is None:
                         src_doc = mod.open(str(resolved_src))
+                        if not getattr(src_doc, "is_pdf", True):
+                            # EPUB/FB2/CBZ: `insert_pdf` exige fonte PDF; converte mantendo a paginação
+                            converted = mod.open("pdf", src_doc.convert_to_pdf())
+                            src_doc.close()
+                            src_doc = converted
                         opened_sources[resolved_src] = src_doc
                     if 0 <= page.pdf_page_index < len(src_doc):
                         out_doc.insert_pdf(
