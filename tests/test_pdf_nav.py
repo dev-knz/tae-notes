@@ -79,6 +79,8 @@ class PdfNavEngineTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
+        # Registrado primeiro: roda por último (LIFO), depois de cache.close_all
+        self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         self.pdf_path = _make_sample_pdf_with_toc(
             self.root / "lei.pdf",
@@ -94,9 +96,6 @@ class PdfNavEngineTests(unittest.TestCase):
                 [1, "Capítulo 2 - Licenciamento", 4],
             ],
         )
-
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
 
     def test_get_toc_and_mapping_with_inserted_blank_page(self) -> None:
         cache = PdfDocumentCache()
