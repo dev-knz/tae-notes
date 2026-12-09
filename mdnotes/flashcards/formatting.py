@@ -163,8 +163,8 @@ def _render_inline(raw_text: str, tokens: dict[str, str], *, reveal_cloze: bool)
         work,
     )
 
-    for idx, fragment in enumerate(placeholders):
-        work = work.replace(f"\x00PH{idx}\x00", fragment)
+    for idx in range(len(placeholders) - 1, -1, -1):
+        work = work.replace(f"\x00PH{idx}\x00", placeholders[idx])
     return work
 
 

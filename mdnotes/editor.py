@@ -138,6 +138,16 @@ class EditorView(QWebEngineView):
         page.setBackgroundColor(self._bg)
         self.load(INDEX_URL)
 
+    def cleanup(self) -> None:
+        """Libera canal e página WebEngine antes do encerramento do processo."""
+        self._ready = False
+        self._queue.clear()
+        self.stop()
+        page = self.page()
+        if page is not None:
+            page.setWebChannel(None)
+            page.deleteLater()
+
     # ------------------------------------------------------------------ #
     # Infra                                                              #
     # ------------------------------------------------------------------ #

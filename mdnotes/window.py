@@ -1554,7 +1554,10 @@ class MainWindow(QMainWindow):
             self._closing = True
             self.drawing_view.cleanup()
             self.flashcards_view.cleanup()
+            if hasattr(self.editor, "cleanup"):
+                self.editor.cleanup()
             self.close()
 
         self._flush_then(finish)
-        QTimer.singleShot(1500, finish)
+        if not self._closing:
+            QTimer.singleShot(1500, finish)
