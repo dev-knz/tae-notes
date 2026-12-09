@@ -19,8 +19,10 @@ from PySide6.QtWidgets import QApplication
 from mdnotes import storage, theme
 from mdnotes.drawing_canvas import (
     DRAW_HOLD_DELAY_MS,
+    LASER_FADEOUT_DURATION_S,
     LASER_FALLBACK_DARK,
     LASER_FALLBACK_LIGHT,
+    LASER_HOLD_MS,
     LASER_TICK_MS,
     LASER_TRAIL_DURATION_S,
     TOOL_ERASER,
@@ -770,7 +772,9 @@ class DrawingCanvasTests(unittest.TestCase):
         c.set_tool(TOOL_LASER)
         self.assertEqual(c.tool, TOOL_LASER)
         self.assertEqual(c._laser_timer.interval(), LASER_TICK_MS)
-        self.assertAlmostEqual(LASER_TRAIL_DURATION_S, 1.2, places=2)
+        self.assertEqual(c._laser_hold_timer.interval(), LASER_HOLD_MS)
+        self.assertEqual(LASER_HOLD_MS, 900)
+        self.assertAlmostEqual(LASER_FADEOUT_DURATION_S, 0.25, places=2)
 
         # Com cor padrão "ink", usa ciano de alto contraste adaptado ao tema claro/escuro
         self.assertEqual(c._laser_color().name().lower(), LASER_FALLBACK_LIGHT)
@@ -786,12 +790,18 @@ class DrawingCanvasTests(unittest.TestCase):
         c._last_tablet_ts = 0.0
         c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 120, 140, 0.7))
         self.assertTrue(c.has_laser_dot)
-        self.assertTrue(c._laser_timer.isActive())
+        self.assertFalse(c._laser_hold_timer.isActive())
+        self.assertFalse(c._laser_timer.isActive())
         for i in range(1, 10):
             c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 120 + i * 18, 140 + i * 8, 0.7))
         self.assertGreater(c.laser_segment_count, 0)
         self.assertEqual(c.stroke_count, 0)
         self.assertEqual(self.added, [])
+
+        # Enquanto a caneta permanece pressionada, os traços permanecem com opacidade total (1.0)
+        QTest.qWait(150)
+        self.assertTrue(all(seg.opacity() == 1.0 for seg in c._laser_segments))
+        self.assertFalse(c._laser_hold_timer.isActive())
 
         scene_items = c.scene().items()
         dots = [it for it in scene_items if isinstance(it, LaserDotItem)]
@@ -808,22 +818,28 @@ class DrawingCanvasTests(unittest.TestCase):
         c.set_theme(theme.palette(theme.DARK))
         self.assertFalse(c.grab().isNull())
 
+        # Ao soltar a caneta, inicia o timer de espera (~900 ms) mantendo traços visíveis
         c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 282, 212, 0.0))
+        self.assertTrue(c._laser_hold_timer.isActive())
+        self.assertFalse(c._laser_timer.isActive())
 
-        # Após ~220ms via QTimer real: opacidade dos segmentos reduziu gradualmente
-        QTest.qWait(220)
+        # Durante a espera (~300 ms), traços ainda permanecem 100% visíveis
+        QTest.qWait(300)
         self.assertGreater(c.laser_segment_count, 0)
-        self.assertLess(c._laser_segments[0].opacity(), 0.95)
-        self.assertGreater(c._laser_segments[0].opacity(), 0.05)
+        self.assertTrue(c.has_laser_dot)
+        self.assertEqual(c._laser_segments[0].opacity(), 1.0)
 
-        # Após soltar + duração do ponto (~350ms total), ponto principal já desapareceu da cena
-        QTest.qWait(180)
-        self.assertFalse(c.has_laser_dot)
+        # Após 900 ms + meio fade-out (~700 ms adicionais -> ~1000 ms totais): fade-out em andamento
+        QTest.qWait(700)
+        if c.laser_segment_count > 0:
+            self.assertTrue(c._laser_timer.isActive())
+            self.assertLess(c._laser_segments[0].opacity(), 0.95)
 
-        # Após 1,2s totais, todos os segmentos desaparecem da QGraphicsScene e o timer para
-        QTest.qWait(950)
+        # Após conclusão do fade-out (~250 ms), todos os itens desaparecem da cena e os timers param
+        QTest.qWait(320)
         self.assertEqual(c.laser_segment_count, 0)
         self.assertFalse(c.has_laser_dot)
+        self.assertFalse(c._laser_hold_timer.isActive())
         self.assertFalse(c._laser_timer.isActive())
         self.assertFalse(any(isinstance(it, (LaserDotItem, LaserSegmentItem)) for it in c.scene().items()))
 
@@ -835,11 +851,70 @@ class DrawingCanvasTests(unittest.TestCase):
             QTest.mouseMove(c.viewport(), QPoint(160 + dx, 200 + dx // 2))
         QTest.mouseRelease(c.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(270, 255))
         self.assertGreater(c.laser_segment_count, 0)
+        self.assertTrue(c._laser_hold_timer.isActive())
         self.assertEqual(c.stroke_count, 0)
         c.clear_laser()
         self.assertEqual(c.laser_segment_count, 0)
         self.assertFalse(c.has_laser_dot)
+        self.assertFalse(c._laser_hold_timer.isActive())
         self.assertFalse(c._laser_timer.isActive())
+
+    def test_laser_repress_pauses_hold_and_cancels_fadeout(self) -> None:
+        c = self.canvas
+        c.set_tool(TOOL_LASER)
+        c._last_tablet_ts = 0.0
+
+        # 1º traço com laser e soltura
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 100, 100, 0.7))
+        for i in range(1, 6):
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 100 + i * 20, 100 + i * 5, 0.7))
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 200, 125, 0.0))
+        first_count = c.laser_segment_count
+        self.assertGreater(first_count, 0)
+        self.assertTrue(c._laser_hold_timer.isActive())
+
+        # Aguarda 500 ms (< 900 ms) e volta a encostar a caneta: cancela o timer e preserva traço anterior
+        QTest.qWait(500)
+        self.assertEqual(c.laser_segment_count, first_count)
+        self.assertTrue(c._laser_hold_timer.isActive())
+
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 100, 180, 0.7))
+        self.assertFalse(c._laser_hold_timer.isActive())
+        self.assertFalse(c._laser_timer.isActive())
+        self.assertEqual(c.laser_segment_count, first_count)
+
+        for i in range(1, 6):
+            c.tabletEvent(_tablet_event(QEvent.Type.TabletMove, 100 + i * 20, 180 + i * 5, 0.7))
+        self.assertGreater(c.laser_segment_count, first_count)
+
+        # Mesmo passando mais 550 ms (> 900 ms desde a 1ª soltura), continua 100% visível porque está pressionado
+        QTest.qWait(550)
+        self.assertGreater(c.laser_segment_count, first_count)
+        self.assertTrue(all(seg.opacity() == 1.0 for seg in c._laser_segments))
+
+        # Solta o 2º traço e dispara fade-out; pressionar no meio do fade-out cancela e restaura opacidade 1.0
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 200, 205, 0.0))
+        self.assertTrue(c._laser_hold_timer.isActive())
+        c._laser_hold_timer.stop()
+        c._start_laser_fadeout()
+        QTest.qWait(90)
+        self.assertTrue(c._laser_timer.isActive())
+        self.assertLess(c._laser_segments[0].opacity(), 0.95)
+
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletPress, 120, 240, 0.7))
+        self.assertFalse(c._laser_timer.isActive())
+        self.assertTrue(all(seg.opacity() == 1.0 for seg in c._laser_segments))
+
+        # Solta definitivamente e confirma limpeza automática após espera + fade-out
+        c.tabletEvent(_tablet_event(QEvent.Type.TabletRelease, 120, 240, 0.0))
+        self.assertTrue(c._laser_hold_timer.isActive())
+        QTest.qWait(LASER_HOLD_MS + int(LASER_FADEOUT_DURATION_S * 1000) + 180)
+        self.assertEqual(c.laser_segment_count, 0)
+        self.assertFalse(c.has_laser_dot)
+        self.assertFalse(c._laser_hold_timer.isActive())
+        self.assertFalse(c._laser_timer.isActive())
+        self.assertEqual(c.stroke_count, 0)
+        self.assertEqual(self.added, [])
 
 
 class DrawingViewTests(unittest.TestCase):
