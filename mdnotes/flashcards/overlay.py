@@ -231,6 +231,17 @@ class FlashcardModalOverlay(QWidget):
         self.pages.addWidget(self._build_confirm_page())
         panel_layout.addWidget(self.pages)
 
+        for ctrl in (
+            self.close_btn,
+            self.card_cancel_btn,
+            self.card_save_btn,
+            self.text_cancel_btn,
+            self.text_save_btn,
+            self.confirm_cancel_btn,
+            self.confirm_ok_btn,
+        ):
+            ctrl.installEventFilter(self)
+
         row.addWidget(self.panel)
         row.addStretch(1)
         outer.addLayout(row)
@@ -1221,6 +1232,74 @@ class FlashcardModalOverlay(QWidget):
                 return
         event.accept()
 
+    def _focusable_modal_widgets(self) -> list[QWidget]:
+        """Retorna os controles focáveis visíveis da página modal ativa em ordem de tabulação."""
+        page_idx = self.pages.currentIndex()
+        if page_idx == self._PAGE_CARD:
+            if self._preview_mode:
+                candidates: list[QWidget] = [
+                    self.deck_combo,
+                    self.tags_edit,
+                    self.card_cancel_btn,
+                    self.card_save_btn,
+                    self.close_btn,
+                ]
+            else:
+                candidates = [
+                    self.deck_combo,
+                    self.front_edit,
+                    self.back_edit,
+                    self.tags_edit,
+                    self.card_cancel_btn,
+                    self.card_save_btn,
+                    self.close_btn,
+                ]
+        elif page_idx == self._PAGE_TEXT:
+            candidates = [
+                self.text_input,
+                self.text_cancel_btn,
+                self.text_save_btn,
+                self.close_btn,
+            ]
+        else:
+            candidates = [
+                self.confirm_cancel_btn,
+                self.confirm_ok_btn,
+                self.close_btn,
+            ]
+        return [
+            w
+            for w in candidates
+            if w.isEnabled()
+            and not w.isHidden()
+            and bool(w.focusPolicy() & Qt.FocusPolicy.TabFocus)
+        ]
+
+    def _cycle_focus(self, forward: bool) -> bool:
+        """Mantém o foco circulando exclusivamente entre os controles internos do modal."""
+        widgets = self._focusable_modal_widgets()
+        if not widgets:
+            return False
+        current = QApplication.focusWidget()
+        if current not in widgets:
+            current = next((w for w in widgets if w.hasFocus()), None)
+        if current in widgets:
+            idx = (widgets.index(current) + (1 if forward else -1)) % len(widgets)
+        else:
+            idx = 0 if forward else len(widgets) - 1
+        reason = (
+            Qt.FocusReason.TabFocusReason
+            if forward
+            else Qt.FocusReason.BacktabFocusReason
+        )
+        widgets[idx].setFocus(reason)
+        return True
+
+    def focusNextPrevChild(self, next: bool) -> bool:
+        if self.is_open:
+            return self._cycle_focus(next)
+        return super().focusNextPrevChild(next)
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
         mods = event.modifiers()
@@ -1228,6 +1307,15 @@ class FlashcardModalOverlay(QWidget):
             self.dismiss()
             event.accept()
             return
+        if key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab) and not bool(
+            mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+        ):
+            forward = key == Qt.Key.Key_Tab and not bool(
+                mods & Qt.KeyboardModifier.ShiftModifier
+            )
+            if self._cycle_focus(forward):
+                event.accept()
+                return
         if (
             self.pages.currentIndex() == self._PAGE_CARD
             and bool(mods & Qt.KeyboardModifier.ControlModifier)
@@ -1337,6 +1425,14 @@ class FlashcardModalOverlay(QWidget):
             if key == Qt.Key.Key_Escape:
                 self.dismiss()
                 return True
+            if key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab) and not bool(
+                mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+            ):
+                forward = key == Qt.Key.Key_Tab and not bool(
+                    mods & Qt.KeyboardModifier.ShiftModifier
+                )
+                if self._cycle_focus(forward):
+                    return True
             if (
                 self.pages.currentIndex() == self._PAGE_CARD
                 and bool(mods & Qt.KeyboardModifier.ControlModifier)
