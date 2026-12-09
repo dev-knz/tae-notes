@@ -13,11 +13,29 @@ _UL_LINE_RE = re.compile(r"^[ \t]*[-•][ \t]+(.+)$")
 _OL_LINE_RE = re.compile(r"^[ \t]*\d+\.[ \t]+(.+)$")
 
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
-_CLOZE_RE = re.compile(r"\{\{c\d+::([^:}]+?)(?:::([^}]+?))?\}\}")
+_CLOZE_RE = re.compile(r"\{\{c\d+::(.+?)\}\}")
 _BOLD_RE = re.compile(r"\*\*(?!\s)(.+?)(?<!\s)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*(?!\s|\*)([^\n*]+?)(?<!\s)\*(?!\*)")
 _STRIKE_RE = re.compile(r"~~(?!\s)(.+?)(?<!\s)~~")
 _HIGHLIGHT_RE = re.compile(r"==(?!\s)(.+?)(?<!\s)==")
+
+_ESCAPED_DOUBLE_COLON = "\x01ESC_DC\x01"
+
+
+def _split_cloze_body(body: str) -> tuple[str, str | None]:
+    """Separa o conteúdo interno de `{{cN::...}}` em `(resposta, dica)`.
+
+    - Dois-pontos simples (`:`) são livres na resposta (ex.: `10:30`, URLs, slices).
+    - `::` literal na resposta pode ser escapado como `\\::` (ou ficar dentro de crases).
+    - Quando houver `::` não escapado, usa `rsplit("::", 1)` para extrair a dica final.
+    """
+    protected = body.replace(r"\::", _ESCAPED_DOUBLE_COLON)
+    if "::" in protected:
+        answer_part, hint_part = protected.rsplit("::", 1)
+        answer = answer_part.replace(_ESCAPED_DOUBLE_COLON, "::")
+        hint = hint_part.replace(_ESCAPED_DOUBLE_COLON, "::")
+        return answer, hint
+    return protected.replace(_ESCAPED_DOUBLE_COLON, "::"), None
 
 
 def has_card_formatting(text: str) -> bool:
@@ -65,7 +83,7 @@ def strip_card_formatting(text: str) -> str:
         out_lines.append(line)
 
     cleaned = "\n".join(out_lines)
-    cleaned = _CLOZE_RE.sub(lambda m: m.group(1), cleaned)
+    cleaned = _CLOZE_RE.sub(lambda m: _split_cloze_body(m.group(1))[0], cleaned)
     cleaned = _INLINE_CODE_RE.sub(lambda m: m.group(1), cleaned)
     cleaned = _BOLD_RE.sub(lambda m: m.group(1), cleaned)
     cleaned = _ITALIC_RE.sub(lambda m: m.group(1), cleaned)
@@ -112,8 +130,9 @@ def _render_inline(raw_text: str, tokens: dict[str, str], *, reveal_cloze: bool)
 
     # 2. Protege omissões cloze {{c1::resposta}} ou {{c1::resposta::dica}}
     def _replace_cloze(match: re.Match[str]) -> str:
-        answer = html.escape(match.group(1).strip())
-        hint = html.escape(match.group(2).strip()) if match.group(2) else "…"
+        raw_answer, raw_hint = _split_cloze_body(match.group(1))
+        answer = html.escape(raw_answer.strip())
+        hint = html.escape(raw_hint.strip()) if raw_hint and raw_hint.strip() else "…"
         if reveal_cloze:
             return _stash(
                 f"<span style=\"background-color:{tokens['cloze_reveal_bg']}; "

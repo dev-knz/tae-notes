@@ -172,7 +172,7 @@ def schedule_card(
     # ------------------------------------------------------------------ #
     if state == STATE_RELEARNING:
         if rate == Rating.AGAIN:
-            mins = LEARNING_STEPS_MINUTES[0]
+            mins = RELEARNING_STEPS_MINUTES[0]
             return ScheduleState(
                 state=STATE_RELEARNING,
                 step=0,
@@ -235,7 +235,7 @@ def schedule_card(
 
     if rate == Rating.HARD:
         new_ease = round(max(MIN_EASE_FACTOR, ease - 0.15), 4)
-        ivl = float(max(1, round(base_ivl * 1.2)))
+        ivl = float(max(int(round(base_ivl)) + 1, round(base_ivl * 1.2)))
         return ScheduleState(
             state=STATE_REVIEW,
             step=0,

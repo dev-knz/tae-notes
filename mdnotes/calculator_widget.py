@@ -177,6 +177,8 @@ class StudyCalculatorWidget(QWidget):
         self._angle_mode: str = raw_angle if raw_angle in (ANGLE_RAD, ANGLE_DEG) else ANGLE_RAD
 
         self._just_evaluated: bool = False
+        self._last_result_value: int | float | None = None
+        self._last_result_formatted: str | None = None
         self._history: list[tuple[str, str]] = []
         self._current_bin: str | None = None
         self._current_hex: str | None = None
@@ -639,6 +641,8 @@ class StudyCalculatorWidget(QWidget):
 
     def clear(self) -> None:
         self._just_evaluated = False
+        self._last_result_value = None
+        self._last_result_formatted = None
         self.display.clear()
         self._clear_error()
         self._set_bases(None, None)
@@ -647,6 +651,7 @@ class StudyCalculatorWidget(QWidget):
         self._just_evaluated = False
         self._clear_error()
         self.display.backspace()
+        self._sync_chained_result_state()
         self._update_live_bases()
 
     def _on_token_clicked(self, token: str) -> None:
@@ -658,6 +663,8 @@ class StudyCalculatorWidget(QWidget):
             else:
                 # Novo dígito/função/constante inicia nova conta
                 self.display.clear()
+                self._last_result_value = None
+                self._last_result_formatted = None
             self._just_evaluated = False
 
         if token in {"+", "-", "*", "/"}:
@@ -665,12 +672,41 @@ class StudyCalculatorWidget(QWidget):
         else:
             insertion = token
         self.display.insert(insertion)
+        self._sync_chained_result_state()
         self._update_live_bases()
 
     def _on_display_edited(self, _text: str) -> None:
         self._just_evaluated = False
         self._clear_error()
+        self._sync_chained_result_state()
         self._update_live_bases()
+
+    def _sync_chained_result_state(self) -> None:
+        """Mantém o valor bruto apenas enquanto o texto do visor preserva o prefixo do último resultado."""
+        if self._last_result_formatted is None:
+            return
+        text = self.display.text().lstrip()
+        prefix = self._last_result_formatted
+        if not text.startswith(prefix):
+            self._last_result_value = None
+            self._last_result_formatted = None
+            return
+        rest = text[len(prefix):]
+        if rest and (rest[0].isdigit() or rest[0] == "."):
+            self._last_result_value = None
+            self._last_result_formatted = None
+
+    def _resolve_expression_for_eval(self, raw: str) -> str:
+        """Substitui o prefixo formatado do último resultado pelo valor bruto de ponto flutuante."""
+        if self._last_result_value is None or not self._last_result_formatted:
+            return raw
+        prefix = self._last_result_formatted
+        if not raw.startswith(prefix):
+            return raw
+        rest = raw[len(prefix):]
+        if rest and (rest[0].isdigit() or rest[0] == "."):
+            return raw
+        return f"{repr(self._last_result_value)}{rest}"
 
     def evaluate(self) -> CalcResult | None:
         raw = self.display.text().strip()
@@ -678,8 +714,9 @@ class StudyCalculatorWidget(QWidget):
             self._clear_error()
             self._set_bases(None, None)
             return None
+        expr_to_eval = self._resolve_expression_for_eval(raw)
         try:
-            result = evaluate_expression(raw, angle_mode=self._angle_mode)
+            result = evaluate_expression(expr_to_eval, angle_mode=self._angle_mode)
         except CalcError as exc:
             self._show_error(str(exc))
             self._set_bases(None, None)
@@ -687,6 +724,8 @@ class StudyCalculatorWidget(QWidget):
 
         self._clear_error()
         self._just_evaluated = True
+        self._last_result_value = result.value
+        self._last_result_formatted = result.formatted
         self.display.setText(result.formatted)
         self.display.setCursorPosition(len(result.formatted))
         self._set_bases(result.bin_str, result.hex_str)

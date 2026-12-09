@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
+import time
+from collections.abc import Callable
 
 from PySide6.QtCore import QDate, QEvent, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
@@ -331,6 +334,7 @@ class RightSidebar(QFrame):
         settings: QSettings | None = None,
         task_store: TaskStore | None = None,
         parent: QWidget | None = None,
+        monotonic: Callable[[], float] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("RightSidebar")
@@ -338,6 +342,7 @@ class RightSidebar(QFrame):
         self._settings = settings if settings is not None else QSettings()
         self._palette: Palette | None = None
         self._pending_select_id: str | None = None
+        self._monotonic: Callable[[], float] = monotonic if monotonic is not None else time.monotonic
 
         # Estado do Pomodoro
         self._mode: str = MODE_FOCUS
@@ -346,6 +351,7 @@ class RightSidebar(QFrame):
         self._total_seconds: int = self._durations[self._mode] * 60
         self._remaining_seconds: int = self._total_seconds
         self._running: bool = False
+        self._phase_end_monotonic: float | None = None
         self._pomodoro_collapsed: bool = bool(
             self._settings.value("ui/pomodoro_collapsed", False, bool)
         )
@@ -760,6 +766,7 @@ class RightSidebar(QFrame):
             return
         self._timer.stop()
         self._running = False
+        self._phase_end_monotonic = None
         self._mode = mode
         self._total_seconds = self._durations[mode] * 60
         self._remaining_seconds = self._total_seconds
@@ -777,18 +784,24 @@ class RightSidebar(QFrame):
             self._total_seconds = self._durations[self._mode] * 60
             self._remaining_seconds = self._total_seconds
         self._running = True
+        self._phase_end_monotonic = self._monotonic() + self._remaining_seconds
         self._timer.start()
         self._update_pomodoro_ui()
         self.pomodoroTick.emit(self._mode, self._remaining_seconds, self._running)
 
     def pause_pomodoro(self) -> None:
+        if self._running and self._phase_end_monotonic is not None:
+            raw_rem = self._phase_end_monotonic - self._monotonic()
+            self._remaining_seconds = max(0, min(self._remaining_seconds, math.ceil(raw_rem)))
         self._running = False
+        self._phase_end_monotonic = None
         self._timer.stop()
         self._update_pomodoro_ui()
         self.pomodoroTick.emit(self._mode, self._remaining_seconds, self._running)
 
     def reset_pomodoro(self) -> None:
         self._running = False
+        self._phase_end_monotonic = None
         self._timer.stop()
         self._total_seconds = self._durations[self._mode] * 60
         self._remaining_seconds = self._total_seconds
@@ -808,6 +821,7 @@ class RightSidebar(QFrame):
         else:
             self._total_seconds = max(60, self._total_seconds + delta_minutes * 60)
             self._remaining_seconds = max(1, self._remaining_seconds + delta_minutes * 60)
+            self._phase_end_monotonic = self._monotonic() + self._remaining_seconds
         self._update_pomodoro_ui()
         self.pomodoroTick.emit(self._mode, self._remaining_seconds, self._running)
 
@@ -827,8 +841,23 @@ class RightSidebar(QFrame):
         return MODE_FOCUS
 
     def _on_tick(self) -> None:
-        if self._remaining_seconds > 1:
-            self._remaining_seconds -= 1
+        if self._running and self._phase_end_monotonic is not None:
+            now_mono = self._monotonic()
+            raw_remaining = self._phase_end_monotonic - now_mono
+            if raw_remaining <= 0.0:
+                new_remaining = 0
+            else:
+                computed = math.ceil(raw_remaining)
+                if computed >= self._remaining_seconds:
+                    new_remaining = self._remaining_seconds - 1
+                    self._phase_end_monotonic = now_mono + max(0, new_remaining)
+                else:
+                    new_remaining = computed
+        else:
+            new_remaining = self._remaining_seconds - 1
+
+        if new_remaining > 0:
+            self._remaining_seconds = new_remaining
             self._update_pomodoro_ui()
             self.pomodoroTick.emit(self._mode, self._remaining_seconds, self._running)
             return
@@ -836,6 +865,7 @@ class RightSidebar(QFrame):
         # Etapa concluída
         self._remaining_seconds = 0
         self._running = False
+        self._phase_end_monotonic = None
         self._timer.stop()
         finished_mode = self._mode
         if finished_mode == MODE_FOCUS:

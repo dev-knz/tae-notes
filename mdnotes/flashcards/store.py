@@ -473,10 +473,17 @@ class FlashcardStore:
         if old_images:
             self._delete_if_unreferenced(old_images)
 
-    def list_decks(self, *, now: datetime | None = None) -> list[Deck]:
+    def list_decks(
+        self,
+        *,
+        now: datetime | None = None,
+        learn_ahead_minutes: int = 20,
+    ) -> list[Deck]:
         if self._conn is None:
             return []
-        now_iso = _to_iso(ensure_utc(now))
+        ref = ensure_utc(now)
+        now_iso = _to_iso(ref)
+        learn_cutoff = _to_iso(ref + timedelta(minutes=max(0, int(learn_ahead_minutes))))
         rows = self._conn.execute(
             """
             SELECT
@@ -484,7 +491,7 @@ class FlashcardStore:
                 d.name,
                 d.created_at,
                 COALESCE(SUM(CASE WHEN c.state = ? THEN 1 ELSE 0 END), 0) AS new_count,
-                COALESCE(SUM(CASE WHEN c.state IN (?, ?) THEN 1 ELSE 0 END), 0) AS learning_count,
+                COALESCE(SUM(CASE WHEN c.state IN (?, ?) AND c.due_at <= ? THEN 1 ELSE 0 END), 0) AS learning_count,
                 COALESCE(SUM(CASE WHEN c.state = ? AND c.due_at <= ? THEN 1 ELSE 0 END), 0) AS review_count,
                 COUNT(c.id) AS total_count
             FROM decks d
@@ -492,7 +499,7 @@ class FlashcardStore:
             GROUP BY d.id
             ORDER BY d.name COLLATE NOCASE ASC, d.id ASC
             """,
-            (STATE_NEW, STATE_LEARNING, STATE_RELEARNING, STATE_REVIEW, now_iso),
+            (STATE_NEW, STATE_LEARNING, STATE_RELEARNING, learn_cutoff, STATE_REVIEW, now_iso),
         ).fetchall()
         return [
             Deck(
@@ -507,10 +514,18 @@ class FlashcardStore:
             for r in rows
         ]
 
-    def get_deck(self, deck_id: int, *, now: datetime | None = None) -> Deck | None:
+    def get_deck(
+        self,
+        deck_id: int,
+        *,
+        now: datetime | None = None,
+        learn_ahead_minutes: int = 20,
+    ) -> Deck | None:
         if self._conn is None:
             return None
-        now_iso = _to_iso(ensure_utc(now))
+        ref = ensure_utc(now)
+        now_iso = _to_iso(ref)
+        learn_cutoff = _to_iso(ref + timedelta(minutes=max(0, int(learn_ahead_minutes))))
         r = self._conn.execute(
             """
             SELECT
@@ -518,7 +533,7 @@ class FlashcardStore:
                 d.name,
                 d.created_at,
                 COALESCE(SUM(CASE WHEN c.state = ? THEN 1 ELSE 0 END), 0) AS new_count,
-                COALESCE(SUM(CASE WHEN c.state IN (?, ?) THEN 1 ELSE 0 END), 0) AS learning_count,
+                COALESCE(SUM(CASE WHEN c.state IN (?, ?) AND c.due_at <= ? THEN 1 ELSE 0 END), 0) AS learning_count,
                 COALESCE(SUM(CASE WHEN c.state = ? AND c.due_at <= ? THEN 1 ELSE 0 END), 0) AS review_count,
                 COUNT(c.id) AS total_count
             FROM decks d
@@ -526,7 +541,15 @@ class FlashcardStore:
             WHERE d.id = ?
             GROUP BY d.id
             """,
-            (STATE_NEW, STATE_LEARNING, STATE_RELEARNING, STATE_REVIEW, now_iso, int(deck_id)),
+            (
+                STATE_NEW,
+                STATE_LEARNING,
+                STATE_RELEARNING,
+                learn_cutoff,
+                STATE_REVIEW,
+                now_iso,
+                int(deck_id),
+            ),
         ).fetchone()
         if r is None:
             return None
