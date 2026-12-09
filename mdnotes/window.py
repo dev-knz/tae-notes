@@ -1275,9 +1275,18 @@ class MainWindow(QMainWindow):
         self.title_label.setText(self._format_title(new_path))
         self.settings.setValue("lastNote", str(new_path))
 
+    def _release_paged_handles(self, path: Path) -> None:
+        """Fecha handles de documentos paginados abertos (evita WinError 32 no Windows).
+
+        Chamado antes de renomear, mover ou excluir `path`; o cache reabre sob demanda.
+        """
+        if path.is_dir() or storage.is_paged_document(path):
+            self.drawing_view.canvas.pdf_cache.close_all()
+
     def rename_note(self, path: Path, new_name: str) -> None:
         def do_rename() -> None:
             was_dir = path.is_dir()
+            self._release_paged_handles(path)
             try:
                 new_path = storage.rename_note(path, new_name)
             except storage.NoteError as exc:
@@ -1301,6 +1310,7 @@ class MainWindow(QMainWindow):
     def move_item(self, path: Path, target_dir: Path) -> None:
         def do_move() -> None:
             was_dir = path.is_dir()
+            self._release_paged_handles(path)
             try:
                 new_path = storage.move_item(path, target_dir)
             except storage.NoteError as exc:
@@ -1357,6 +1367,7 @@ class MainWindow(QMainWindow):
                 rest = notes[:i] + notes[i + 1:]
                 if rest:
                     neighbor = rest[min(i, len(rest) - 1)]
+            self._release_paged_handles(path)
             try:
                 storage.delete_note(path)
             except OSError as exc:
