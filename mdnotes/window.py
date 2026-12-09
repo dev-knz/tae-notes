@@ -92,10 +92,10 @@ class MainWindow(QMainWindow):
 
         # Observa a pasta, subpastas e o arquivo aberto para refletir mudanças externas.
         self._watcher = QFileSystemWatcher(self)
-        self._watcher.directoryChanged.connect(lambda _p: self._refresh_timer.start())
+        self._watcher.directoryChanged.connect(self._on_watched_directory_changed)
         self._watcher.fileChanged.connect(self._on_watched_file_changed)
         self._refresh_timer = QTimer(self, singleShot=True, interval=200)
-        self._refresh_timer.timeout.connect(self._refresh_list)
+        self._refresh_timer.timeout.connect(self._on_refresh_timer_timeout)
         self._file_reload_timer = QTimer(self, singleShot=True, interval=250)
         self._file_reload_timer.timeout.connect(self._check_external_file_change)
 
@@ -836,6 +836,16 @@ class MainWindow(QMainWindow):
         watched = self._watched_active_file()
         if watched and watched.is_file():
             self._watcher.addPath(str(watched))
+
+    def _on_watched_directory_changed(self, _path_str: str) -> None:
+        if time.monotonic() < self._ignore_file_events_until:
+            return
+        self._refresh_timer.start()
+
+    def _on_refresh_timer_timeout(self) -> None:
+        if time.monotonic() < self._ignore_file_events_until:
+            return
+        self._refresh_list()
 
     def _on_watched_file_changed(self, _path_str: str) -> None:
         watched = self._watched_active_file()

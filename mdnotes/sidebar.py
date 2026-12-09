@@ -314,6 +314,7 @@ class Sidebar(QFrame):
         layout.addLayout(footer)
 
         self._current_note: Path | None = None
+        self._last_tree_signature: tuple | None = None
 
     # ------------------------------------------------------------------ #
     # Estado                                                             #
@@ -322,6 +323,7 @@ class Sidebar(QFrame):
     def set_folder(self, folder: Path | None) -> None:
         self._root_folder = folder
         self._expanded_dirs.clear()
+        self._last_tree_signature = None
         name = folder.name if folder else "Sem pasta"
         self.folder_label.setText(name or str(folder))
         self.folder_label.setToolTip(str(folder) if folder else "")
@@ -354,12 +356,12 @@ class Sidebar(QFrame):
             return path if is_dir else path.parent
         return self._root_folder or Path.home()
 
-    def set_notes(self, _notes: list[Path], current: Path | None) -> None:
+    def set_notes(self, notes: list[Path], current: Path | None) -> None:
         """Reconstrói a árvore de diretórios e notas preservando seleção e expansão."""
         if self.tree.state() == QAbstractItemView.State.EditingState:
             return
         self._current_note = current
-        self._rebuild_tree()
+        self._rebuild_tree(preloaded_notes=notes)
 
     def _create_note_item(self, path: Path, is_pinned: bool, show_rel_folder: bool = False) -> QTreeWidgetItem:
         pin_icon = self._icon("pin")
@@ -394,8 +396,20 @@ class Sidebar(QFrame):
         )
         return item
 
-    def _rebuild_tree(self) -> None:
+    def _scan_subfolders_map(self, root: Path) -> dict[Path, list[Path]]:
+        """Escaneia a hierarquia de subpastas uma única vez por rebuild."""
+        subdirs_by_dir: dict[Path, list[Path]] = {}
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            subs = storage.list_subfolders(current)
+            subdirs_by_dir[current] = subs
+            stack.extend(reversed(subs))
+        return subdirs_by_dir
+
+    def _rebuild_tree(self, preloaded_notes: list[Path] | None = None) -> None:
         if not self._root_folder or not self._root_folder.is_dir():
+            self._last_tree_signature = None
             self.tree.clear()
             self.empty_label.show()
             self._update_item_actions()
@@ -406,6 +420,36 @@ class Sidebar(QFrame):
             storage.search_notes(self._root_folder, query) if query else None
         )
 
+        # 0. Lista completa de notas (reaproveitando o resultado já coletado quando disponível)
+        if preloaded_notes is not None:
+            all_notes = list(preloaded_notes)
+        else:
+            all_notes = storage.list_notes(
+                self._root_folder,
+                recursive=True,
+                sort_by=self._sort_by,
+                pinned=self._pinned,
+            )
+
+        subdirs_by_dir = self._scan_subfolders_map(self._root_folder)
+        signature = (
+            self._root_folder,
+            query,
+            self._sort_by,
+            frozenset(self._pinned),
+            tuple(all_notes),
+            tuple((d, tuple(subs)) for d, subs in subdirs_by_dir.items()),
+            frozenset(matching_notes) if matching_notes is not None else None,
+        )
+        if signature == self._last_tree_signature:
+            self.select(self._current_note)
+            return
+        self._last_tree_signature = signature
+
+        notes_by_dir: dict[Path, list[Path]] = {}
+        for path in all_notes:
+            notes_by_dir.setdefault(path.parent, []).append(path)
+
         scroll = self.tree.verticalScrollBar().value()
         self.tree.blockSignals(True)
         self.tree.clear()
@@ -414,12 +458,6 @@ class Sidebar(QFrame):
         total_items = 0
 
         # 0. Notas fixadas (destaque global no topo da árvore, antes das subpastas)
-        all_notes = storage.list_notes(
-            self._root_folder,
-            recursive=True,
-            sort_by=self._sort_by,
-            pinned=self._pinned,
-        )
         hoisted_pinned: set[Path] = set()
         for path in all_notes:
             if path not in self._pinned:
@@ -437,13 +475,15 @@ class Sidebar(QFrame):
                 self.tree.setCurrentItem(item)
             total_items += 1
 
-        # 1 & 2. Subpastas e demais notas
+        # 1 & 2. Subpastas e demais notas (sem reescanear subpastas repetidamente)
         total_items += self._populate_dir(
             self._root_folder,
             root_item,
             matching_notes,
             force_expand=bool(query),
             skip_notes=hoisted_pinned,
+            notes_by_dir=notes_by_dir,
+            subdirs_by_dir=subdirs_by_dir,
         )
 
         if self._current_note is None:
@@ -466,13 +506,20 @@ class Sidebar(QFrame):
         matching_notes: set[Path] | None,
         force_expand: bool,
         skip_notes: set[Path] | None = None,
+        notes_by_dir: dict[Path, list[Path]] | None = None,
+        subdirs_by_dir: dict[Path, list[Path]] | None = None,
     ) -> int:
         count = 0
         skipped = skip_notes or set()
         folder_icon = self._icon("folder")
 
         # 1. Subpastas
-        for sub in storage.list_subfolders(directory):
+        subfolders = (
+            subdirs_by_dir.get(directory, [])
+            if subdirs_by_dir is not None
+            else storage.list_subfolders(directory)
+        )
+        for sub in subfolders:
             dir_item = QTreeWidgetItem()
             dir_item.setText(0, sub.name)
             dir_item.setIcon(0, folder_icon)
@@ -492,6 +539,8 @@ class Sidebar(QFrame):
                 matching_notes,
                 force_expand,
                 skip_notes=skipped,
+                notes_by_dir=notes_by_dir,
+                subdirs_by_dir=subdirs_by_dir,
             )
             if matching_notes is not None and sub_count == 0:
                 continue
@@ -510,13 +559,16 @@ class Sidebar(QFrame):
                 self._expanded_dirs.add(sub)
             count += 1 + sub_count
 
-        # 2. Notas (.md) diretas desta pasta (exceto as já fixadas no topo)
-        direct_notes = storage.list_notes(
-            directory,
-            recursive=False,
-            sort_by=self._sort_by,
-            pinned=self._pinned,
-        )
+        # 2. Notas diretas desta pasta (exceto as já fixadas no topo)
+        if notes_by_dir is not None:
+            direct_notes = notes_by_dir.get(directory, [])
+        else:
+            direct_notes = storage.list_notes(
+                directory,
+                recursive=False,
+                sort_by=self._sort_by,
+                pinned=self._pinned,
+            )
         for path in direct_notes:
             if path in skipped:
                 continue
