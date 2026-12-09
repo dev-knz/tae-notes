@@ -28,6 +28,7 @@ Aplicativo desktop minimalista e 100% offline em **Python + PySide6** focado em 
 ### 2. Cadernos de Desenho à Mão Livre e Anotação de PDFs (`.taedraw`) — `Ctrl+Shift+D`
 - **Canvas vetorial com suporte à mesa digitalizadora (`QGraphicsView` + `QOpenGLWidget`)**:
   - Captura de pressão da caneta (`QTabletEvent`) com fallback para mouse, modo paginado (A4/PDF) e modo **tela infinita** com minimapa.
+- **Suporte a e-books**: além de `.pdf`, a barra lateral e a CLI abrem `.epub`, `.fb2` e `.cbz` (via PyMuPDF), com os mesmos traços, marca-textos, miniaturas, sumário, busca e salto de página, salvos em um `.taedraw` oculto vinculado.
 - **Navegação avançada em PDFs e cadernos longos**:
   - Painel lateral retrátil com **Miniaturas** (renderização *lazy* com indicador visual em páginas anotadas) e **Sumário (TOC)** embutido do PDF.
   - **Salto direto de página** (`Ctrl+G` ou clique em `Página X de Y`, além dos botões `‹` / `›`).
