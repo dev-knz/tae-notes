@@ -87,7 +87,10 @@ from ..pdf_nav import PdfNavDrawer, PdfSearchBar, PdfSearchMatch, search_noteboo
 from ..pen_popover import PenSettingsPopover
 from ..theme import DARK, Palette
 from .canvas import (
+    DEFAULT_PEN_CURSOR,
     MIN_IMAGE_SIZE,
+    PEN_CURSOR_SETTINGS_KEY,
+    PEN_CURSOR_STYLES,
     TOOL_ERASER,
     TOOL_HAND,
     TOOL_INSERT_SPACE,
@@ -358,9 +361,10 @@ class DrawingView(QWidget):
         self._build_page_popover()
         self._build_shortcuts()
 
-        # Restaura preferências da caneta e paleta de cores salvas pelo usuário
+        # Restaura preferências da caneta, cursor e paleta de cores salvas pelo usuário
         saved_pen = self._load_pen_settings()
         self.canvas.set_pen_settings(saved_pen)
+        self.canvas.set_pen_cursor_style(self._load_pen_cursor_style())
         self.canvas.set_color(self._color_slots[self._active_color_slot])
         self.pen_popover.set_pen_settings(saved_pen, emit=False)
         self.pen_popover.set_color(self.canvas.color)
@@ -1415,6 +1419,21 @@ class DrawingView(QWidget):
         default_token = DEFAULT_PALETTE_SLOTS[idx]
         self.set_slot_color(idx, default_token, persist=True)
         self.color_popover.set_color(resolve_color(default_token, self._is_dark()), emit=False)
+
+    def _load_pen_cursor_style(self) -> str:
+        raw = self._settings.value(PEN_CURSOR_SETTINGS_KEY, DEFAULT_PEN_CURSOR, str)
+        return raw if raw in PEN_CURSOR_STYLES else DEFAULT_PEN_CURSOR
+
+    @property
+    def pen_cursor_style(self) -> str:
+        return self.canvas.pen_cursor_style
+
+    def set_pen_cursor_style(self, style: str, *, persist: bool = True) -> None:
+        normalized = style if style in PEN_CURSOR_STYLES else DEFAULT_PEN_CURSOR
+        self.canvas.set_pen_cursor_style(normalized)
+        if persist:
+            self._settings.setValue(PEN_CURSOR_SETTINGS_KEY, normalized)
+            self._settings.sync()
 
     def _load_pen_settings(self) -> PenSettings:
         raw = self._settings.value(PEN_SETTINGS_KEY, "", str)
