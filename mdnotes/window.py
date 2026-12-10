@@ -928,6 +928,7 @@ class MainWindow(QMainWindow):
         self.sidebar.set_folder(folder)
         self.editor.set_base_dir(folder)
         self.flashcards_view.set_workspace(folder)
+        self.drawing_view.set_workspace(folder)
         self.setWindowTitle(f"{folder.name} — {__app_name__}")
 
         notes = storage.list_notes(folder, sort_by=self.sort_by, pinned=self.pinned)
@@ -1234,6 +1235,7 @@ class MainWindow(QMainWindow):
 
     def _update_paths_after_relocate(self, old_path: Path, new_path: Path, was_dir: bool) -> None:
         """Atualiza referências de notas fixadas e nota aberta após renomear ou mover."""
+        self.drawing_view.relocate_view_state(old_path, new_path)
         if old_path in self.pinned:
             self.pinned.discard(old_path)
             self.pinned.add(new_path)
