@@ -14,6 +14,7 @@ from PySide6.QtCore import QCoreApplication, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QCursor,
     QKeyEvent,
     QPainter,
     QPainterPath,
@@ -108,6 +109,64 @@ SCENE_MARGIN_X = 80.0
 SCENE_MIN_HEIGHT = 1800.0
 SCENE_EXTRA_BELOW = 400.0
 
+PEN_CURSOR_DOT = "dot"
+PEN_CURSOR_CROSS = "cross"
+PEN_CURSOR_RING = "ring"
+PEN_CURSOR_STYLES = (PEN_CURSOR_DOT, PEN_CURSOR_CROSS, PEN_CURSOR_RING)
+DEFAULT_PEN_CURSOR = PEN_CURSOR_CROSS
+PEN_CURSOR_SETTINGS_KEY = "drawing/penCursor"
+RING_CURSOR_MIN_PX = 6.0
+RING_CURSOR_MAX_PX = 64.0
+
+
+def build_pen_cursor(style: str, diameter: float = 4.0) -> QCursor:
+    """Constrói o QCursor para a caneta/borracha conforme o estilo escolhido."""
+    if style == PEN_CURSOR_CROSS:
+        return QCursor(Qt.CursorShape.CrossCursor)
+
+    if style == PEN_CURSOR_DOT:
+        size = 15
+        hot = size // 2
+        center = QPointF(hot + 0.5, hot + 0.5)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # Borda dupla contrastante (preto externo + branco intermediário + núcleo escuro ~4 px)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(0, 0, 0, 220), 1.0))
+        painter.drawEllipse(center, 3.2, 3.2)
+        painter.setPen(QPen(QColor(255, 255, 255, 240), 1.2))
+        painter.drawEllipse(center, 2.1, 2.1)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(17, 17, 17, 240))
+        painter.drawEllipse(center, 1.3, 1.3)
+        painter.end()
+        return QCursor(pixmap, hot, hot)
+
+    if style == PEN_CURSOR_RING:
+        clamped = min(max(float(diameter), RING_CURSOR_MIN_PX), RING_CURSOR_MAX_PX)
+        size = max(15, int(math.ceil(clamped)) + 6)
+        if size % 2 == 0:
+            size += 1
+        hot = size // 2
+        center = QPointF(hot + 0.5, hot + 0.5)
+        radius = clamped / 2.0
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        # Anel fino vazado com halo branco externo e contorno escuro interno para contraste em ambos os temas
+        painter.setPen(QPen(QColor(255, 255, 255, 225), 1.0))
+        painter.drawEllipse(center, radius + 0.8, radius + 0.8)
+        painter.setPen(QPen(QColor(20, 20, 20, 230), 1.0))
+        painter.drawEllipse(center, radius, radius)
+        painter.end()
+        return QCursor(pixmap, hot, hot)
+
+    return QCursor(Qt.CursorShape.CrossCursor)
+
 
 class DrawingCanvas(QGraphicsView):
     """Caderno vetorial multipágina (folhas em branco/pautadas + PDF), com caneta sensível à pressão, imagens, pan e zoom."""
@@ -156,6 +215,8 @@ class DrawingCanvas(QGraphicsView):
 
         # Ferramenta e estilo atuais
         self._tool = TOOL_PEN
+        self._pen_cursor_style: str = DEFAULT_PEN_CURSOR
+        self._cached_pen_cursor: tuple[str, int, QCursor] | None = None
         self._color = DEFAULT_COLOR
         self._pen_settings = PenSettings()
         self._width = self._pen_settings.espessura
@@ -858,6 +919,7 @@ class DrawingCanvas(QGraphicsView):
                 riscar_apagar=self._pen_settings.riscar_apagar,
                 botao_borracha=self._pen_settings.botao_borracha,
             ).clamped()
+        self._refresh_ring_cursor()
 
     @property
     def pen_settings(self) -> PenSettings:
@@ -867,6 +929,7 @@ class DrawingCanvas(QGraphicsView):
         self._pen_settings = settings.clamped()
         if not self._highlighter:
             self._width = self._pen_settings.espessura
+        self._refresh_ring_cursor()
 
     @property
     def background(self) -> str:
@@ -2662,6 +2725,41 @@ class DrawingCanvas(QGraphicsView):
             self._apply_cursor()
         super().focusOutEvent(event)
 
+    @property
+    def pen_cursor_style(self) -> str:
+        return self._pen_cursor_style
+
+    def set_pen_cursor_style(self, style: str) -> None:
+        normalized = style if style in PEN_CURSOR_STYLES else DEFAULT_PEN_CURSOR
+        if normalized != self._pen_cursor_style:
+            self._pen_cursor_style = normalized
+            self._cached_pen_cursor = None
+        self._apply_cursor()
+
+    def _ring_cursor_diameter(self) -> float:
+        if self._tool == TOOL_ERASER:
+            raw = ERASER_RADIUS_PX * 2.0
+        else:
+            raw = self._width * max(self.scale_factor, 0.1)
+        return min(max(raw, RING_CURSOR_MIN_PX), RING_CURSOR_MAX_PX)
+
+    def _build_pen_cursor(self) -> QCursor:
+        style = self._pen_cursor_style
+        if style == PEN_CURSOR_CROSS:
+            return QCursor(Qt.CursorShape.CrossCursor)
+        key_diameter = round(self._ring_cursor_diameter()) if style == PEN_CURSOR_RING else 0
+        if self._cached_pen_cursor is not None:
+            cached_style, cached_d, cached_cursor = self._cached_pen_cursor
+            if cached_style == style and cached_d == key_diameter:
+                return cached_cursor
+        cursor = build_pen_cursor(style, float(key_diameter))
+        self._cached_pen_cursor = (style, key_diameter, cursor)
+        return cursor
+
+    def _refresh_ring_cursor(self) -> None:
+        if self._pen_cursor_style == PEN_CURSOR_RING and self._tool in (TOOL_PEN, TOOL_ERASER):
+            self._apply_cursor()
+
     def _apply_cursor(self) -> None:
         if self._tool == TOOL_SELECT:
             self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
@@ -2669,6 +2767,8 @@ class DrawingCanvas(QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
         elif self._tool == TOOL_INSERT_SPACE:
             self.viewport().setCursor(Qt.CursorShape.SizeVerCursor)
+        elif self._tool in (TOOL_PEN, TOOL_ERASER):
+            self.viewport().setCursor(self._build_pen_cursor())
         else:
             self.viewport().setCursor(Qt.CursorShape.CrossCursor)
 
@@ -2713,6 +2813,7 @@ class DrawingCanvas(QGraphicsView):
         hbar, vbar = self.horizontalScrollBar(), self.verticalScrollBar()
         hbar.setValue(hbar.value() + round(delta.x()))
         vbar.setValue(vbar.value() + round(delta.y()))
+        self._refresh_ring_cursor()
         self.zoomChanged.emit(self.scale_factor)
         self._emit_current_page(force=False)
 
@@ -2723,6 +2824,7 @@ class DrawingCanvas(QGraphicsView):
             self._manual_zoom = True
             self.resetTransform()
             self.scale(target, target)
+        self._refresh_ring_cursor()
         self.zoomChanged.emit(self.scale_factor)
 
     def reset_view(self, scroll_to_top: bool = True) -> None:
@@ -2735,6 +2837,7 @@ class DrawingCanvas(QGraphicsView):
             bounds = self.content_bounding_rect()
             center = bounds.center() if (bounds is not None and not bounds.isNull()) else QPointF(0.0, 0.0)
             self.centerOn(center)
+            self._refresh_ring_cursor()
             self.zoomChanged.emit(self.scale_factor)
             self._emit_current_page(force=True)
             return
@@ -2758,6 +2861,7 @@ class DrawingCanvas(QGraphicsView):
             self.centerOn(page_w / 2.0, target_y)
             if target_y <= half_view_h:
                 self.verticalScrollBar().setValue(self.verticalScrollBar().minimum())
+        self._refresh_ring_cursor()
         self.zoomChanged.emit(self.scale_factor)
         self._emit_current_page(force=True)
 
