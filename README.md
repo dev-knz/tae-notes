@@ -1,11 +1,10 @@
-🇧🇷 [Leia em Português (README.pt-BR.md)](README.pt-BR.md)
-
 # Tae Notes
+
+**English** · [Português](README.pt-BR.md)
 
 A minimalist, 100% offline desktop app built with **Python + PySide6**, focused on **Markdown notes (`.md`)**, integrated with **freehand drawing notebooks and PDF annotation (`.taedraw`)**, **spaced-repetition flashcards (Anki-style)**, a **calendar with tasks**, a **Pomodoro timer**, and a **calculator**.
 
 ---
-
 ## Key Features
 
 ### 1. Markdown Notes (`.md`) — `Ctrl+1`
