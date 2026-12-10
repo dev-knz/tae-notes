@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QCursor,
+    QGuiApplication,
     QKeyEvent,
     QPainter,
     QPainterPath,
@@ -59,6 +60,7 @@ from ..drawing_model import (
     new_stroke_id,
     normalize_background_color,
     normalize_grid_spacing,
+    resolve_color,
     resolve_portable_path,
 )
 from ..pdf_engine import PdfDocumentCache
@@ -117,30 +119,46 @@ DEFAULT_PEN_CURSOR = PEN_CURSOR_CROSS
 PEN_CURSOR_SETTINGS_KEY = "drawing/penCursor"
 RING_CURSOR_MIN_PX = 6.0
 RING_CURSOR_MAX_PX = 64.0
+ERASER_DOT_COLOR = "#374151"
 
 
-def build_pen_cursor(style: str, diameter: float = 4.0) -> QCursor:
+def build_pen_cursor(
+    style: str,
+    diameter: float = 4.0,
+    *,
+    color: str | QColor | None = None,
+    dpr: float | None = None,
+) -> QCursor:
     """Constrói o QCursor para a caneta/borracha conforme o estilo escolhido."""
     if style == PEN_CURSOR_CROSS:
         return QCursor(Qt.CursorShape.CrossCursor)
 
     if style == PEN_CURSOR_DOT:
-        size = 15
+        if dpr is None:
+            app = QGuiApplication.instance()
+            ratio = max(2.0, float(app.devicePixelRatio()) if app is not None else 2.0)
+        else:
+            ratio = max(1.0, float(dpr))
+        size = 13
         hot = size // 2
         center = QPointF(hot + 0.5, hot + 0.5)
-        pixmap = QPixmap(size, size)
+        pixmap = QPixmap(round(size * ratio), round(size * ratio))
+        pixmap.setDevicePixelRatio(ratio)
         pixmap.fill(Qt.GlobalColor.transparent)
+
+        fill = QColor(color) if color is not None else QColor(ERASER_DOT_COLOR)
+        if not fill.isValid():
+            fill = QColor(ERASER_DOT_COLOR)
+        outline = (
+            QColor(15, 23, 42, 190) if fill.lightness() > 210 else QColor(255, 255, 255, 215)
+        )
+
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        # Borda dupla contrastante (preto externo + branco intermediário + núcleo escuro ~4 px)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(0, 0, 0, 220), 1.0))
-        painter.drawEllipse(center, 3.2, 3.2)
-        painter.setPen(QPen(QColor(255, 255, 255, 240), 1.2))
-        painter.drawEllipse(center, 2.1, 2.1)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(17, 17, 17, 240))
-        painter.drawEllipse(center, 1.3, 1.3)
+        # Ponto sólido centralizado (~4 px de diâmetro) com contorno fino de 1 px colado à borda
+        painter.setPen(QPen(outline, 1.0))
+        painter.setBrush(fill)
+        painter.drawEllipse(center, 2.0, 2.0)
         painter.end()
         return QCursor(pixmap, hot, hot)
 
@@ -216,7 +234,7 @@ class DrawingCanvas(QGraphicsView):
         # Ferramenta e estilo atuais
         self._tool = TOOL_PEN
         self._pen_cursor_style: str = DEFAULT_PEN_CURSOR
-        self._cached_pen_cursor: tuple[str, int, QCursor] | None = None
+        self._cached_pen_cursor: tuple[str, int, str, QCursor] | None = None
         self._color = DEFAULT_COLOR
         self._pen_settings = PenSettings()
         self._width = self._pen_settings.espessura
@@ -897,6 +915,7 @@ class DrawingCanvas(QGraphicsView):
 
     def set_color(self, color: str) -> None:
         self._color = color
+        self._refresh_dot_cursor()
 
     @property
     def pen_width(self) -> float:
@@ -990,6 +1009,7 @@ class DrawingCanvas(QGraphicsView):
             self._selection_box.set_theme_colors(p.accent, p.input_bg)
         if self._space_guide is not None:
             self._space_guide.set_accent(p.accent)
+        self._refresh_dot_cursor()
         self.resetCachedContent()
         self.viewport().update()
 
@@ -2743,18 +2763,32 @@ class DrawingCanvas(QGraphicsView):
             raw = self._width * max(self.scale_factor, 0.1)
         return min(max(raw, RING_CURSOR_MIN_PX), RING_CURSOR_MAX_PX)
 
+    def _dot_cursor_color(self) -> str:
+        if self._tool == TOOL_ERASER:
+            return ERASER_DOT_COLOR
+        return resolve_color(self._color, self._dark)
+
     def _build_pen_cursor(self) -> QCursor:
         style = self._pen_cursor_style
         if style == PEN_CURSOR_CROSS:
             return QCursor(Qt.CursorShape.CrossCursor)
         key_diameter = round(self._ring_cursor_diameter()) if style == PEN_CURSOR_RING else 0
+        key_color = self._dot_cursor_color() if style == PEN_CURSOR_DOT else ""
         if self._cached_pen_cursor is not None:
-            cached_style, cached_d, cached_cursor = self._cached_pen_cursor
-            if cached_style == style and cached_d == key_diameter:
+            cached_style, cached_d, cached_color, cached_cursor = self._cached_pen_cursor
+            if cached_style == style and cached_d == key_diameter and cached_color == key_color:
                 return cached_cursor
-        cursor = build_pen_cursor(style, float(key_diameter))
-        self._cached_pen_cursor = (style, key_diameter, cursor)
+        cursor = build_pen_cursor(
+            style,
+            float(key_diameter),
+            color=key_color or None,
+        )
+        self._cached_pen_cursor = (style, key_diameter, key_color, cursor)
         return cursor
+
+    def _refresh_dot_cursor(self) -> None:
+        if self._pen_cursor_style == PEN_CURSOR_DOT and self._tool in (TOOL_PEN, TOOL_ERASER):
+            self._apply_cursor()
 
     def _refresh_ring_cursor(self) -> None:
         if self._pen_cursor_style == PEN_CURSOR_RING and self._tool in (TOOL_PEN, TOOL_ERASER):
