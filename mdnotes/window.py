@@ -44,7 +44,7 @@ from .flashcards import FlashcardsWidget
 from .flashcards.overlay import FlashcardModalOverlay
 from .pdf_engine import PdfEngineError
 from .right_sidebar import RightSidebar
-from .settings_dialog import SettingsDialog
+from .settings_dialog import SettingsOverlay
 from .sidebar import Sidebar
 from .tasks import TaskStore
 
@@ -320,6 +320,9 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(self.splitter)
         self._modal_overlay = FlashcardModalOverlay(self)
+        self._settings_overlay = SettingsOverlay(self)
+        self._settings_overlay.themeSelected.connect(self.set_theme)
+        self._settings_overlay.penCursorSelected.connect(self.drawing_view.set_pen_cursor_style)
 
     def _build_shortcuts(self) -> None:
         def sc(keys, slot):
@@ -1543,14 +1546,13 @@ class MainWindow(QMainWindow):
         self.set_theme(theme.DARK if self.theme_name == theme.LIGHT else theme.LIGHT)
 
     def open_settings(self) -> None:
-        dlg = SettingsDialog(
+        if self._settings_overlay.is_open:
+            self._settings_overlay.dismiss()
+            return
+        self._settings_overlay.open_settings(
             theme_name=self.theme_name,
             pen_cursor=self.drawing_view.pen_cursor_style,
-            parent=self,
         )
-        dlg.themeSelected.connect(self.set_theme)
-        dlg.penCursorSelected.connect(self.drawing_view.set_pen_cursor_style)
-        dlg.exec()
 
     def _apply_theme(self) -> None:
         p = theme.palette(self.theme_name)
@@ -1563,6 +1565,7 @@ class MainWindow(QMainWindow):
         self.drawing_view.apply_theme(p)
         self.flashcards_view.apply_theme(p)
         self._modal_overlay.apply_theme(p)
+        self._settings_overlay.apply_theme(p)
         self.editor.set_theme(self.theme_name, p.editor_bg)
         self._update_toggle_icon()
 
@@ -1603,6 +1606,7 @@ class MainWindow(QMainWindow):
             if self._closing:
                 return
             self._closing = True
+            self._settings_overlay.cleanup()
             self.drawing_view.cleanup()
             self.flashcards_view.cleanup()
             if hasattr(self.editor, "cleanup"):

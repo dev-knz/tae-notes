@@ -1539,32 +1539,55 @@ QDialog QDateEdit::drop-down {{
     border: none;
     width: 20px;
 }}
-QDialog#SettingsDialog QLabel#SettingsSectionLabel {{
+QFrame#SettingsCard {{
+    background: {p.input_bg};
+    border: 1px solid {p.border};
+    border-radius: 12px;
+    min-width: 380px;
+}}
+QLabel#SettingsModalTitle {{
+    color: {p.text_strong};
+    font-size: 15px;
+    font-weight: 600;
+    background: transparent;
+}}
+QToolButton#SettingsCloseBtn {{
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 4px;
+}}
+QToolButton#SettingsCloseBtn:hover {{
+    background: {p.hover};
+}}
+QLabel#SettingsSectionLabel {{
     color: {p.muted};
     font-size: 11px;
     font-weight: 600;
+    background: transparent;
 }}
-QDialog#SettingsDialog QLabel#SettingsHintLabel {{
+QLabel#SettingsHintLabel {{
     color: {p.muted};
-    font-size: 11px;
+    font-size: 11.5px;
+    background: transparent;
 }}
-QDialog#SettingsDialog QPushButton#SettingsOptionBtn {{
-    background: {p.input_bg};
+QPushButton#SettingsOptionBtn {{
+    background: {p.sidebar_bg};
     color: {p.text};
     border: 1px solid {p.border};
     border-radius: 6px;
-    padding: 6px 12px;
+    padding: 8px 14px;
     min-width: 0px;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 500;
 }}
-QDialog#SettingsDialog QPushButton#SettingsOptionBtn:hover {{
+QPushButton#SettingsOptionBtn:hover {{
     background: {p.hover};
 }}
-QDialog#SettingsDialog QPushButton#SettingsOptionBtn:checked {{
+QPushButton#SettingsOptionBtn:checked {{
     background: {p.selected};
     border-color: {p.accent};
-    color: {p.text};
+    color: {p.text_strong};
     font-weight: 600;
 }}
 QStatusBar {{

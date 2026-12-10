@@ -149,24 +149,62 @@ class PenCursorPersistenceAndSettingsTests(unittest.TestCase):
         view3.close()
 
     def test_settings_dialog_updates_drawing_view_and_emits_theme(self) -> None:
+        from PySide6.QtCore import QEvent, QPointF
+        from PySide6.QtGui import QKeyEvent, QMouseEvent
+        from PySide6.QtWidgets import QWidget
+
+        host = QWidget()
+        host.resize(800, 600)
+        host.show()
+
         view = DrawingView(settings=self.settings)
         themes: list[str] = []
 
-        dlg = SettingsDialog(theme_name=theme.LIGHT, pen_cursor=view.pen_cursor_style)
-        dlg.themeSelected.connect(themes.append)
-        dlg.penCursorSelected.connect(view.set_pen_cursor_style)
+        overlay = SettingsDialog(host, theme_name=theme.LIGHT, pen_cursor=view.pen_cursor_style)
+        overlay.themeSelected.connect(themes.append)
+        overlay.penCursorSelected.connect(view.set_pen_cursor_style)
 
-        dlg.theme_buttons[theme.DARK].click()
-        dlg.cursor_buttons[PEN_CURSOR_RING].click()
+        # Rótulos curtos e claros
+        self.assertEqual(overlay.cursor_buttons[PEN_CURSOR_DOT].text(), "Ponto")
+        self.assertEqual(overlay.cursor_buttons[PEN_CURSOR_CROSS].text(), "Cruz")
+        self.assertEqual(overlay.cursor_buttons[PEN_CURSOR_RING].text(), "Círculo")
+        self.assertGreaterEqual(overlay.panel.minimumWidth(), 380)
+
+        overlay.open_settings(theme_name=theme.LIGHT, pen_cursor=view.pen_cursor_style)
+        self.app.processEvents()
+        self.assertTrue(overlay.is_open)
+
+        overlay.theme_buttons[theme.DARK].click()
+        overlay.apply_theme(theme.palette(theme.DARK))
+        overlay.cursor_buttons[PEN_CURSOR_RING].click()
 
         self.assertEqual(themes, [theme.DARK])
         self.assertEqual(view.pen_cursor_style, PEN_CURSOR_RING)
         self.assertEqual(self.settings.value(PEN_CURSOR_SETTINGS_KEY), PEN_CURSOR_RING)
         self.assertEqual(view.canvas.viewport().cursor().shape(), Qt.CursorShape.BitmapCursor)
         for t in (theme.LIGHT, theme.DARK):
-            self.assertIn("QDialog#SettingsDialog", theme.stylesheet(theme.palette(t)))
+            self.assertIn("QFrame#SettingsCard", theme.stylesheet(theme.palette(t)))
 
-        dlg.close()
+        # Clique no backdrop escuro (canto superior esquerdo fora do card) fecha o overlay
+        click_outside = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(5.0, 5.0),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        overlay.mousePressEvent(click_outside)
+        self.assertFalse(overlay.is_open)
+
+        # Esc também fecha o overlay
+        overlay.open_settings(theme_name=theme.DARK, pen_cursor=PEN_CURSOR_RING)
+        self.assertTrue(overlay.is_open)
+        esc_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+        overlay.keyPressEvent(esc_ev)
+        self.assertFalse(overlay.is_open)
+
+        overlay.cleanup()
+        host.close()
         view.close()
 
     def test_sidebar_settings_button_emits_signal(self) -> None:
