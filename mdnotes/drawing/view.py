@@ -119,6 +119,8 @@ from .popovers import (
 )
 
 AUTOSAVE_DEBOUNCE_MS = 700
+VIEW_STATE_DEBOUNCE_MS = 300
+VIEW_STATE_PREFIX = "viewState/"
 PEN_SETTINGS_KEY = "drawingPenSettings"
 COLOR_PALETTE_KEY = "drawingColorPalette"
 DEFAULT_PAPER_COLOR_KEY = "drawingDefaultPaperColor"
@@ -313,6 +315,17 @@ class DrawingView(QWidget):
         self.canvas.interactionStarted.connect(self.hide_color_popover)
         self.canvas.interactionStarted.connect(self.hide_page_popover)
         self._undo.indexChanged.connect(self._on_stack_changed)
+
+        # Posição de leitura/viewport por documento (QSettings; não suja o arquivo)
+        self._workspace: Path | None = None
+        self._view_state_armed = False
+        self._view_restore_token = 0
+        self._pending_view_state: dict | None = None
+        self._view_save_timer = QTimer(self, singleShot=True, interval=VIEW_STATE_DEBOUNCE_MS)
+        self._view_save_timer.timeout.connect(self._save_view_state)
+        self.canvas.zoomChanged.connect(self._schedule_view_state_save)
+        self.canvas.verticalScrollBar().valueChanged.connect(self._schedule_view_state_save)
+        self.canvas.horizontalScrollBar().valueChanged.connect(self._schedule_view_state_save)
 
         self._pdf_search_matches: list[PdfSearchMatch] = []
         self._pdf_search_index: int = -1
@@ -1117,6 +1130,9 @@ class DrawingView(QWidget):
             self.canvas.reset_view()
             if self.canvas.is_infinite:
                 QTimer.singleShot(0, self.canvas.reset_view)
+            if self._path is not None and not self._view_state_armed:
+                token = self._view_restore_token
+                QTimer.singleShot(0, lambda: self._apply_view_restore(token))
 
     def hideEvent(self, event) -> None:
         self.hide_pen_popover()
@@ -1126,8 +1142,128 @@ class DrawingView(QWidget):
         self.canvas.clear_laser()
         super().hideEvent(event)
 
+    # ------------------------------------------------------------------ #
+    # Posição de leitura por documento (QSettings)                       #
+    # ------------------------------------------------------------------ #
+
+    def set_workspace(self, folder: Path | None) -> None:
+        """Define a raiz do workspace usada para indexar a posição de leitura de forma portátil."""
+        self._workspace = Path(folder) if folder is not None else None
+
+    def _view_state_key(self, path: Path | None = None) -> str | None:
+        path = path if path is not None else self._path
+        rel = self._relative_to_workspace(path)
+        return None if rel is None else VIEW_STATE_PREFIX + rel
+
+    def _relative_to_workspace(self, path: Path | None) -> str | None:
+        if path is None or self._workspace is None:
+            return None
+        try:
+            return path.resolve().relative_to(self._workspace.resolve()).as_posix()
+        except (ValueError, OSError):
+            return None
+
+    def _schedule_view_state_save(self, *_args) -> None:
+        if self._view_state_armed and self._path is not None:
+            self._view_save_timer.start()
+
+    def _save_view_state(self) -> None:
+        """Grava página/zoom (paginado) ou centro/zoom (infinito) sem tocar no arquivo do caderno."""
+        self._view_save_timer.stop()
+        if not self._view_state_armed:
+            return
+        key = self._view_state_key()
+        if key is None:
+            return
+        canvas = self.canvas
+        state: dict = {"zoom": float(canvas.scale_factor)}
+        if canvas.is_infinite:
+            center = canvas.visible_center_scene()
+            state["center_x"] = float(center.x())
+            state["center_y"] = float(center.y())
+        else:
+            state["page"] = int(canvas.current_page_index)
+        self._settings.setValue(key, json.dumps(state))
+
+    def _load_view_state(self, path: Path) -> dict | None:
+        key = self._view_state_key(path)
+        if key is None:
+            return None
+        raw = self._settings.value(key, None)
+        if not isinstance(raw, str):
+            return None
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _begin_view_restore(self, path: Path) -> None:
+        """Desarma o salvamento e agenda a restauração para depois do layout inicial."""
+        self._view_state_armed = False
+        self._view_save_timer.stop()
+        self._pending_view_state = self._load_view_state(path)
+        self._view_restore_token += 1
+        token = self._view_restore_token
+        if self.isVisible():
+            QTimer.singleShot(0, lambda: self._apply_view_restore(token))
+
+    def _apply_view_restore(self, token: int) -> None:
+        if token != self._view_restore_token or self._path is None:
+            return
+        state, self._pending_view_state = self._pending_view_state, None
+        canvas = self.canvas
+        if state:
+            try:
+                zoom = float(state["zoom"]) if "zoom" in state else None
+                if canvas.is_infinite:
+                    if zoom is not None:
+                        canvas.set_zoom_scale(zoom)
+                    if "center_x" in state and "center_y" in state:
+                        canvas.centerOn(float(state["center_x"]), float(state["center_y"]))
+                elif canvas.page_count > 0:
+                    if zoom is not None:
+                        canvas.set_zoom_scale(zoom)
+                    page = max(0, min(int(state.get("page", 0)), canvas.page_count - 1))
+                    canvas.scroll_to_page(page)
+            except (TypeError, ValueError):
+                pass
+        self._view_state_armed = True
+
+    def relocate_view_state(self, old_path: Path, new_path: Path) -> None:
+        """Migra as posições salvas quando um item (ou pasta) é renomeado/movido na barra lateral."""
+        self._save_view_state()
+        self._view_save_timer.stop()
+        pairs = [(old_path, new_path)]
+        if storage.is_paged_document(new_path):
+            pairs.append((storage.pdf_annotation_path(old_path), storage.pdf_annotation_path(new_path)))
+        for old, new in pairs:
+            old_rel = self._relative_to_workspace(old)
+            new_rel = self._relative_to_workspace(new)
+            if old_rel is not None and new_rel is not None:
+                self._migrate_view_keys(old_rel, new_rel)
+            if self._path is not None:
+                try:
+                    self._path = new / self._path.relative_to(old)
+                except ValueError:
+                    pass
+
+    def _migrate_view_keys(self, old_rel: str, new_rel: str) -> None:
+        old_key = VIEW_STATE_PREFIX + old_rel
+        for key in self._settings.allKeys():
+            if key == old_key:
+                target = VIEW_STATE_PREFIX + new_rel
+            elif key.startswith(old_key + "/"):
+                target = VIEW_STATE_PREFIX + new_rel + key[len(old_key):]
+            else:
+                continue
+            value = self._settings.value(key)
+            self._settings.remove(key)
+            self._settings.setValue(target, value)
+
     def cleanup(self) -> None:
         """Encerra timers, workers de salvamento, popovers, undo stack e cena do canvas."""
+        self._save_view_state()
         self._save_timer.stop()
         self._pdf_search_timer.stop()
         self.flush()
@@ -2212,6 +2348,7 @@ class DrawingView(QWidget):
         """Carrega um .taedraw. Levanta OSError ou DrawingFormatError se não for possível."""
         text = storage.read_note(path)
         doc = loads_document(text)
+        self._save_view_state()
         self._save_timer.stop()
         self._deferred_save = False
         self._doc_token = self._revision_tracker.reset_document()
@@ -2238,6 +2375,7 @@ class DrawingView(QWidget):
             self.canvas.reset_view()
         else:
             self._needs_fit = True
+        self._begin_view_restore(path)
         self.metaChanged.emit(self.canvas.stroke_count, False)
         self._check_source_page_count(doc)
 
@@ -2258,6 +2396,10 @@ class DrawingView(QWidget):
             return
 
     def clear_document(self) -> None:
+        self._save_view_state()
+        self._view_state_armed = False
+        self._view_restore_token += 1
+        self._pending_view_state = None
         self._save_timer.stop()
         self._deferred_save = False
         self._doc_token = self._revision_tracker.reset_document()
