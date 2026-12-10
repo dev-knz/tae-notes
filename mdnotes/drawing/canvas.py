@@ -57,6 +57,7 @@ from ..drawing_model import (
     StrokeWidthModulator,
     adaptive_pattern_color,
     apply_pressure_curve,
+    is_dark_color,
     new_stroke_id,
     normalize_background_color,
     normalize_grid_spacing,
@@ -117,9 +118,9 @@ PEN_CURSOR_RING = "ring"
 PEN_CURSOR_STYLES = (PEN_CURSOR_DOT, PEN_CURSOR_CROSS, PEN_CURSOR_RING)
 DEFAULT_PEN_CURSOR = PEN_CURSOR_CROSS
 PEN_CURSOR_SETTINGS_KEY = "drawing/penCursor"
-RING_CURSOR_MIN_PX = 6.0
+RING_CURSOR_MIN_PX = 12.0
 RING_CURSOR_MAX_PX = 64.0
-ERASER_DOT_COLOR = "#374151"
+ERASER_DOT_COLOR = "#18181b"
 
 
 def build_pen_cursor(
@@ -146,25 +147,27 @@ def build_pen_cursor(
         pixmap.setDevicePixelRatio(ratio)
         pixmap.fill(Qt.GlobalColor.transparent)
 
-        fill = QColor(color) if color is not None else QColor(ERASER_DOT_COLOR)
-        if not fill.isValid():
-            fill = QColor(ERASER_DOT_COLOR)
+        pen_color = QColor(color) if color is not None else QColor(ERASER_DOT_COLOR)
+        if not pen_color.isValid():
+            pen_color = QColor(ERASER_DOT_COLOR)
         outline = (
-            QColor(15, 23, 42, 190) if fill.lightness() > 210 else QColor(255, 255, 255, 215)
+            QColor(24, 24, 27, 220)
+            if pen_color.lightnessF() > 0.65
+            else QColor(255, 255, 255, 220)
         )
 
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        # Ponto sólido centralizado (~4 px de diâmetro) com contorno fino de 1 px colado à borda
+        # Ponto sólido minúsculo (4 px de diâmetro, radius = 2.0) com borda de contraste automática
+        painter.setBrush(QBrush(pen_color))
         painter.setPen(QPen(outline, 1.0))
-        painter.setBrush(fill)
         painter.drawEllipse(center, 2.0, 2.0)
         painter.end()
         return QCursor(pixmap, hot, hot)
 
     if style == PEN_CURSOR_RING:
         clamped = min(max(float(diameter), RING_CURSOR_MIN_PX), RING_CURSOR_MAX_PX)
-        size = max(15, int(math.ceil(clamped)) + 6)
+        size = max(19, int(math.ceil(clamped)) + 6)
         if size % 2 == 0:
             size += 1
         hot = size // 2
@@ -175,10 +178,10 @@ def build_pen_cursor(
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        # Anel fino vazado com halo branco externo e contorno escuro interno para contraste em ambos os temas
-        painter.setPen(QPen(QColor(255, 255, 255, 225), 1.0))
-        painter.drawEllipse(center, radius + 0.8, radius + 0.8)
-        painter.setPen(QPen(QColor(20, 20, 20, 230), 1.0))
+        # Anel fino vazado (1.2 px) com halo branco externo e contorno escuro interno para contraste em ambos os temas
+        painter.setPen(QPen(QColor(255, 255, 255, 225), 1.2))
+        painter.drawEllipse(center, radius + 0.9, radius + 0.9)
+        painter.setPen(QPen(QColor(20, 20, 20, 230), 1.2))
         painter.drawEllipse(center, radius, radius)
         painter.end()
         return QCursor(pixmap, hot, hot)
@@ -549,6 +552,7 @@ class DrawingCanvas(QGraphicsView):
         idx = min(max(0, self._compute_current_page_index()), total - 1)
         if force or idx != self._current_page_index:
             self._current_page_index = idx
+            self._refresh_dot_cursor()
             self.currentPageChanged.emit(idx + 1, total)
 
     def _on_scroll_changed(self, _value: int = 0) -> None:
@@ -582,6 +586,7 @@ class DrawingCanvas(QGraphicsView):
         for pi in self._pages:
             pi.set_invert_pdf(flag)
         self._sync_stroke_surfaces()
+        self._refresh_dot_cursor()
         self.viewport().update()
 
     def _sync_stroke_surfaces(self) -> None:
@@ -973,6 +978,7 @@ class DrawingCanvas(QGraphicsView):
         for pi in self._pages:
             pi.set_default_background_color(norm)
         self._sync_stroke_surfaces()
+        self._refresh_dot_cursor()
         self.resetCachedContent()
         self.viewport().update()
 
@@ -2763,10 +2769,24 @@ class DrawingCanvas(QGraphicsView):
             raw = self._width * max(self.scale_factor, 0.1)
         return min(max(raw, RING_CURSOR_MIN_PX), RING_CURSOR_MAX_PX)
 
+    def is_current_surface_dark(self) -> bool:
+        """Retorna True se o fundo da página/papel ativo for escuro."""
+        pi = self.current_page_item()
+        if pi is not None:
+            return pi.is_dark_surface()
+        if self._background_color is not None:
+            return is_dark_color(self._background_color)
+        return self._dark
+
+    def resolve_active_color(self, color: str | None = None) -> str:
+        """Resolve uma cor (ou a cor atual da caneta) conforme o fundo da página/papel ativo."""
+        token = self._color if color is None else color
+        return resolve_color(token, self.is_current_surface_dark())
+
     def _dot_cursor_color(self) -> str:
         if self._tool == TOOL_ERASER:
             return ERASER_DOT_COLOR
-        return resolve_color(self._color, self._dark)
+        return self.resolve_active_color()
 
     def _build_pen_cursor(self) -> QCursor:
         style = self._pen_cursor_style

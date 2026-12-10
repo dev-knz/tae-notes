@@ -30,6 +30,12 @@ from mdnotes.drawing.canvas import (
     build_pen_cursor,
 )
 from mdnotes.drawing.view import DrawingView
+from mdnotes.drawing_model import (
+    PAPER_CREAM_GOODNOTES,
+    PAPER_DARK_DEFAULT,
+    PAPER_LIGHT_DEFAULT,
+    resolve_color,
+)
 from mdnotes.settings_dialog import SettingsDialog
 from mdnotes.sidebar import Sidebar
 
@@ -59,18 +65,30 @@ class PenCursorTests(unittest.TestCase):
         self.assertEqual(center_px.name(), "#dc2626")
         self.assertEqual(dot_img.pixelColor(1, 1).alpha(), 0)
 
-        small_ring = build_pen_cursor(PEN_CURSOR_RING, diameter=8.0)
+        # Ponto da borracha usa #18181b preenchido no centro
+        eraser_dot = build_pen_cursor(PEN_CURSOR_DOT)
+        eraser_pm = eraser_dot.pixmap()
+        eraser_center = eraser_pm.toImage().pixelColor(eraser_pm.width() // 2, eraser_pm.height() // 2)
+        self.assertEqual(eraser_center.name(), "#18181b")
+
+        tiny_ring = build_pen_cursor(PEN_CURSOR_RING, diameter=4.0)
+        small_ring = build_pen_cursor(PEN_CURSOR_RING, diameter=12.0)
         large_ring = build_pen_cursor(PEN_CURSOR_RING, diameter=36.0)
         self.assertEqual(small_ring.shape(), Qt.CursorShape.BitmapCursor)
         self.assertEqual(large_ring.shape(), Qt.CursorShape.BitmapCursor)
+        tiny_pm = tiny_ring.pixmap()
         small_pm = small_ring.pixmap()
         large_pm = large_ring.pixmap()
+        # Diâmetro mínimo de 12 px para o anel vazado
+        self.assertEqual(tiny_pm.width(), small_pm.width())
+        self.assertGreaterEqual(small_pm.width(), 19)
         self.assertGreater(large_pm.width(), small_pm.width())
         self.assertEqual(large_ring.hotSpot().x(), large_pm.width() // 2)
         self.assertEqual(large_ring.hotSpot().y(), large_pm.height() // 2)
         # Centro do anel deve permanecer vazado (transparente)
         center_color = large_pm.toImage().pixelColor(large_ring.hotSpot())
         self.assertEqual(center_color.alpha(), 0)
+        self.assertEqual(small_pm.toImage().pixelColor(small_ring.hotSpot()).alpha(), 0)
 
     def test_canvas_applies_custom_cursor_only_for_pen_and_eraser(self) -> None:
         canvas = DrawingCanvas()
@@ -121,6 +139,75 @@ class PenCursorTests(unittest.TestCase):
         w_zoomed = canvas.viewport().cursor().pixmap().width()
         self.assertGreater(w_zoomed, w_thick)
         canvas.cleanup()
+
+    def test_dot_cursor_automatic_contrast_border(self) -> None:
+        # Ponto claro (lightnessF() > 0.65) -> borda externa escura
+        light_dot = build_pen_cursor(PEN_CURSOR_DOT, color="#f4f4f5", dpr=2.0)
+        light_img = light_dot.pixmap().toImage()
+        cx = light_img.width() // 2
+        cy = light_img.height() // 2
+        self.assertEqual(light_img.pixelColor(cx, cy).name(), "#f4f4f5")
+        # Anel de borda (~radius 2.0 logical = 4 px físicos a partir do centro)
+        border_light = light_img.pixelColor(cx + 4, cy)
+        self.assertGreater(border_light.alpha(), 100)
+        self.assertLess(border_light.lightnessF(), 0.35)
+
+        # Ponto escuro (lightnessF() <= 0.65) -> borda externa branca
+        dark_dot = build_pen_cursor(PEN_CURSOR_DOT, color="#18181b", dpr=2.0)
+        dark_img = dark_dot.pixmap().toImage()
+        self.assertEqual(dark_img.pixelColor(cx, cy).name(), "#18181b")
+        border_dark = dark_img.pixelColor(cx + 4, cy)
+        self.assertGreater(border_dark.alpha(), 100)
+        self.assertGreater(border_dark.lightnessF(), 0.65)
+
+    def test_adaptive_color_follows_page_background_in_dark_theme(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = QSettings(str(Path(tmp) / "settings.ini"), QSettings.Format.IniFormat)
+            view = DrawingView(settings=settings)
+            try:
+                view.apply_theme(theme.palette(theme.DARK))
+                view.set_pen_cursor_style(PEN_CURSOR_DOT)
+                view.select_color_slot(0)
+
+                def _toolbar_slot0_hex() -> str:
+                    pm = view.color_slot_buttons[0].icon().pixmap(16, 16)
+                    img = pm.toImage()
+                    return img.pixelColor(img.width() // 2, img.height() // 2).name()
+
+                def _dot_cursor_center_hex() -> str:
+                    pm = view.canvas.viewport().cursor().pixmap()
+                    img = pm.toImage()
+                    return img.pixelColor(img.width() // 2, img.height() // 2).name()
+
+                dark_ink = resolve_color("ink", dark=False)
+                light_ink = resolve_color("ink", dark=True)
+
+                # Tema escuro + papel seguindo o tema (escuro) -> tinta clara
+                view.set_paper_color(None, persist=False)
+                self.assertEqual(view.resolve_palette_color("ink"), light_ink)
+                self.assertEqual(_toolbar_slot0_hex(), light_ink)
+                self.assertEqual(_dot_cursor_center_hex(), light_ink)
+
+                # Tema escuro + folha amarela/creme -> tinta preta/grafite na barra e no cursor dot
+                view.set_paper_color(PAPER_CREAM_GOODNOTES, persist=False)
+                self.assertEqual(view.resolve_palette_color("ink"), dark_ink)
+                self.assertEqual(_toolbar_slot0_hex(), dark_ink)
+                self.assertEqual(_dot_cursor_center_hex(), dark_ink)
+
+                # Tema escuro + folha branca -> tinta preta/grafite na barra e no cursor dot
+                view.set_paper_color(PAPER_LIGHT_DEFAULT, persist=False)
+                self.assertEqual(view.resolve_palette_color("ink"), dark_ink)
+                self.assertEqual(_toolbar_slot0_hex(), dark_ink)
+                self.assertEqual(_dot_cursor_center_hex(), dark_ink)
+
+                # Tema claro + folha escura -> tinta clara na barra e no cursor dot
+                view.apply_theme(theme.palette(theme.LIGHT))
+                view.set_paper_color(PAPER_DARK_DEFAULT, persist=False)
+                self.assertEqual(view.resolve_palette_color("ink"), light_ink)
+                self.assertEqual(_toolbar_slot0_hex(), light_ink)
+                self.assertEqual(_dot_cursor_center_hex(), light_ink)
+            finally:
+                view.close()
 
 
 class PenCursorPersistenceAndSettingsTests(unittest.TestCase):

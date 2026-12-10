@@ -80,7 +80,6 @@ from ..drawing_model import (
     normalize_background_color,
     normalize_grid_spacing,
     normalize_palette_slot,
-    resolve_color,
 )
 from ..pdf_engine import PdfEngineError, export_annotated_pdf, resolve_pdf_path
 from ..pdf_nav import PdfNavDrawer, PdfSearchBar, PdfSearchMatch, search_notebook_pdf
@@ -1000,7 +999,7 @@ class DrawingView(QWidget):
         self._color_popover_mode = "slot"
         self._editing_color_slot = idx
 
-        resolved = resolve_color(self._color_slots[idx], self._is_dark())
+        resolved = self.resolve_palette_color(self._color_slots[idx])
         default_key = DEFAULT_PALETTE_SLOTS[idx]
         self.color_popover.set_slot_title("Cor")
         self.color_popover.reset_btn.setToolTip(
@@ -1372,9 +1371,13 @@ class DrawingView(QWidget):
             self._save_default_paper_color()
             self._paper_pref_dirty = False
 
+    def resolve_palette_color(self, color: str) -> str:
+        """Resolve uma cor da paleta (incluindo a cor adaptativa) conforme o fundo da página ativa."""
+        return self.canvas.resolve_active_color(color)
+
     def _refresh_color_slot_button(self, slot_index: int) -> None:
         slot_val = self._color_slots[slot_index]
-        resolved = resolve_color(slot_val, self._is_dark())
+        resolved = self.resolve_palette_color(slot_val)
         icon = _swatch_icon(resolved, self._swatch_border_hex())
         btn = self.color_slot_buttons[slot_index]
         btn.setIcon(icon)
@@ -1418,7 +1421,7 @@ class DrawingView(QWidget):
             return
         default_token = DEFAULT_PALETTE_SLOTS[idx]
         self.set_slot_color(idx, default_token, persist=True)
-        self.color_popover.set_color(resolve_color(default_token, self._is_dark()), emit=False)
+        self.color_popover.set_color(self.resolve_palette_color(default_token), emit=False)
 
     def _load_pen_cursor_style(self) -> str:
         raw = self._settings.value(PEN_CURSOR_SETTINGS_KEY, DEFAULT_PEN_CURSOR, str)
@@ -1567,6 +1570,7 @@ class DrawingView(QWidget):
             self._paper_pref_dirty = True
         self._extra_dirty = True
         self._after_change()
+        self._refresh_all_color_slot_buttons()
         self._sync_page_popover_state()
         self._update_bg_tooltip()
 
@@ -1900,6 +1904,8 @@ class DrawingView(QWidget):
             self.next_page_btn.setEnabled(current < total)
         if hasattr(self, "pdf_nav_drawer"):
             self.pdf_nav_drawer.set_current_page(max(0, current - 1))
+        if hasattr(self, "color_slot_buttons"):
+            self._refresh_all_color_slot_buttons()
         self._sync_page_popover_state()
         self._reposition_toolbar()
 
@@ -2096,6 +2102,7 @@ class DrawingView(QWidget):
         self.invert_pdf_btn.blockSignals(True)
         self.invert_pdf_btn.setChecked(self.canvas.invert_pdf_colors)
         self.invert_pdf_btn.blockSignals(False)
+        self._refresh_all_color_slot_buttons()
         self._refresh_nav_drawer_pages()
 
     def insert_blank_page_after_current(self) -> DrawingPage:
@@ -2385,6 +2392,7 @@ class DrawingView(QWidget):
         self._last_text = text
         self._sync_mode_ui()
         self._sync_page_popover_state()
+        self._refresh_all_color_slot_buttons()
         self._update_bg_tooltip()
         self._sync_toolbar_state()
         self._sync_pdf_controls()
@@ -2435,6 +2443,7 @@ class DrawingView(QWidget):
         self._extra_dirty = False
         self._last_text = ""
         self._sync_mode_ui()
+        self._refresh_all_color_slot_buttons()
         self._sync_pdf_controls()
         self.close_pdf_search()
         self._refresh_nav_drawer_pages()
@@ -2533,7 +2542,7 @@ class DrawingView(QWidget):
                 )
                 self.color_popover.set_color(cur_paper, emit=False)
             elif 0 <= self._editing_color_slot < len(self._color_slots):
-                resolved = resolve_color(self._color_slots[self._editing_color_slot], dark)
+                resolved = self.resolve_palette_color(self._color_slots[self._editing_color_slot])
                 self.color_popover.set_color(resolved, emit=False)
         self._update_bg_tooltip()
         self._reposition_toolbar()
