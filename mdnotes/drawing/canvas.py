@@ -2716,6 +2716,15 @@ class DrawingCanvas(QGraphicsView):
         self.zoomChanged.emit(self.scale_factor)
         self._emit_current_page(force=False)
 
+    def set_zoom_scale(self, scale: float) -> None:
+        """Define o fator de zoom absoluto (usado ao restaurar a posição de leitura salva)."""
+        target = min(max(float(scale), MIN_SCALE), MAX_SCALE)
+        if abs(target - self.scale_factor) >= 1e-9:
+            self._manual_zoom = True
+            self.resetTransform()
+            self.scale(target, target)
+        self.zoomChanged.emit(self.scale_factor)
+
     def reset_view(self, scroll_to_top: bool = True) -> None:
         """Ajusta a visualização: no modo paginado ajusta à largura; no infinito centraliza conteúdo ou (0, 0)."""
         self._manual_zoom = False
