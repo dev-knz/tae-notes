@@ -44,6 +44,7 @@ from .flashcards import FlashcardsWidget
 from .flashcards.overlay import FlashcardModalOverlay
 from .pdf_engine import PdfEngineError
 from .right_sidebar import RightSidebar
+from .settings_dialog import SettingsDialog
 from .sidebar import Sidebar
 from .tasks import TaskStore
 
@@ -122,6 +123,7 @@ class MainWindow(QMainWindow):
         self.sidebar.sortOrderChanged.connect(self._on_sort_order_changed)
         self.sidebar.chooseFolderRequested.connect(self.choose_folder)
         self.sidebar.themeToggleRequested.connect(self.toggle_theme)
+        self.sidebar.settingsRequested.connect(self.open_settings)
         self.sidebar.cleanAssetsRequested.connect(self.clean_orphan_assets)
         self.sidebar.exportPdfRequested.connect(self.export_pdf)
         self.sidebar.exportHtmlRequested.connect(self.export_html)
@@ -341,6 +343,7 @@ class MainWindow(QMainWindow):
         sc(["Ctrl+Shift+\\", "Ctrl+Alt+B"], self.toggle_right_sidebar)
         sc("Ctrl+Shift+T", self.focus_right_task_input)
         sc("Ctrl+Shift+L", self.toggle_theme)
+        sc("Ctrl+,", self.open_settings)
         sc("Ctrl+/", self.toggle_source_mode)
         sc("Ctrl+Shift+O", self.show_toc_menu)
         sc("Ctrl+Shift+E", self.export_pdf)
@@ -1528,10 +1531,26 @@ class MainWindow(QMainWindow):
     # Tema e zoom                                                        #
     # ------------------------------------------------------------------ #
 
-    def toggle_theme(self) -> None:
-        self.theme_name = theme.DARK if self.theme_name == theme.LIGHT else theme.LIGHT
+    def set_theme(self, theme_name: str) -> None:
+        target = theme.DARK if theme_name == theme.DARK else theme.LIGHT
+        if target == self.theme_name:
+            return
+        self.theme_name = target
         self.settings.setValue("theme", self.theme_name)
         self._apply_theme()
+
+    def toggle_theme(self) -> None:
+        self.set_theme(theme.DARK if self.theme_name == theme.LIGHT else theme.LIGHT)
+
+    def open_settings(self) -> None:
+        dlg = SettingsDialog(
+            theme_name=self.theme_name,
+            pen_cursor=self.drawing_view.pen_cursor_style,
+            parent=self,
+        )
+        dlg.themeSelected.connect(self.set_theme)
+        dlg.penCursorSelected.connect(self.drawing_view.set_pen_cursor_style)
+        dlg.exec()
 
     def _apply_theme(self) -> None:
         p = theme.palette(self.theme_name)

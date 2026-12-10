@@ -130,6 +130,7 @@ class Sidebar(QFrame):
     sortOrderChanged = Signal(str)        # "name" ou "recent"
     chooseFolderRequested = Signal()
     themeToggleRequested = Signal()
+    settingsRequested = Signal()
     cleanAssetsRequested = Signal()
     exportPdfRequested = Signal()
     exportHtmlRequested = Signal()
@@ -289,7 +290,7 @@ class Sidebar(QFrame):
         self.empty_label.setObjectName("EmptyListLabel")
         self.empty_label.hide()
 
-        # Rodapé: alternar tema
+        # Rodapé: alternar tema e configurações
         self.theme_btn = QPushButton()
         self.theme_btn.setObjectName("SidebarAction")
         self.theme_btn.setToolTip("Alternar tema claro/escuro  (Ctrl+Shift+L)")
@@ -297,9 +298,17 @@ class Sidebar(QFrame):
         self.theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.theme_btn.clicked.connect(self.themeToggleRequested)
 
+        self.settings_btn = QToolButton()
+        self.settings_btn.setToolTip("Configurações  (Ctrl+,)")
+        self.settings_btn.setIconSize(QSize(15, 15))
+        self.settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_btn.clicked.connect(self.settingsRequested)
+
         footer = QHBoxLayout()
         footer.setContentsMargins(8, 6, 8, 10)
-        footer.addWidget(self.theme_btn)
+        footer.setSpacing(4)
+        footer.addWidget(self.theme_btn, 1)
+        footer.addWidget(self.settings_btn)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -622,6 +631,7 @@ class Sidebar(QFrame):
         self.new_folder_btn.setIcon(icons.icon("folder_plus", p.muted))
         self.rename_btn.setIcon(icons.icon("pencil", p.muted))
         self.delete_btn.setIcon(icons.icon("trash", p.muted))
+        self.settings_btn.setIcon(icons.icon("settings", p.muted))
         self._update_sort_icon()
         if is_dark:
             self.theme_btn.setIcon(icons.icon("sun", p.muted))

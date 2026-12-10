@@ -1539,6 +1539,34 @@ QDialog QDateEdit::drop-down {{
     border: none;
     width: 20px;
 }}
+QDialog#SettingsDialog QLabel#SettingsSectionLabel {{
+    color: {p.muted};
+    font-size: 11px;
+    font-weight: 600;
+}}
+QDialog#SettingsDialog QLabel#SettingsHintLabel {{
+    color: {p.muted};
+    font-size: 11px;
+}}
+QDialog#SettingsDialog QPushButton#SettingsOptionBtn {{
+    background: {p.input_bg};
+    color: {p.text};
+    border: 1px solid {p.border};
+    border-radius: 6px;
+    padding: 6px 12px;
+    min-width: 0px;
+    font-size: 12px;
+    font-weight: 500;
+}}
+QDialog#SettingsDialog QPushButton#SettingsOptionBtn:hover {{
+    background: {p.hover};
+}}
+QDialog#SettingsDialog QPushButton#SettingsOptionBtn:checked {{
+    background: {p.selected};
+    border-color: {p.accent};
+    color: {p.text};
+    font-weight: 600;
+}}
 QStatusBar {{
     background: {p.editor_bg};
     color: {p.danger};
