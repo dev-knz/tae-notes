@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from PySide6.QtCore import QDate, QEvent, QPoint, QPointF, QRectF, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
@@ -26,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
+from .flashcards.store import DeckReviewSummary, FlashcardStore
 from .right_sidebar import TASK_ID_ROLE, TaskRowWidget
 from .tasks import (
     WEEKDAY_SHORT_PT,
@@ -45,6 +48,8 @@ _PENDING_DOT_LIGHT = "#4a749c"
 _PENDING_DOT_DARK = "#709cc7"
 _DONE_DOT_LIGHT = "#3f846b"
 _DONE_DOT_DARK = "#63ab8f"
+_FLASHCARD_ACCENT_LIGHT = "#7a5ea8"
+_FLASHCARD_ACCENT_DARK = "#a78fd0"
 
 
 def _accent_colors(palette: Palette | None) -> tuple[str, str, str]:
@@ -52,6 +57,28 @@ def _accent_colors(palette: Palette | None) -> tuple[str, str, str]:
     if is_dark:
         return _TODAY_ACCENT_DARK, _PENDING_DOT_DARK, _DONE_DOT_DARK
     return _TODAY_ACCENT_LIGHT, _PENDING_DOT_LIGHT, _DONE_DOT_LIGHT
+
+
+def _flashcard_accent_color(palette: Palette | None) -> str:
+    is_dark = palette is not None and palette.name == DARK
+    return _FLASHCARD_ACCENT_DARK if is_dark else _FLASHCARD_ACCENT_LIGHT
+
+
+def format_cell_review_label(reviews: list[DeckReviewSummary]) -> str:
+    """Formata o rótulo compacto exibido na célula do calendário para revisões de flashcards."""
+    total = sum(r.count for r in reviews)
+    if total <= 0:
+        return ""
+    if len(reviews) == 1:
+        return f"{reviews[0].deck_name} · {total}"
+    unit = "card" if total == 1 else "cards"
+    return f"{total} {unit}"
+
+
+def format_deck_review_row(summary: DeckReviewSummary) -> str:
+    """Formata o texto da linha de um baralho na seção de revisões do dia."""
+    unit = "card" if summary.count == 1 else "cards"
+    return f"{summary.deck_name} — {summary.count} {unit}"
 
 
 class _DatePickerDialog(QDialog):
@@ -109,6 +136,7 @@ class _CalendarDayCell(QWidget):
         self._is_selected: bool = False
         self._hovered: bool = False
         self._tasks: list[dict] = []
+        self._reviews: list[DeckReviewSummary] = []
         self._palette: Palette | None = None
 
         self.setMouseTracking(True)
@@ -122,6 +150,10 @@ class _CalendarDayCell(QWidget):
     def date(self) -> QDate:
         return QDate(self._date)
 
+    @property
+    def reviews(self) -> list[DeckReviewSummary]:
+        return list(self._reviews)
+
     def set_data(
         self,
         *,
@@ -130,6 +162,7 @@ class _CalendarDayCell(QWidget):
         is_today: bool,
         is_selected: bool,
         tasks: list[dict],
+        reviews: list[DeckReviewSummary] | None = None,
         palette: Palette | None,
     ) -> None:
         self._date = QDate(date)
@@ -137,6 +170,7 @@ class _CalendarDayCell(QWidget):
         self._is_today = is_today
         self._is_selected = is_selected
         self._tasks = list(tasks)
+        self._reviews = list(reviews or [])
         self._palette = palette
         self._update_tooltip()
         self.update()
@@ -153,7 +187,13 @@ class _CalendarDayCell(QWidget):
                 lines.append(f"{mark} {t['text']}")
             if len(self._tasks) > 8:
                 lines.append(f"+{len(self._tasks) - 8} mais…")
-        else:
+        if self._reviews:
+            lines.append("Revisões de Flashcards:")
+            for summary in self._reviews[:6]:
+                lines.append(f"• {format_deck_review_row(summary)}")
+            if len(self._reviews) > 6:
+                lines.append(f"+{len(self._reviews) - 6} baralhos…")
+        if not self._tasks and not self._reviews:
             lines.append("Duplo-clique para marcar uma tarefa")
         self.setToolTip("\n".join(lines))
 
@@ -300,6 +340,13 @@ class _CalendarDayCell(QWidget):
                 f"{done_count}/{total}",
             )
 
+        # Espaço reservado na base para o indicador discreto de revisões de flashcards
+        has_reviews = bool(self._reviews)
+        fc_h = 15.0
+        fc_bottom_margin = 4.0
+        fc_y = h - fc_h - fc_bottom_margin
+        bottom_reserve = (fc_h + fc_bottom_margin + 3.0) if has_reviews else 5.0
+
         # Tarefas agendadas dentro da célula
         if total > 0:
             ordered = [t for t in self._tasks if not t["done"]] + [
@@ -308,7 +355,7 @@ class _CalendarDayCell(QWidget):
             top_y = 30.0
             row_h = 18.0
             gap = 3.0
-            avail_h = h - top_y - 5.0
+            avail_h = h - top_y - bottom_reserve
             max_slots = int((avail_h + gap) // (row_h + gap))
 
             if max_slots <= 0:
@@ -317,11 +364,15 @@ class _CalendarDayCell(QWidget):
                 dot_r = 2.6
                 spacing = 8.0
                 dx = 9.0
-                dy = max(top_y + 4.0, h - 9.0)
-                painter.setPen(Qt.PenStyle.NoPen)
-                for i in range(dots):
-                    painter.setBrush(done_c if ordered[i]["done"] else pending_c)
-                    painter.drawEllipse(QPointF(dx + i * spacing, dy), dot_r, dot_r)
+                if has_reviews:
+                    dy = min(top_y + 3.5, fc_y - 4.5)
+                else:
+                    dy = max(top_y + 4.0, h - 9.0)
+                if dy >= top_y - 1.0:
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    for i in range(dots):
+                        painter.setBrush(done_c if ordered[i]["done"] else pending_c)
+                        painter.drawEllipse(QPointF(dx + i * spacing, dy), dot_r, dot_r)
             else:
                 overflow = total > max_slots
                 visible_count = (max_slots - 1) if overflow else total
@@ -389,18 +440,135 @@ class _CalendarDayCell(QWidget):
                         f"+{rem} mais",
                     )
 
+        # Indicador discreto de revisões de flashcards na base da célula
+        if has_reviews and fc_y >= badge_rect.bottom() + 2.0:
+            label_text = format_cell_review_label(self._reviews)
+            if label_text:
+                is_dark = p is not None and p.name == DARK
+                fc_color = QColor(_flashcard_accent_color(p))
+                fc_bg = QColor(fc_color)
+                fc_bg.setAlpha(34 if is_dark else 24)
+                fc_border = QColor(fc_color)
+                fc_border.setAlpha(60 if is_dark else 46)
+                fc_text_color = QColor(fc_color)
+                if not self._in_month:
+                    fc_bg.setAlpha(18 if is_dark else 14)
+                    fc_border.setAlpha(32)
+                    fc_text_color.setAlpha(165)
+
+                fc_x = 4.0
+                fc_w = max(12.0, w - 8.0)
+                fc_rect = QRectF(fc_x, fc_y, fc_w, fc_h)
+                painter.setPen(QPen(fc_border, 0.75))
+                painter.setBrush(fc_bg)
+                painter.drawRoundedRect(fc_rect, 3.5, 3.5)
+
+                # Pequena barra vertical à esquerda (diferencia visualmente das tarefas)
+                bar_rect = QRectF(fc_x + 4.5, fc_y + 3.5, 2.0, fc_h - 7.0)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(fc_text_color)
+                painter.drawRoundedRect(bar_rect, 1.0, 1.0)
+
+                fc_font = QFont(self.font())
+                fc_font.setPointSizeF(7.6)
+                fc_font.setWeight(QFont.Weight.Medium)
+                painter.setFont(fc_font)
+                fm = QFontMetrics(fc_font)
+
+                fc_text_rect = QRectF(fc_x + 9.5, fc_y, max(4.0, fc_w - 12.5), fc_h)
+                avail_text_w = int(fc_text_rect.width())
+                if len(self._reviews) == 1 and fm.horizontalAdvance(label_text) > avail_text_w:
+                    suffix = f" · {self._reviews[0].count}"
+                    suffix_w = fm.horizontalAdvance(suffix)
+                    if avail_text_w > suffix_w + 10:
+                        elided_deck = fm.elidedText(
+                            self._reviews[0].deck_name,
+                            Qt.TextElideMode.ElideRight,
+                            avail_text_w - suffix_w,
+                        )
+                        elided_fc = f"{elided_deck}{suffix}"
+                    else:
+                        elided_fc = fm.elidedText(
+                            label_text,
+                            Qt.TextElideMode.ElideRight,
+                            avail_text_w,
+                        )
+                else:
+                    elided_fc = fm.elidedText(
+                        label_text,
+                        Qt.TextElideMode.ElideRight,
+                        avail_text_w,
+                    )
+
+                painter.setPen(fc_text_color)
+                painter.drawText(
+                    fc_text_rect,
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    elided_fc,
+                )
+
         painter.end()
+
+
+class _ReviewDeckRowWidget(QWidget):
+    """Linha compacta de um baralho com revisões agendadas no painel lateral do dia."""
+
+    reviewRequested = Signal(int)  # deck_id
+
+    def __init__(
+        self,
+        summary: DeckReviewSummary,
+        palette: Palette | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.deck_id = summary.deck_id
+        self.summary = summary
+        self._palette = palette
+
+        self.label = QLabel(format_deck_review_row(summary), self)
+        self.label.setObjectName("CalendarReviewDeckLabel")
+        self.label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        if summary.overdue_count > 0:
+            unit = "atrasado" if summary.overdue_count == 1 else "atrasados"
+            self.label.setToolTip(
+                f"{format_deck_review_row(summary)} ({summary.overdue_count} {unit})"
+            )
+        else:
+            self.label.setToolTip(format_deck_review_row(summary))
+
+        self.review_btn = QPushButton("Revisar", self)
+        self.review_btn.setObjectName("CalendarReviewBtn")
+        self.review_btn.setIconSize(QSize(11, 11))
+        self.review_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.review_btn.setToolTip(f'Iniciar revisão de "{summary.deck_name}" na aba Flashcards')
+        self.review_btn.clicked.connect(lambda: self.reviewRequested.emit(self.deck_id))
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 3, 4, 3)
+        layout.setSpacing(6)
+        layout.addWidget(self.label, 1)
+        layout.addWidget(self.review_btn, 0)
+
+        self.apply_theme(palette)
+
+    def apply_theme(self, palette: Palette | None) -> None:
+        self._palette = palette
+        color = _flashcard_accent_color(palette)
+        self.review_btn.setIcon(icons.icon("play", color))
 
 
 class CalendarView(QWidget):
     """Visualização mensal do calendário com painel de tarefas do dia selecionado."""
 
     dateSelected = Signal(str)  # data ISO 'YYYY-MM-DD'
+    studyDeckRequested = Signal(int)  # deck_id
 
     def __init__(
         self,
         settings: QSettings | None = None,
         task_store: TaskStore | None = None,
+        flashcard_store: FlashcardStore | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -411,6 +579,9 @@ class CalendarView(QWidget):
             if task_store is not None
             else TaskStore(settings=self._settings)
         )
+        self._flashcard_store: FlashcardStore | None = flashcard_store
+        self._reviews_cache: dict[str, list[DeckReviewSummary]] = {}
+        self._review_now: datetime | None = None
         self._palette: Palette | None = None
 
         today = QDate.currentDate()
@@ -597,6 +768,46 @@ class CalendarView(QWidget):
         day_footer.setContentsMargins(8, 4, 8, 8)
         day_footer.addWidget(self.schedule_existing_btn)
 
+        # ---- Seção compacta "Revisões de Flashcards" ----
+        self.reviews_divider = QFrame(self.day_panel)
+        self.reviews_divider.setObjectName("SidebarDivider")
+
+        self.reviews_section = QFrame(self.day_panel)
+        self.reviews_section.setObjectName("CalendarReviewsSection")
+        reviews_layout = QVBoxLayout(self.reviews_section)
+        reviews_layout.setContentsMargins(10, 8, 10, 8)
+        reviews_layout.setSpacing(6)
+
+        self.reviews_title_label = QLabel("Revisões de Flashcards", self.reviews_section)
+        self.reviews_title_label.setObjectName("CalendarReviewsTitle")
+
+        self.day_reviews_badge = QLabel("0", self.reviews_section)
+        self.day_reviews_badge.setObjectName("PanelBadge")
+        self.day_reviews_badge.setToolTip("Total de cards com revisão agendada neste dia")
+
+        reviews_hdr = QHBoxLayout()
+        reviews_hdr.setContentsMargins(2, 0, 0, 0)
+        reviews_hdr.setSpacing(6)
+        reviews_hdr.addWidget(self.reviews_title_label, 1)
+        reviews_hdr.addWidget(self.day_reviews_badge, 0)
+
+        self.empty_reviews_label = QLabel("Nenhuma revisão agendada", self.reviews_section)
+        self.empty_reviews_label.setObjectName("CalendarReviewsEmpty")
+        self.empty_reviews_label.setWordWrap(True)
+
+        self.day_reviews_list = QListWidget(self.reviews_section)
+        self.day_reviews_list.setObjectName("CalendarReviewsList")
+        self.day_reviews_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.day_reviews_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.day_reviews_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.day_reviews_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.day_reviews_list.setMaximumHeight(136)
+        self.day_reviews_list.hide()
+
+        reviews_layout.addLayout(reviews_hdr)
+        reviews_layout.addWidget(self.empty_reviews_label)
+        reviews_layout.addWidget(self.day_reviews_list)
+
         day_layout = QVBoxLayout(self.day_panel)
         day_layout.setContentsMargins(0, 0, 0, 0)
         day_layout.setSpacing(0)
@@ -606,6 +817,8 @@ class CalendarView(QWidget):
         day_layout.addWidget(self.empty_day_label)
         day_layout.addWidget(self.day_task_list, 1)
         day_layout.addLayout(day_footer)
+        day_layout.addWidget(self.reviews_divider)
+        day_layout.addWidget(self.reviews_section)
 
         # ---- Divisor horizontal entre Grade e Painel do Dia ----
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -726,10 +939,38 @@ class CalendarView(QWidget):
         self._refresh_all(select_task_id=select_id)
 
     # ------------------------------------------------------------------ #
+    # Previsão de revisões de Flashcards                                 #
+    # ------------------------------------------------------------------ #
+
+    def set_flashcard_store(self, store: FlashcardStore | None) -> None:
+        self._flashcard_store = store
+        self.refresh_flashcard_reviews()
+
+    def refresh_flashcard_reviews(self, *, now: datetime | None = None) -> None:
+        if now is not None:
+            self._review_now = now
+        self._refresh_all()
+
+    def reviews_for_date(self, date: QDate | str) -> list[DeckReviewSummary]:
+        iso = normalize_iso_date(date)
+        if not iso:
+            return []
+        return list(self._reviews_cache.get(iso, []))
+
+    def _reload_reviews_cache(self) -> None:
+        if self._flashcard_store is None:
+            self._reviews_cache = {}
+            return
+        self._reviews_cache = self._flashcard_store.scheduled_reviews_by_date(
+            now=self._review_now
+        )
+
+    # ------------------------------------------------------------------ #
     # Atualização visual                                                 #
     # ------------------------------------------------------------------ #
 
     def _refresh_all(self, select_task_id: str | None = None) -> None:
+        self._reload_reviews_cache()
         self._refresh_grid()
         self._refresh_day_panel(select_task_id=select_task_id)
 
@@ -770,6 +1011,7 @@ class CalendarView(QWidget):
                 is_today=(cell_date == today),
                 is_selected=(cell_date == self._selected_date),
                 tasks=grouped.get(iso, []),
+                reviews=self._reviews_cache.get(iso, []),
                 palette=self._palette,
             )
 
@@ -835,6 +1077,35 @@ class CalendarView(QWidget):
 
         undated_pending = [t for t in self._task_store.undated_tasks() if not t["done"]]
         self.schedule_existing_btn.setVisible(bool(undated_pending))
+
+        self._refresh_day_reviews_section()
+
+    def _refresh_day_reviews_section(self) -> None:
+        day_reviews = self._reviews_cache.get(self.selected_iso_date, [])
+        total_cards = sum(r.count for r in day_reviews)
+
+        self.day_reviews_list.clear()
+        total_h = 0
+        for summary in day_reviews:
+            item = QListWidgetItem(self.day_reviews_list)
+            row = _ReviewDeckRowWidget(
+                summary=summary,
+                palette=self._palette,
+                parent=self.day_reviews_list,
+            )
+            row.reviewRequested.connect(self.studyDeckRequested.emit)
+            row_h = max(30, row.sizeHint().height())
+            item.setSizeHint(QSize(0, row_h))
+            self.day_reviews_list.addItem(item)
+            self.day_reviews_list.setItemWidget(item, row)
+            total_h += row_h + 2
+
+        self.day_reviews_badge.setText(str(total_cards))
+        has_reviews = bool(day_reviews)
+        self.empty_reviews_label.setVisible(not has_reviews)
+        self.day_reviews_list.setVisible(has_reviews)
+        if has_reviews:
+            self.day_reviews_list.setFixedHeight(min(136, max(34, total_h + 2)))
 
     # ------------------------------------------------------------------ #
     # Menus de contexto e teclado                                        #
@@ -976,4 +1247,9 @@ class CalendarView(QWidget):
             item = self.day_task_list.item(i)
             row = self.day_task_list.itemWidget(item)
             if isinstance(row, TaskRowWidget):
+                row.apply_theme(p)
+        for i in range(self.day_reviews_list.count()):
+            item = self.day_reviews_list.item(i)
+            row = self.day_reviews_list.itemWidget(item)
+            if isinstance(row, _ReviewDeckRowWidget):
                 row.apply_theme(p)

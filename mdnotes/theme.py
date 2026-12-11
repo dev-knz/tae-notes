@@ -827,6 +827,59 @@ QLabel#CalendarDaySubtitle {{
     font-weight: 500;
     background: transparent;
 }}
+QFrame#CalendarReviewsSection {{
+    background: transparent;
+    border: none;
+}}
+QLabel#CalendarReviewsTitle {{
+    color: {p.muted};
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.3px;
+    background: transparent;
+}}
+QLabel#CalendarReviewsEmpty {{
+    color: {p.muted};
+    font-size: 11.5px;
+    padding: 2px 2px 4px 2px;
+    background: transparent;
+}}
+QListWidget#CalendarReviewsList {{
+    background: transparent;
+    border: none;
+    outline: none;
+}}
+QListWidget#CalendarReviewsList::item {{
+    background: transparent;
+    border-radius: 6px;
+    padding: 0px;
+}}
+QListWidget#CalendarReviewsList::item:hover {{
+    background: {p.hover};
+}}
+QLabel#CalendarReviewDeckLabel {{
+    color: {p.text};
+    font-size: 12px;
+    font-weight: 500;
+    background: transparent;
+}}
+QPushButton#CalendarReviewBtn {{
+    background: {p.input_bg};
+    color: {p.text};
+    border: 1px solid {p.border};
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 500;
+}}
+QPushButton#CalendarReviewBtn:hover {{
+    background: {p.hover};
+    color: {p.text_strong};
+    border-color: {p.accent};
+}}
+QPushButton#CalendarReviewBtn:pressed {{
+    background: {p.selected};
+}}
 
 /* ---------- Aba de Flashcards (SM-2) ---------- */
 QWidget#FlashcardsView, QWidget#FlashcardsDecksPage, QWidget#FlashcardsStudyPage {{

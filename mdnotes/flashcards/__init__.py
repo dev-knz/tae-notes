@@ -39,6 +39,7 @@ from .store import (
     SUPPORTED_IMAGE_EXTENSIONS,
     Card,
     Deck,
+    DeckReviewSummary,
     FlashcardStore,
     FlashcardStoreError,
 )
@@ -64,6 +65,7 @@ __all__ = [
     "Card",
     "CardBrowserWidget",
     "Deck",
+    "DeckReviewSummary",
     "FlashcardModalOverlay",
     "FlashcardStore",
     "FlashcardStoreError",

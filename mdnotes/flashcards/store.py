@@ -7,7 +7,7 @@ import os
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
 from .scheduler import (
@@ -139,6 +139,16 @@ class Deck:
     @property
     def due_total(self) -> int:
         return self.new_count + self.learning_count + self.review_count
+
+
+@dataclass(frozen=True)
+class DeckReviewSummary:
+    """Resumo de revisões de flashcards agendadas para um baralho em uma data."""
+
+    deck_id: int
+    deck_name: str
+    count: int
+    overdue_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -865,3 +875,77 @@ class FlashcardStore:
         updated = self.get_card(card_id)
         assert updated is not None
         return updated
+
+    def scheduled_reviews_by_date(
+        self,
+        *,
+        today: date | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, list[DeckReviewSummary]]:
+        """Agrupa revisões pendentes por data (`YYYY-MM-DD`) e por baralho.
+
+        Cards novos e cards vencidos em dias anteriores (atrasados) são incluídos
+        na contagem do dia atual (`today`); datas futuras exibem exatamente os
+        cards agendados para aquela data.
+        """
+        if self._conn is None:
+            return {}
+
+        if now is not None:
+            tz = now.tzinfo if now.tzinfo is not None else timezone.utc
+            today_date = today if today is not None else now.astimezone(tz).date()
+        else:
+            local_now = datetime.now().astimezone()
+            tz = local_now.tzinfo
+            today_date = today if today is not None else local_now.date()
+
+        today_iso = today_date.isoformat()
+
+        rows = self._conn.execute(
+            """
+            SELECT c.deck_id, d.name AS deck_name, c.state, c.due_at
+            FROM cards c
+            JOIN decks d ON d.id = c.deck_id
+            """
+        ).fetchall()
+
+        # {iso_date: {deck_id: [deck_name, count, overdue_count]}}
+        buckets: dict[str, dict[int, list[object]]] = {}
+        for row in rows:
+            deck_id = int(row["deck_id"])
+            deck_name = str(row["deck_name"])
+            state = str(row["state"])
+            due_dt = _from_iso(str(row["due_at"]))
+            due_date = due_dt.astimezone(tz).date()
+
+            if state == STATE_NEW or due_date <= today_date:
+                target_iso = today_iso
+                is_overdue = state != STATE_NEW and due_date < today_date
+            else:
+                target_iso = due_date.isoformat()
+                is_overdue = False
+
+            day_map = buckets.setdefault(target_iso, {})
+            entry = day_map.get(deck_id)
+            if entry is None:
+                day_map[deck_id] = [deck_name, 1, 1 if is_overdue else 0]
+            else:
+                entry[1] = int(entry[1]) + 1
+                if is_overdue:
+                    entry[2] = int(entry[2]) + 1
+
+        grouped: dict[str, list[DeckReviewSummary]] = {}
+        for iso_date, day_map in buckets.items():
+            summaries = [
+                DeckReviewSummary(
+                    deck_id=deck_id,
+                    deck_name=str(vals[0]),
+                    count=int(vals[1]),
+                    overdue_count=int(vals[2]),
+                )
+                for deck_id, vals in day_map.items()
+            ]
+            summaries.sort(key=lambda s: (-s.count, s.deck_name.casefold(), s.deck_id))
+            grouped[iso_date] = summaries
+        return grouped
+

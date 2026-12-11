@@ -278,15 +278,21 @@ class MainWindow(QMainWindow):
         self.editor.exportHtmlRequested.connect(self.export_html)
         self.editor.ready.connect(self._on_editor_ready)
 
-        self.calendar_view = CalendarView(settings=self.settings, task_store=self.task_store)
+        self.flashcards_view = FlashcardsWidget()
+        self.flashcards_view.studyFinished.connect(self._on_flashcards_study_finished)
+
+        self.calendar_view = CalendarView(
+            settings=self.settings,
+            task_store=self.task_store,
+            flashcard_store=self.flashcards_view.store,
+        )
+        self.calendar_view.studyDeckRequested.connect(self.open_flashcard_deck_study)
 
         self.drawing_view = DrawingView(settings=self.settings)
         self.drawing_view.metaChanged.connect(self._on_drawing_meta)
         self.drawing_view.aboutToSave.connect(self._on_drawing_about_to_save)
         self.drawing_view.saveFailed.connect(self._on_drawing_save_failed)
         self.drawing_view.pageCountMismatch.connect(self._on_page_count_mismatch)
-
-        self.flashcards_view = FlashcardsWidget()
 
         self.central_stack = QStackedWidget()
         self.central_stack.addWidget(self.editor)
@@ -433,6 +439,7 @@ class MainWindow(QMainWindow):
         if is_notes:
             self.central_stack.setCurrentWidget(self._notes_surface())
         elif is_calendar:
+            self.calendar_view.refresh_flashcard_reviews()
             self.central_stack.setCurrentWidget(self.calendar_view)
         else:
             self.flashcards_view.refresh()
@@ -473,6 +480,13 @@ class MainWindow(QMainWindow):
     def open_calendar_date(self, iso_date: str) -> None:
         self.calendar_view.select_date(iso_date)
         self.set_active_tab(TAB_CALENDAR)
+
+    def open_flashcard_deck_study(self, deck_id: int) -> None:
+        self.set_active_tab(TAB_FLASHCARDS)
+        self.flashcards_view.start_study(deck_id)
+
+    def _on_flashcards_study_finished(self, _deck_id: int) -> None:
+        self.calendar_view.refresh_flashcard_reviews()
 
     # ------------------------------------------------------------------ #
     # Desenhos (.taedraw): status e auto-save                            #
@@ -934,6 +948,7 @@ class MainWindow(QMainWindow):
         self.sidebar.set_folder(folder)
         self.editor.set_base_dir(folder)
         self.flashcards_view.set_workspace(folder)
+        self.calendar_view.refresh_flashcard_reviews()
         self.drawing_view.set_workspace(folder)
         self.setWindowTitle(f"{folder.name} — {__app_name__}")
 
